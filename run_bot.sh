@@ -115,10 +115,9 @@ if [ "$PY" != "python3" ]; then
     "$PY" "$PYTHON_DIR/ensure_deps.py" || die "Python dependency check failed"
 fi
 
-# 1. Ensure a model is exported
-if [ ! -f "$BRIDGE_DIR/model/policy.pt" ]; then
-    log "Model policy.pt not found. Attempting to export from latest checkpoint..."
-    CHECKPOINT="$SCRIPT_DIR/training/checkpoints/latest.pt"
+# 1. Export the model if there is none yet or training has saved a newer checkpoint
+CHECKPOINT="$SCRIPT_DIR/training/checkpoints/latest.pt"
+if [ ! -f "$BRIDGE_DIR/model/policy.pt" ] || [ "$CHECKPOINT" -nt "$BRIDGE_DIR/model/policy.pt" ]; then
     if [ ! -f "$CHECKPOINT" ]; then
         die "No training checkpoint found at $CHECKPOINT. Please run training first to generate a model."
     fi

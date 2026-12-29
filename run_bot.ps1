@@ -13,7 +13,7 @@
 #
 # This is the native-Windows equivalent of run_bot.sh - keep the two in
 # sync if you change one. It:
-#   1. exports training/checkpoints/latest.pt to azalea-bot/model/ if no model is there yet,
+#   1. exports training/checkpoints/latest.pt to azalea-bot/model/ if it is newer than the model there,
 #   2. starts azalea-bot/inference_server.py in the background (reusing one
 #      that's already listening on port 8800),
 #   3. builds and runs azalea-bot/azalea_bot, pointed at the server.
@@ -97,11 +97,14 @@ if ($Py -eq $VenvPy) {
     if ($LASTEXITCODE -ne 0) { Die "Python dependency check failed" }
 }
 
-# 1. Ensure a model is exported.
+# 1. Export the model if there is none yet or training has saved a newer checkpoint.
 $ModelPath = Join-Path $BridgeDir "model\policy.pt"
-if (-not (Test-Path $ModelPath -PathType Leaf)) {
-    Write-Log "model policy.pt not found - exporting from the latest checkpoint..."
-    $Checkpoint = Join-Path $ScriptDir "training\checkpoints\latest.pt"
+$Checkpoint = Join-Path $ScriptDir "training\checkpoints\latest.pt"
+$HaveModel = Test-Path $ModelPath -PathType Leaf
+$Newer = $HaveModel -and (Test-Path $Checkpoint -PathType Leaf) -and
+    ((Get-Item $Checkpoint).LastWriteTime -gt (Get-Item $ModelPath).LastWriteTime)
+if (-not $HaveModel -or $Newer) {
+    Write-Log "exporting the latest checkpoint..."
     if (-not (Test-Path $Checkpoint -PathType Leaf)) {
         Die "no training checkpoint at $Checkpoint - run training first (.\run.ps1)"
     }
