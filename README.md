@@ -70,6 +70,10 @@ Rust (via [rustup](https://rustup.rs)) and Python 3.10+. `run.sh` / `run.ps1`
 build the sim, create the repo-local `.venv/`, and install the Python deps
 into it - nothing touches your global environment.
 
+`azalea_bot` needs nightly Rust, and its `azalea-entity` dependency doesn't
+compile on newer nightlies, so `azalea-bot/azalea_bot/rust-toolchain.toml`
+pins `nightly-2025-09-15`. rustup picks that up on its own.
+
 **GPU is optional and auto-detected.** The dependency step
 (`training/python/ensure_deps.py`, called by every `run*` script) picks the
 `torch` wheel that matches the machine: the CUDA build if an NVIDIA GPU is
