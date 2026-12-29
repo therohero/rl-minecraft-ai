@@ -711,7 +711,8 @@ pub struct SimConfig {
     /// policy trained on analog speeds plays differently live.
     pub movement_keys: bool,
     /// Chance (0..1) that a player starts a match looking in a random direction
-    /// instead of at the enemy. Live, an enemy can appear behind the bot (a
+    /// instead of at the enemy, and that a match starts at a random distance (from
+    /// 2 blocks) instead of far apart. Live, an enemy can appear behind the bot (a
     /// respawn, a teleport), and a policy that never sees that forgets how to turn.
     pub random_start_view: f32,
     /// How much forward input counts as "pressing W" for sprint eligibility.
@@ -773,7 +774,7 @@ impl Default for SimConfig {
             terrain_flat_only: false,
             max_look_delta: 0.2,
             movement_keys: true,
-            random_start_view: 0.3,
+            random_start_view: 0.5,
             sprint_forward_threshold: 0.5,
             slope_sample_distance: 1.0,
             min_ping_ms: 5.0,

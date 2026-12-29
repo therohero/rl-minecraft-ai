@@ -222,7 +222,11 @@ impl Arena {
         self.world.clear();
 
         let angle: f32 = self.rng.gen_range(0.0..std::f32::consts::TAU);
-        let dist = cfg().arena_radius * 0.6;
+        // Half the gap between the two lines: normally wide apart, sometimes close.
+        let mut dist = cfg().arena_radius * 0.6;
+        if self.rng.gen::<f32>() < cfg().random_start_view {
+            dist = self.rng.gen_range(1.0..dist.max(1.1));
+        }
         let u = Vec3::new(angle.cos(), 0.0, angle.sin());
         let tangent = Vec3::new(-angle.sin(), 0.0, angle.cos());
         let spacing = 1.5_f32;
@@ -1311,15 +1315,17 @@ mod tests {
     }
 
     #[test]
-    fn some_matches_start_looking_away() {
+    fn some_matches_start_looking_away_or_close() {
         let mut a = Arena::new(7);
-        let mut away = 0;
+        let (mut away, mut close) = (0, 0);
         for _ in 0..500 {
             a.randomize_spawns();
+            close += (horizontal_dist(&a.players[0], &a.players[1]) < 13.0) as u32;
             away += a.players.iter().any(|p| p.pitch != 0.0) as u32;
         }
-        // Either of two players, each with the default chance of 0.3.
-        assert!((180..=330).contains(&away), "{away} of 500 (expected about 255)");
+        // Either of two players, each with the default chance of 0.5.
+        assert!((310..=440).contains(&away), "{away} of 500 (expected about 375)");
+        assert!((160..=300).contains(&close), "{close} of 500 (expected about 230)");
     }
 
     #[test]
