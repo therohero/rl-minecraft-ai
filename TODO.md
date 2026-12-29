@@ -16,10 +16,12 @@ commit that finishes it.
 - [ ] **Finish and try the human-like model (`fix/look-delta-default`).**
   Every model up to wire version 9 saw enemy positions rotated the wrong way,
   so it could not learn to aim and learned to spin and spam attack. With that
-  fixed and the turn / jerk / aim-error / wasted-swing penalties on, a flat-ground
-  run passed `probe_human.py` after 200 updates (2026-12-29); a longer run with
-  terrain follows. The mod selftest passes. Still needed before merging the branch: a
-  live try with the guard **on**.
+  fixed and the human-likeness penalties on, a 2400-update run with terrain
+  (2026-12-29) passes every `probe_human.py` limit except jumping: it holds jump
+  47 % of the time (limit 30 %), mostly to land critical hits. The mod selftest
+  passes. Still needed before merging the branch: a live try with the guard
+  **on**, and the user's verdict on the jumping - then either train it down or
+  change the limit.
 - [ ] **Replace the TorchScript export.** torch 2.16 removed `torch.jit.trace`, so
   torch is capped below 2.16. Export the plain weights plus the network shape
   instead, and let `inference_server.py` rebuild the model with `ppo_agent.py`
