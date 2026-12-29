@@ -29,13 +29,12 @@ commit that finishes it.
   user 7-1, but strafing the same way as it and punish-critting still works, so
   `league.py` now trains exploiters against it. The user wants it as strong as possible,
   against every playstyle. The strafing is
-  fixed (update 2852, the user couldn't beat it once), but it looks at the sky when an
-  enemy that doesn't fight ends up behind it. The league run trains with random start
-  views and distances and an idle opponent for that (round 2 with those still
-  failed 7 of 7 tries live, a dummy teleported behind it on flat ground). The mirror loss
-  held it back from turning at all, so it now skips enemies behind, and half the matches
-  are flat. Still needed before merging: that fix, and
-  the user's OK live.
+  fixed (update 2852, the user couldn't beat it once), but it looked at the sky when an
+  enemy that doesn't fight ended up behind it. Three league rounds and a run just for that
+  only got it to turn around in 0 to 3 of 7 live tries, so `azalea_bot` now does it with a
+  reflex (`turnaround.rs`). Still needed before merging: the user's OK live.
+- [ ] **Turn-around reflex in the mod.** `/fight` plays the same policies, so it gets stuck the
+  same way; port `turnaround.rs`.
 - [ ] **Find why GrimAC flags azalea's diagonal walking.** Maybe the missing
   diagonal sprint, patched on 2026-12-29: test it again. Diagonals are on by
   default again, so a GrimAC server needs `AZALEA_GUARD_ALLOW_DIAGONAL=0`, which

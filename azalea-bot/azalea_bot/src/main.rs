@@ -102,6 +102,7 @@ mod color;
 mod guard;
 mod inference;
 mod tracker;
+mod turnaround;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -341,6 +342,8 @@ struct State {
     action: ActionCell,
     /// Client-side legality guard (see `mod guard`).
     guard: Arc<Mutex<Guard>>,
+    /// Turns the bot around when an enemy stays behind it.
+    turn_around: Arc<Mutex<turnaround::TurnAround>>,
     /// Game state rebuilt from packets + the bot's own inputs (see
     /// `mod tracker`) - team membership, other players' held item, and the
     /// self-timers behind `self_hurt` / `self_shield_disabled` /
@@ -383,6 +386,7 @@ impl Default for State {
             obs_tx: Arc::new(watch::channel(None).0),
             action: ActionCell::default(),
             guard: Arc::new(Mutex::new(Guard::new(GuardConfig::default()))),
+            turn_around: Arc::default(),
             trk: Arc::new(Mutex::new(Tracker::new())),
             my_id: Arc::new(Mutex::new(None)),
             last_hotkey_tick: Arc::new(AtomicU64::new(0)),
@@ -699,6 +703,7 @@ async fn main() -> eyre::Result<()> {
         obs_tx: Arc::new(obs_tx),
         action,
         guard: Arc::new(std::sync::Mutex::new(Guard::new(guard_cfg))),
+        turn_around: Arc::default(),
         trk: Arc::new(Mutex::new(Tracker::new())),
         my_id: Arc::new(Mutex::new(None)),
         last_hotkey_tick: Arc::new(AtomicU64::new(0)),
@@ -769,9 +774,9 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
             // 1. publish this tick's observation for the async worker, along
             //    with whatever frame-stack history this
             //    policy needs (a no-op for a plain memoryless policy).
-            let mut has_enemy = false;
+            let mut enemy = None; // the nearest one, (right, ahead) of us
             if let Some(observation) = build_observation(&bot, &state) {
-                has_enemy = observation.enemies_alive > 0.0;
+                enemy = observation.enemies.first().filter(|e| e.present).map(|e| (e.rel_x, e.rel_z));
                 let prev_frames = if state.consts.frame_stack > 1 {
                     state.frame_history.lock().unwrap().iter().cloned().collect()
                 } else {
@@ -801,11 +806,13 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
                 }
                 let (_, _, _, _, held_id) = read_inventory(&bot);
                 let held = Item::from_id(held_id);
-                let idle = idle_action(state.look.lock().unwrap().1);
+                let pitch = state.look.lock().unwrap().1;
+                let turned = state.turn_around.lock().unwrap().apply(enemy, pitch, &decision.action);
+                let wanted = if enemy.is_some() { turned } else { idle_action(pitch) };
                 let safe = state.guard.lock().unwrap().sanitize(
                     &bot,
                     &state,
-                    if has_enemy { &decision.action } else { &idle },
+                    &wanted,
                     held.is_mining_tool(),
                     held == Item::Bow,
                     matches!(
