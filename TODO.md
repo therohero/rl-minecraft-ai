@@ -18,7 +18,7 @@ commit that finishes it.
   so it could not learn to aim and learned to spin and spam attack. With that
   fixed and the turn / jerk / aim-error / wasted-swing penalties on, a flat-ground
   run passed `probe_human.py` after 200 updates (2026-12-29); a longer run with
-  terrain follows. Still needed before merging the branch: the mod selftest, and a
+  terrain follows. The mod selftest passes. Still needed before merging the branch: a
   live try with the guard **on**.
 - [ ] **Replace the TorchScript export.** torch 2.16 removed `torch.jit.trace`, so
   torch is capped below 2.16. Export the plain weights plus the network shape

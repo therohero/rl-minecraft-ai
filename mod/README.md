@@ -278,7 +278,15 @@ Run it unattended with `-Drl.minecraft.ai.debug.autorun=selftest` (or
 `RL_DEBUG_AUTORUN=selftest`, plus `RL_DEBUG_LOG=verbose` for the tick log):
 the harness opens vanilla's test-world screen, clicks *Create New World*,
 waits for the join, runs the selftest and `halt()`s the client with exit
-code 0 (all pass) or 1. Needs a working display for `runClient`.
+code 0 (all pass) or 1. On Linux it can run without a visible window, inside
+headless [cage](https://github.com/cage-kiosk/cage) (with Xwayland):
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
+  RL_DEBUG_AUTORUN=selftest cage -- ./gradlew runClient
+```
+
+cage may not pass the exit code on, so check `pass` in the result file.
 
 Known gaps (solo-only limits, not bugs): the dummy is a client-side entity
 the server can't see, so a hit never lands - `cps_within_cap` only checks the
