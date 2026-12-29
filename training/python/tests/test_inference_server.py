@@ -55,6 +55,7 @@ def _export(tmp_path, lstm_hidden: int):
             "optimizer_state_dict": {},
             "update": 1,
             "obs_dim": features.OBS_DIM,
+            "wire_version": features.WIRE_VERSION,
             "arch": {
                 "hidden_size": 16, "num_layers": 1, "slot_dim": model.slot_dim,
                 "lstm_hidden": lstm_hidden,

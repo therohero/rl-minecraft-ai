@@ -1,0 +1,42 @@
+import math
+
+import numpy as np
+
+import features
+from opponents import enemy0_offset
+from probe_human import Tracker
+
+
+def _run(yaw_per_tick, rel=(0.0, 2.0), attack=False, ticks=200):
+    t = Tracker(1)
+    obs = np.zeros((1, features.OBS_DIM), dtype=np.float32)
+    e = enemy0_offset()
+    obs[0, e], obs[0, e + 2], obs[0, e + 4] = 1.0, rel[0], rel[1]
+    for i in range(ticks):
+        act = np.zeros((1, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
+        act[0, 2] = yaw_per_tick(i)
+        act[0, 5] = attack
+        t.update(obs, act, np.array([False]))
+    return t.summary()
+
+
+def test_a_constant_spin_is_counted():
+    s = _run(lambda i: 0.2)
+    assert s["spins_per_min"] > 30
+    assert s["shakes_per_s"] == 0
+
+
+def test_shaking_is_not_spinning():
+    s = _run(lambda i: 0.1 * (-1) ** i)
+    assert s["spins_per_min"] == 0
+    assert s["shakes_per_s"] > 15
+
+
+def test_facing_and_swing_accuracy():
+    ahead = _run(lambda i: 0.0, attack=True)
+    assert ahead["facing_pct"] == 100 and ahead["swing_on_target_pct"] == 100
+    behind = _run(lambda i: 0.0, rel=(0.0, -2.0), attack=True)
+    assert behind["facing_pct"] == 0 and behind["swing_on_target_pct"] == 0
+    far = _run(lambda i: 0.0, rel=(0.0, 8.0), attack=True)
+    assert far["facing_pct"] == 100 and far["swing_on_target_pct"] == 0
+    assert math.isclose(far["turn_deg_per_s"], 0.0)

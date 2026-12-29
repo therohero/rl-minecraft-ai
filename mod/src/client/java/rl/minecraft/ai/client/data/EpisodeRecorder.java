@@ -26,7 +26,7 @@ import java.time.format.DateTimeFormatter;
  * ({@code {t, kit, target, obs, action}}, obs raw / un-normalised) followed by
  * a trailing outcome record with no {@code obs} key:
  *
- * <pre>{t, outcome, reason, self_hp_end, enemy_hp_end, opponent, server, match}</pre>
+ * <pre>{t, outcome, reason, self_hp_end, enemy_hp_end, opponent, server, match, wire_version}</pre>
  *
  * so {@code training/python/train_from_episodes.py} gets a clean per-fight
  * return and win/loss instead of guessing from the observation stream. A
@@ -34,6 +34,8 @@ import java.time.format.DateTimeFormatter;
  */
 public final class EpisodeRecorder implements AutoCloseable {
     private static final Gson GSON = new Gson();
+    /** Which observation layout/meaning the logged {@code obs} uses: {@code sim/src/protocol.rs::WIRE_VERSION}. */
+    private static final int WIRE_VERSION = 10;
     private static final DateTimeFormatter STAMP =
         DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneId.systemDefault());
 
@@ -126,6 +128,7 @@ public final class EpisodeRecorder implements AutoCloseable {
             end.addProperty("opponent", opponent);
             end.addProperty("server", server);
             end.addProperty("match", match);
+            end.addProperty("wire_version", WIRE_VERSION);
             writer.write(GSON.toJson(end));
             writer.write('\n');
             writer.flush();

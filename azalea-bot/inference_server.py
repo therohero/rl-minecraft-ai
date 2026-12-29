@@ -122,6 +122,9 @@ def _load_policy_and_spec(model_dir: str, device: torch.device):
     policy.eval()
     with open(spec_path) as f:
         spec = json.load(f)
+    if spec.get("wire_version", 9) < 10:
+        log.warning("this model predates the enemy-direction fix (observation v10): the current "
+                    "azalea_bot / mod feed it observations it wasn't trained on - retrain and re-export")
     return policy, spec, os.path.getmtime(policy_path)
 
 

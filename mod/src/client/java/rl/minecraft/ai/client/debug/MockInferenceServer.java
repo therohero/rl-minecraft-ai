@@ -129,23 +129,21 @@ final class MockInferenceServer {
 
     /**
      * Radians to add to yaw this tick to point at the nearest enemy. The obs
-     * gives each enemy in the self-frame ({@code rot()} in {@code ObservationBuilder}
-     * rotates world offsets by {@code +self_yaw}), so the world bearing is
-     * {@code atan2(-rel_x, rel_z) - self_yaw} and the turn to make is that minus
-     * the current {@code self_yaw} again. Clamped so the guard, not the mock, is
-     * what shapes the motion. Falls back to a harmless wobble with no enemy.
+     * gives each enemy in the self-frame ({@code rel_z} ahead, {@code rel_x} to
+     * the right), so the turn to make is just {@code atan2(-rel_x, rel_z)} -
+     * {@code self_yaw} must not be needed; if it were, the observation's rotation
+     * would be wrong. Clamped so the guard, not the mock, is what shapes the
+     * motion. Falls back to a harmless wobble with no enemy.
      */
     private double faceEnemyYaw(JsonObject obs) {
         try {
             JsonArray enemies = obs.getAsJsonArray("enemies");
-            double selfYaw = obs.get("self_yaw").getAsDouble();
             for (int i = 0; i < enemies.size(); i++) {
                 JsonObject e = enemies.get(i).getAsJsonObject();
                 if (e.get("present").getAsDouble() < 0.5) continue;
                 double relX = e.get("rel_x").getAsDouble();
                 double relZ = e.get("rel_z").getAsDouble();
-                double delta = Math.atan2(-relX, relZ) - 2.0 * selfYaw;
-                delta = Math.atan2(Math.sin(delta), Math.cos(delta));   // wrap to (-pi, pi]
+                double delta = Math.atan2(-relX, relZ);
                 return Math.max(-0.15, Math.min(0.15, delta));
             }
         } catch (RuntimeException ignored) {

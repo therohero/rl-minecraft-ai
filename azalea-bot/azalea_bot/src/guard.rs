@@ -113,8 +113,8 @@ pub(crate) struct GuardConfig {
     /// `place_reach` (vanilla survival default 4.5) - the sim's mine/place
     /// range, distinct from melee `reach`.
     pub mine_reach: f64,
-    /// Hitbox inflation for the crosshair test (blocks) - vanilla inflates
-    /// the attack pick AABB by 0.1.
+    /// Hitbox inflation for the crosshair test (blocks) - 0 like vanilla
+    /// 1.21.11 (`AttackRange` hitbox margin of a normal weapon).
     pub hitbox_expansion: f64,
     /// Require an unobstructed line of sight to the target before attacking.
     pub require_line_of_sight: bool,
@@ -145,7 +145,7 @@ impl Default for GuardConfig {
             reach_margin: 0.35,
             allow_diagonal: false,
             mine_reach: 4.5,
-            hitbox_expansion: 0.1,
+            hitbox_expansion: 0.0,
             require_line_of_sight: true,
             max_cps: 12.0,
             click_jitter_ms: 25.0,

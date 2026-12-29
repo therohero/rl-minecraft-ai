@@ -339,7 +339,10 @@ public final class FightController {
 
         GameMode gm = gameMode(mc);
 
-        // --- respawn / new player-entity instance (== a death mid-fight) ---
+        String dim = world.getRegistryKey().getValue().toString();
+
+        // --- respawn / new player-entity instance (== a death mid-fight, unless a
+        //     portal caused it - the dimension branch below handles that) ---
         if (self != lastSelfSeen) {
             boolean hadPrevious = lastSelfSeen != null;
             lastSelfSeen = self;
@@ -349,16 +352,14 @@ public final class FightController {
             lastSelectedSlot = -1;
             prevHurtTime = 0;
             lastAttacker = null;
-            if (hadPrevious) {
+            if (hadPrevious && dim.equals(lastDim)) {
                 String r = deathWatch.onPlayerEntitySwapped();
                 if (r != null && handleDeath(mc, r)) return;
             }
             deathWatch.reset();
-            lastDim = world.getRegistryKey().getValue().toString();
         }
 
         // --- dimension change (portal etc.) - an episode boundary, not a stop ---
-        String dim = world.getRegistryKey().getValue().toString();
         if (!dim.equals(lastDim)) {
             lastDim = dim;
             if (mode == Mode.TRAINING && recorder != null) {

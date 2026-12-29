@@ -177,6 +177,9 @@ public final class SelfTest {
                     controller.start(true, true, chat);
                 }
                 if (phaseTicks >= 15) {
+                    // Start well off target, so a wrongly rotated observation
+                    // cannot pass by simply never moving the aim.
+                    self.setYaw(self.getYaw() + 110.0f);
                     aimErrStart = aimError(mc);
                     advance(Phase.RUN);
                 }
@@ -249,7 +252,7 @@ public final class SelfTest {
         record("actions_applied", actionsApplied > 0,
             actionsApplied + " ticks applied an action");
         if (!Double.isNaN(aimErrStart) && !Double.isNaN(aimErrEnd)) {
-            record("aim_converges", aimErrEnd <= aimErrStart + 2.0 || aimErrEnd < 15.0,
+            record("aim_converges", aimErrStart > 60.0 && aimErrEnd < 15.0,
                 String.format("angle-to-target %.1f° -> %.1f°", aimErrStart, aimErrEnd));
         } else {
             skip("aim_converges", "no dummy target to measure against");

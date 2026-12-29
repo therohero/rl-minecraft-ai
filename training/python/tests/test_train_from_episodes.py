@@ -1,7 +1,7 @@
 """Tests for `train_from_episodes._load_session` - the trailing outcome
 record the mod now logs (`{t, outcome, self_hp_end, enemy_hp_end}`) must
-drive the terminal reward, and datasets without one must still fall back to
-the old observation-stream heuristic."""
+drive the terminal reward, and fights recorded with another observation version
+must be skipped."""
 
 import json
 from types import SimpleNamespace
@@ -11,7 +11,8 @@ import pytest
 
 import train_from_episodes as tfe
 
-_ARGS = SimpleNamespace(per_hp_dealt=1.0, per_hp_taken=1.0, win=100.0, loss=100.0,
+_ARGS = SimpleNamespace(turn_penalty=0.0, turn_jerk_penalty=0.0, aim_error_penalty=0.0,
+                        per_hp_dealt=1.0, per_hp_taken=1.0, win=100.0, loss=100.0,
                         approach_per_block=0.0, aim_bonus=0.0)
 
 
@@ -34,8 +35,8 @@ def _write(tmp_path, ticks, outcome_rec=None):
     with p.open("w") as f:
         for r in ticks:
             f.write(json.dumps(r) + "\n")
-        if outcome_rec is not None:
-            f.write(json.dumps(outcome_rec) + "\n")
+        rec = {"t": len(ticks), "outcome": "unknown", "wire_version": tfe.features.WIRE_VERSION}
+        f.write(json.dumps({**rec, **(outcome_rec or {})}) + "\n")
     return str(p)
 
 
@@ -75,13 +76,12 @@ def test_find_sessions_skips_manifest(tmp_path):
     assert [p.rsplit("/", 1)[-1] for p in found] == ["session-a.jsonl"]
 
 
-def test_legacy_session_without_outcome_uses_heuristic(tmp_path):
-    # enemy present at t0, gone at the end, we're alive -> heuristic win.
-    ticks = [_tick(i, 20.0, 20.0) for i in range(4)]
-    ticks.append(_tick(4, 20.0, 0.0, present=False))
-    path = _write(tmp_path, ticks)  # no outcome record
-    _, _, _, _, reward, _ = tfe._load_session(path, scale=10.0)
-    assert reward[-1] == pytest.approx(_ARGS.win)
+@pytest.mark.parametrize("rec", [None, {"t": 5, "outcome": "win"}, {"t": 5, "outcome": "win", "wire_version": 9}])
+def test_other_observation_versions_are_skipped(tmp_path, rec):
+    ticks = [_tick(i, 20.0, 20.0) for i in range(5)]
+    path = tmp_path / "session-old.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in [*ticks, *([rec] if rec else [])]))
+    assert tfe._load_session(str(path), scale=10.0) is None
 
 
 def test_approach_shaping_rewards_closing_distance(tmp_path, monkeypatch):

@@ -39,7 +39,7 @@ from logging_setup import get_logger
 log = get_logger(__name__)
 
 # --- wire framing: keep in lockstep with sim/src/protocol.rs ---
-WIRE_VERSION = 9
+WIRE_VERSION = features.WIRE_VERSION
 MSG_HELLO_REQ = 1
 MSG_HELLO_RESP = 2
 MSG_ACTION = 3
@@ -51,14 +51,18 @@ _HEADER = struct.Struct("<BBIHH")  # type, version, seq, frag_idx, frag_count
 # Seconds to wait for a reply datagram before retransmitting the request.
 # On loopback a round-trip is microseconds, so this only fires on an actual
 # datagram drop (a large state batch overflowing the socket buffer at high
-# arena counts). Keep it well above any plausible GC / scheduler hiccup but
-# far below the old 2.0 s - a drop then costs ~0.4 s to recover, not 2 s.
+# arena counts). Keep it well above any plausible GC / scheduler hiccup: a drop
+# costs this long to recover.
 RECV_TIMEOUT = 0.4
 MAX_RETRIES = 60
 
 # `cargo build` names the binary `mc_pvp_sim.exe` on Windows and plain
 # `mc_pvp_sim` on Linux/macOS.
-DEFAULT_SIM_BINARY = "../sim/target/release/" + ("mc_pvp_sim.exe" if os.name == "nt" else "mc_pvp_sim")
+_TRAINING_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_SIM_BINARY = os.path.join(
+    _TRAINING_DIR, "sim", "target", "release", "mc_pvp_sim.exe" if os.name == "nt" else "mc_pvp_sim"
+)
+CHECKPOINT_DIR = os.path.join(_TRAINING_DIR, "checkpoints")
 
 
 def _build_frames(msg_type: int, seq: int, payload: bytes) -> list[bytes]:
@@ -128,8 +132,8 @@ class SelfPlayArenaEnv:
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         # A single state batch is several 60 KB datagrams that arrive back to
         # back on loopback; the default ~208 KB socket buffer overflows and
-        # drops fragments once the arena count is high, forcing a 2 s
-        # retransmit stall. Ask for plenty - the kernel silently clamps to
+        # drops fragments once the arena count is high, forcing a
+        # `RECV_TIMEOUT` retransmit stall. Ask for plenty - the kernel silently clamps to
         # net.core.rmem_max / wmem_max, and we check the effective size below.
         for opt in (socket.SO_RCVBUF, socket.SO_SNDBUF):
             try:
@@ -180,7 +184,7 @@ class SelfPlayArenaEnv:
             match_time_seconds=hello.get("match_time_seconds", 90.0),
             arena_radius=hello.get("arena_radius", 12.0),
             terrain_max_amplitude=hello.get("terrain_max_amplitude", 3.0),
-            max_look_delta=hello.get("max_look_delta", 3.0),
+            max_look_delta=hello["max_look_delta"],
             max_ping_ms=hello.get("max_ping_ms", 100.0),
             max_observed_enemies=hello.get("max_observed_enemies", 3),
             max_observed_teammates=hello.get("max_observed_teammates", 2),

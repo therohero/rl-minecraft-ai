@@ -7,11 +7,12 @@ or league needed.
 Action head layout:
   - 4 continuous dims (move_x, move_z, yaw_delta, pitch_delta): Gaussian
     with state-independent learned log-std, squashed through tanh to [-1, 1].
-  - 4 binary dims (jump, attack, sprint, use_item): independent Bernoulli
-    via sigmoid logits.
-  - 1 categorical dim (physical hotbar slot, `HOTBAR_SLOTS` classes): a
-    softmax over `kit::Item`. Selecting a different valid item on the same
-    tick as `attack` triggers the vanilla attribute-swap bug.
+  - 5 binary dims (jump, attack, sprint, use_item, sneak): independent
+    Bernoulli via sigmoid logits.
+  - 1 categorical dim (`HOTBAR_ACTION_DIM` classes): select one of the 9
+    hotbar slots, or hotkey a `kit::Item` into the selected slot. Changing the
+    held item on the same tick as `attack` triggers the vanilla attribute-swap
+    bug.
 """
 
 import math

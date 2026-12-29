@@ -1,8 +1,8 @@
 # TODO
 
 Features and improvements to build. Derived from gaps and `// not implemented`
-notes in the code — prune / reprioritise freely. One branch per item (see
-`CLAUDE.md`), checked off only after the user has verified it.
+notes in the code — prune / reprioritise freely. An item leaves this list in the
+commit that finishes it.
 
 ## Training (`training/`)
 
@@ -13,14 +13,15 @@ notes in the code — prune / reprioritise freely. One branch per item (see
   vs the scripted bot is empirical - tune the weights from the first few
   thousand updates (the unshaped run stalled with entropy flat ~12, returns ~0).
 
-- [ ] **Confirm the tighter `max_look_delta` default (0.2 rad/tick) stops the
-  spin-and-spam exploit.** With the old 3.0 the policy learned to spin at full
-  speed and spam attack (great vs the scripted bot in the sim, but the live
-  guard dropped nearly every swing). The default changed on
-  `fix/look-delta-default`; merge it once a fresh run with the new default,
-  tried live with the guard **on**, aims and lands hits. If it still spins,
-  add a turn-speed penalty to `arena.rs::reward` (and mirror it in
-  `train_from_episodes.py`).
+- [ ] **Finish and try the human-like model (`fix/look-delta-default`).**
+  Every model up to wire version 9 saw enemy positions rotated the wrong way,
+  so it could not learn to aim and learned to spin and spam attack. With that
+  fixed and the turn / jerk / aim-error / wasted-swing penalties on, a flat-ground
+  run passed `probe_human.py` after 200 updates (2026-12-29); a longer run with
+  terrain follows. Still needed before merging the branch: the mod selftest, and a
+  live try with the guard **on**.
+- [ ] **Mirror the wasted-swing penalty in `train_from_episodes.py`.** The other
+  three human-likeness penalties are mirrored; this one is sim-only.
 
 ## Live bridge (`azalea-bot/`)
 

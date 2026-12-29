@@ -36,7 +36,7 @@ HOTBAR_ACTION_DIM = HOTBAR_SLOTS + ITEM_COUNT
 # One action row on the wire: 4 continuous + 5 binary + 1 held-slot index.
 ACTION_FLOATS_PER_SLOT = 10
 
-# --- wire observation layout (must match sim/src/protocol.rs, WIRE_VERSION 9) ---
+# --- wire observation layout (must match sim/src/protocol.rs, WIRE_VERSION) ---
 # v9 adds the `self_effects` block (one float per effects.rs::Effect,
 # amplifier + 1 while active, else 0) right after self_mining, and widens the
 # `inventory` block by the 5 new splash-potion items. v8 added self_mining.
@@ -113,6 +113,18 @@ def obs_dim() -> int:
     )
 
 
+def require_current_obs(ckpt: dict, name: str) -> None:
+    """Refuse a checkpoint whose observations meant something else. v10 changed
+    the meaning of fields without changing their count, so `obs_dim` alone
+    can't catch it - an old policy would load fine and play blind."""
+    version = ckpt.get("wire_version", 9)
+    if version != WIRE_VERSION:
+        raise ValueError(
+            f"{name} was trained on observation version {version}, but this code uses {WIRE_VERSION} "
+            "(v10 fixed the enemy direction, see sim/src/protocol.rs) - it has to be retrained (--fresh)"
+        )
+
+
 def _events_base() -> int:
     return (
         OBS_SELF_FLOATS
@@ -124,6 +136,9 @@ def _events_base() -> int:
         + OBS_GLOBAL_FLOATS
     )
 
+
+# Mirrors sim/src/protocol.rs::WIRE_VERSION; also stamped into checkpoints.
+WIRE_VERSION = 10
 
 WIRE_FLOATS_PER_SLOT = wire_floats_per_slot()
 OBS_DIM = obs_dim()

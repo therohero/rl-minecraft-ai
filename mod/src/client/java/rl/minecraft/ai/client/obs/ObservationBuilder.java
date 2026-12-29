@@ -40,12 +40,25 @@ import java.util.List;
  * {@code swapLockout}); {@code shield_disabled} and {@code mining} are read
  * straight off client-local vanilla state (the item-cooldown manager and the
  * interaction manager's own mining flag - no packet tracking needed, unlike
- * {@code azalea_bot}'s headless {@code tracker.rs}). Sim-only geometry
- * ({@code dist_from_center}, {@code time_left}) is filled from spec so the
- * normalised feature lands in the trained range.
+ * {@code azalea_bot}'s headless {@code tracker.rs}). Fields a live world has no
+ * equivalent for ({@code dist_from_center}, {@code time_left}, the absolute
+ * ground height) get a fixed value from inside the trained range.
  */
 public final class ObservationBuilder {
     private static final ItemStack SHIELD_PROBE = new ItemStack(Items.SHIELD);
+
+    /** A live server has no arena centre; this is a typical mid-arena value from training. */
+    private static final double NEUTRAL_DIST_FROM_CENTER = 0.5;
+    /** The sim's {@code hurt_time_left} is the 20-tick invulnerability window, not the 10-tick red flash. */
+    private static final double HURT_WINDOW_TICKS = 20.0;
+    // The sim's velocity convention (sim/src/physics.rs): horizontal speed after
+    // friction; vertical speed as last moved, where vanilla's is a gravity step ahead.
+    private static final double GROUND_DRAG = 0.6 * 0.91;
+    private static final double AIR_DRAG = 0.91;
+    private static final double Y_DRAG = 0.98;
+    private static final double GRAVITY = 0.08;
+    /** A jump longer than this in one tick is a teleport, not movement. */
+    private static final double TELEPORT_BLOCKS = 4.0;
 
     private ObservationBuilder() {}
 
@@ -67,9 +80,10 @@ public final class ObservationBuilder {
 
         // --- self scalars ---
         o.addProperty("self_hp", self.getHealth());
-        o.addProperty("self_vel_x", vel.x);
-        o.addProperty("self_vel_y", vel.y);
-        o.addProperty("self_vel_z", vel.z);
+        double[] selfVel = rot(vel.x, vel.z, sinY, cosY);
+        o.addProperty("self_vel_x", selfVel[0]);
+        o.addProperty("self_vel_y", self.isOnGround() ? 0.0 : vel.y / Y_DRAG + GRAVITY);
+        o.addProperty("self_vel_z", selfVel[1]);
         o.addProperty("self_yaw", yaw);
         o.addProperty("self_pitch", pitch);
         o.addProperty("self_on_ground", self.isOnGround());
@@ -79,18 +93,17 @@ public final class ObservationBuilder {
         KitItem held = KitItem.of(self.getMainHandStack());
         o.addProperty("self_shield", usingItem && held.isShieldish() ? 1.0 : 0.0);
 
-        double dist = Math.sqrt(pos.x * pos.x + pos.z * pos.z);
-        o.addProperty("self_dist_from_center", dist / spec.arenaRadius);
+        o.addProperty("self_dist_from_center", NEUTRAL_DIST_FROM_CENTER);
 
         double selfGround = surfaceY(world, pos.x, pos.z, pos.y);
         // sim convention: forward = (-sin, cos), right = (cos, sin); sample 1 block out.
         double groundFwd = surfaceY(world, pos.x - sinY, pos.z + cosY, pos.y);
         double groundRight = surfaceY(world, pos.x + cosY, pos.z + sinY, pos.y);
-        o.addProperty("self_ground_height", selfGround);
+        o.addProperty("self_ground_height", 0.0); // heights are relative to our own ground
         o.addProperty("self_slope_forward", groundFwd - selfGround);
         o.addProperty("self_slope_right", groundRight - selfGround);
 
-        o.addProperty("self_hurt", clamp01(self.hurtTime / 10.0));
+        o.addProperty("self_hurt", clamp01(self.timeUntilRegen / HURT_WINDOW_TICKS));
         o.addProperty("self_held", KitItem.of(self.getMainHandStack()).ordinal());
         o.addProperty("self_absorption", self.getAbsorptionAmount());
         o.addProperty("self_eating", usingItem && (held.isFood() || held.isSplashPotion()) ? 1.0 : 0.0);
@@ -156,7 +169,7 @@ public final class ObservationBuilder {
             boolean ally = self.isTeammate(p);
             if (ally && nTeammates >= spec.maxObservedTeammates) continue;
             if (!ally && nEnemies >= spec.maxObservedEnemies) continue;
-            JsonObject row = otherRow(p, self, world, sinY, cosY);
+            JsonObject row = otherRow(p, self, world, sinY, cosY, selfGround, spec.terrainMaxAmplitude);
             if (ally) { teammates.add(row); nTeammates++; }
             else { enemies.add(row); nEnemies++; }
         }
@@ -203,20 +216,31 @@ public final class ObservationBuilder {
     }
 
     private static JsonObject otherRow(PlayerEntity p, PlayerEntity self, ClientWorld world,
-                                       double sinY, double cosY) {
+                                       double sinY, double cosY, double selfGround, double maxAmp) {
         double[] rel = rot(p.getX() - self.getX(), p.getZ() - self.getZ(), sinY, cosY);
         KitItem main = KitItem.of(p.getMainHandStack());
         boolean using = p.isUsingItem();
+        // The server only sends another player's velocity on knockback, so measure
+        // how far they moved last tick and apply the friction the sim's value has.
+        double drag = p.isOnGround() ? GROUND_DRAG : AIR_DRAG;
+        double movedX = p.getX() - p.lastX;
+        double movedY = p.getY() - p.lastY;
+        double movedZ = p.getZ() - p.lastZ;
+        if (movedX * movedX + movedY * movedY + movedZ * movedZ > TELEPORT_BLOCKS * TELEPORT_BLOCKS) {
+            movedX = movedY = movedZ = 0.0;
+        }
+        double[] rv = rot(movedX * drag, movedZ * drag, sinY, cosY);
         JsonObject r = new JsonObject();
         r.addProperty("present", 1.0);
         r.addProperty("hp", p.getHealth() + p.getAbsorptionAmount());
         r.addProperty("rel_x", rel[0]);
         r.addProperty("rel_y", p.getY() - self.getY());
         r.addProperty("rel_z", rel[1]);
-        r.addProperty("vel_x", p.getVelocity().x);
-        r.addProperty("vel_y", p.getVelocity().y);
-        r.addProperty("vel_z", p.getVelocity().z);
-        r.addProperty("ground_height", surfaceY(world, p.getX(), p.getZ(), p.getY()));
+        r.addProperty("vel_x", rv[0]);
+        r.addProperty("vel_y", p.isOnGround() ? 0.0 : movedY);
+        r.addProperty("vel_z", rv[1]);
+        r.addProperty("ground_height", MathHelper.clamp(
+            surfaceY(world, p.getX(), p.getZ(), p.getY()) - selfGround, -maxAmp, maxAmp));
         r.addProperty("blocking", using && (main == KitItem.EMPTY || main.isShieldish()) ? 1.0 : 0.0);
         r.addProperty("eating", using && main.isFood() ? 1.0 : 0.0);
         r.addProperty("held_ranged", main.isRanged() ? 1.0 : 0.0);
@@ -232,9 +256,10 @@ public final class ObservationBuilder {
         }
     }
 
-    /** world offset = ox*right(yaw) + oz*forward(yaw); right=(cos,sin), forward=(-sin,cos). */
+    /** World vector -> yaw frame {along right, along forward}; right=(cos,sin), forward=(-sin,cos),
+     *  so something dead ahead is (0, +) at every yaw. Mirrors the sim's observation.rs. */
     private static double[] rot(double dx, double dz, double sinY, double cosY) {
-        return new double[] { dx * cosY - dz * sinY, dx * sinY + dz * cosY };
+        return new double[] { dx * cosY + dz * sinY, dz * cosY - dx * sinY };
     }
 
     /** y of the topmost full-collision block at/below {@code feetY} near (x,z). */

@@ -25,12 +25,13 @@ import rl.minecraft.ai.client.net.Action;
  * - lighter in places a *real* vanilla client already enforces for free
  * (jump only works on the ground, sprint cost is the real hunger bar, click
  * rate is the real attack cooldown), and adds what a real client can still
- * fake: rotation naturalism and hit legality (reach, facing cone, line of
- * sight, aim-settle). Use only on servers you are authorised to run bots on.
+ * fake: rotation naturalism and hit legality (crosshair on the target's hitbox
+ * within reach, line of sight, aim-settle). Use only on servers you are authorised to run bots on.
  */
 public final class ActionApplier {
     private static final double MOVE_DEAD_ZONE = 0.25;
-    private static final double FACING_DOT = Math.cos(Math.toRadians(14.0));
+    /** Hotbar + main inventory; the indices past it are armour and off-hand. */
+    private static final int MAIN_INVENTORY_SLOTS = 36;
 
     private ActionApplier() {}
 
@@ -72,11 +73,8 @@ public final class ActionApplier {
         // --- attack vs use (mutually exclusive, like the sim) ---
         boolean attacked = false;
         if (a.attack() && target != null && client.interactionManager != null && guard.aimSettled()) {
-            double reachSq = cfg.reach * cfg.reach;
-            if (self.squaredDistanceTo(target) <= reachSq
-                && self.getAttackCooldownProgress(0.5f) >= 1.0f
-                && facing(self, target)
-                && (!cfg.requireLineOfSight || hasLineOfSight(client, self, target))
+            if (self.getAttackCooldownProgress(0.5f) >= 1.0f
+                && crosshairOn(client, self, target, cfg)
                 && guard.tryAttack()) {
                 client.interactionManager.attackEntity(self, target);
                 self.swingHand(Hand.MAIN_HAND);
@@ -142,7 +140,7 @@ public final class ActionApplier {
         if (!guard.tryHotkeySwap(tick)) return false;
         // Main-inventory PlayerInventory indices (9..36) line up 1:1 with
         // PlayerScreenHandler slot ids; the hotbar range was already checked above.
-        for (int i = hotbarSlots; i < inv.size(); i++) {
+        for (int i = hotbarSlots; i < MAIN_INVENTORY_SLOTS; i++) {
             if (KitItem.of(inv.getStack(i)) != want) continue;
             client.interactionManager.clickSlot(self.playerScreenHandler.syncId, i,
                 selectedBefore, SlotActionType.SWAP, self);
@@ -151,20 +149,21 @@ public final class ActionApplier {
         return false;
     }
 
-    private static boolean facing(ClientPlayerEntity self, Entity target) {
-        Vec3d look = self.getRotationVec(1.0f);
-        Vec3d to = target.getEyePos().subtract(self.getEyePos());
-        if (to.lengthSquared() < 1.0e-6) return true;
-        return look.normalize().dotProduct(to.normalize()) >= FACING_DOT;
-    }
-
-    /** Blocks-only line of sight, eye to eye - vanilla attacks don't see through walls either. */
-    private static boolean hasLineOfSight(MinecraftClient client, ClientPlayerEntity self, Entity target) {
-        if (client.world == null) return true;
-        BlockHitResult hit = client.world.raycast(new RaycastContext(
-            self.getEyePos(), target.getEyePos(),
-            RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, self));
-        return hit.getType() == HitResult.Type.MISS;
+    /**
+     * The vanilla (and sim) hit rule: the view ray has to enter the target's
+     * hitbox within reach of our eyes, with no block in the way first.
+     */
+    private static boolean crosshairOn(MinecraftClient client, ClientPlayerEntity self, Entity target,
+                                       RlConfig cfg) {
+        Vec3d eye = self.getEyePos();
+        Vec3d end = eye.add(self.getRotationVec(1.0f).multiply(cfg.reach));
+        Vec3d hit = target.getBoundingBox().contains(eye) ? eye
+            : target.getBoundingBox().raycast(eye, end).orElse(null);
+        if (hit == null) return false;
+        if (!cfg.requireLineOfSight || client.world == null) return true;
+        BlockHitResult block = client.world.raycast(new RaycastContext(
+            eye, hit, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, self));
+        return block.getType() == HitResult.Type.MISS;
     }
 
     private static void press(KeyBinding key, boolean pressed) {

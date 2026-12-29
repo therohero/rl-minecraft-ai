@@ -248,7 +248,7 @@ mod tests {
     fn stronger_amplifier_replaces_weaker_regardless_of_duration() {
         let mut e = StatusEffects::default();
         e.apply(Effect::Speed, 0, 100 * SEC);
-        e.apply(Effect::Speed, 1, 1 * SEC); // shorter but stronger
+        e.apply(Effect::Speed, 1, SEC); // shorter but stronger
         assert_eq!(e.get(Effect::Speed).unwrap().0, 1);
     }
 

@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 ///     use_item, sneak, held_slot]`
 /// The five flags are 0.0/1.0. `held_slot` is rounded and clamped to
 /// `0..HOTBAR_ACTION_DIM`: `0..9` selects a physical hotbar slot (key 1-9),
-/// `9..21` hotkeys `kit::Item` id `(held_slot - 9)` into the selected slot
+/// `9..26` hotkeys `kit::Item` id `(held_slot - 9)` into the selected slot
 /// (vanilla number-key swap; `9` = clear the slot to an empty hand). What a
 /// selected slot holds comes from the kit's `Loadout::hotbar` layout.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -46,7 +46,7 @@ pub struct Action {
     pub attack: bool,
     pub sprint: bool,
     /// Raise the shield / draw the bow / eat / place - dispatched by the
-    /// held item (see `arena::apply_input`).
+    /// held item (see `player::apply_input`).
     pub use_item: bool,
     /// Crouch: ~0.3x move speed, a 1.5-block hitbox, and no walking off the
     /// edge of a block / the platform.
@@ -91,9 +91,6 @@ impl From<[f32; 10]> for Action {
 /// v6: sneak + hunger - new `sneak` action flag (10 action floats now);
 ///     observation gains `self_food`, `self_sneaking` and per-other
 ///     `sneaking`.
-/// v8: mining - observation gains `self_mining` (0..1 break progress on the
-///     block the `uhc` pickaxe is aimed at; 0 when not mining). One extra
-///     self float. No new action - mining reuses `attack`.
 /// v7: vanilla-fidelity pass - **no field added or removed**, but the
 ///     *meaning* of several changes: the world is now a voxel grid so
 ///     `self_ground_height` / `self_slope_*` / per-other `ground_height` /
@@ -104,10 +101,18 @@ impl From<[f32; 10]> for Action {
 ///     action head is rescaled by the larger `max_look_delta` (3.0). A v6
 ///     policy would decode a v7 stream without erroring and silently
 ///     regress - hence the bump.
+/// v8: mining - observation gains `self_mining` (0..1 break progress on the
+///     block the `uhc` pickaxe is aimed at; 0 when not mining). One extra
+///     self float. No new action - mining reuses `attack`.
 /// v9: splash potions - 5 new `kit::Item`s (widening `inventory` and the
 ///     `held_slot` hotkey action) and a new `self_effects` block (one float
 ///     per `effects::Effect`, `amplifier + 1` while active, else 0).
-pub const WIRE_VERSION: u8 = 9;
+/// v10: yaw-frame fix - same fields, new meaning: `rel_x` / `rel_z` of players
+///     and projectiles were rotated by +yaw instead of -yaw (an enemy dead
+///     ahead only read as (0, +) at yaw 0), and `vel_x` / `vel_z` of self and
+///     others were not rotated at all. Both now live in the observer's yaw
+///     frame. Policies trained on v9 or older must be retrained.
+pub const WIRE_VERSION: u8 = 10;
 
 pub const MSG_HELLO_REQ: u8 = 1;
 pub const MSG_HELLO_RESP: u8 = 2;
@@ -280,7 +285,7 @@ pub struct Observation {
     pub teammates: Vec<OtherPlayer>,
     pub projectiles: Vec<ProjectileObs>,
     /// The yaw-rotated `block_view_size` x `block_view_size` column grid
-    /// around the player (row-major, front-left first). Empty when
+    /// around the player (row-major, back-left first). Empty when
     /// `block_view_size == 0`.
     pub block_view: Vec<BlockColumnObs>,
 

@@ -20,7 +20,9 @@ pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation
     let n = players.len();
     let me = &players[me_idx];
     let (sin_y, cos_y) = me.yaw.sin_cos();
-    let rot = |dx: f32, dz: f32| (dx * cos_y - dz * sin_y, dx * sin_y + dz * cos_y);
+    // World -> yaw frame: x = offset . right(yaw), z = offset . forward(yaw),
+    // so something dead ahead is (0, +) at every yaw.
+    let rot = |dx: f32, dz: f32| (dx * cos_y + dz * sin_y, dz * cos_y - dx * sin_y);
     let c = &cfg().combat;
 
     // Nearest living enemies / teammates, by squared distance.
@@ -48,15 +50,16 @@ pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation
     let to_block = |j: usize| -> OtherPlayer {
         let s = players[j].delayed_view(obs_ping);
         let (rx, rz) = rot(s.pos.x - me.pos.x, s.pos.z - me.pos.z);
+        let (vrx, vrz) = rot(s.vel.x, s.vel.z);
         OtherPlayer {
             present: true,
             hp: s.hp + s.absorption,
             rel_x: rx,
             rel_y: s.pos.y - me.pos.y,
             rel_z: rz,
-            vel_x: s.vel.x,
+            vel_x: vrx,
             vel_y: s.vel.y,
-            vel_z: s.vel.z,
+            vel_z: vrz,
             ground_height: arena.world.support_y(
                 s.pos.x.floor() as i32,
                 s.pos.z.floor() as i32,
@@ -142,12 +145,13 @@ pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation
     let ahead = ground_at(me.pos.x + fwd.x * slope_d, me.pos.z + fwd.z * slope_d, me.pos.y);
     let right_h = ground_at(me.pos.x + right.x * slope_d, me.pos.z + right.z * slope_d, me.pos.y);
     let arena_radius = cfg().arena_radius;
+    let (self_vrx, self_vrz) = rot(me.vel.x, me.vel.z);
 
     Observation {
         self_hp: me.hp,
-        self_vel_x: me.vel.x,
+        self_vel_x: self_vrx,
         self_vel_y: me.vel.y,
-        self_vel_z: me.vel.z,
+        self_vel_z: self_vrz,
         self_yaw: me.yaw,
         self_pitch: me.pitch,
         self_on_ground: me.on_ground,

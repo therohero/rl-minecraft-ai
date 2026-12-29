@@ -32,7 +32,11 @@ to train a policy against:
 - vanilla's attack-charge damage scaling, critical hits (falling, not in
   water, not sprinting), sprint-hit knockback - **a landed sprint-hit
   ends your sprint**, so you re-press it for the next one (why W-tapping
-  works) - and the modern **deterministic armour + Protection** formula
+  works). Crits, sweeps and sprint knockback all need more than 90 % charge
+  (`charged_hit_threshold`), a missed swing still resets the charge, and
+  Sharpness scales with it. Sprint knockback is a second push along the
+  attacker's facing on top of the base one, and only a hit that opens a new
+  hurt window knocks back at all. Also the modern **deterministic armour + Protection** formula
   (the pre-1.9 `nextFloat()*0.5+0.5` EPF roll is gone; fall / magic damage
   bypasses armour points but Protection's EPF still applies),
 - the **vanilla 20-tick (1.0 s) hurt-invulnerability window**: only in its
@@ -41,7 +45,7 @@ to train a policy against:
   and resets the window - so focus-firing one target has sharply
   diminishing returns,
 - **sweep attacks** with a real area of effect - **swords only** (vanilla),
-  and only when near-stationary,
+  and only when charged and moving no faster than a walk,
 - **shields** (off-hand, held via `use_item`): a raised shield blocks all
   damage - melee *and* arrows - from within a 180 deg frontal arc and
   negates knockback, at the cost of sneak-speed movement. It does **not**
@@ -222,7 +226,7 @@ sim -> trainer :  MSG_STATE    payload = num_slots * obs_floats_per_slot  f32  (
 
 An action row is `[move_x, move_z, yaw_delta, pitch_delta, jump, attack,
 sprint, use_item, sneak, held_slot]`. `held_slot` `0..HOTBAR_ACTION_DIM`: `0..9`
-selects a physical hotbar slot, `9..21` hotkeys `kit::Item` id
+selects a physical hotbar slot, `9..26` hotkeys `kit::Item` id
 `(held_slot - 9)` into the selected slot. `num_slots = num_arenas *
 players_per_arena` (`players_per_arena =
 2 * team_size`), and `obs_floats_per_slot` depends on how many
@@ -261,7 +265,8 @@ them. Slots come out in team order per arena: team 0's members, then team 1's.
   hand-copies a value.
 
 Changing any field of `Observation` / `Action` means: bump `WIRE_VERSION`
-in `src/protocol.rs` **and** `training/python/env.py`, and update
+in `src/protocol.rs`, `training/python/features.py` **and** the mod's
+`EpisodeRecorder.java`, and update
 `Observation::write_wire` alongside `training/python/features.py::wire_batch_to_obs`
 (and `obs_floats_per_slot` / `features.wire_floats_per_slot()` if the row
 width formula changed).
@@ -306,7 +311,11 @@ correctly:
     match ended, `randomize_spawns` re-rolls terrain + spawns *in place* -
     the "instant reset" the training loop needs.
 
-## Observation layout (wire row, `WIRE_VERSION 9`)
+## Observation layout (wire row, `WIRE_VERSION 10`)
+
+Horizontal positions and velocities are in the observer's yaw frame: x is
+toward its right, z is straight ahead (before v10 positions were rotated the
+wrong way and player velocities not at all).
 
 `Observation::write_wire` emits a flat `f32` row in exactly this order;
 `python/features.py::wire_batch_to_obs` decodes it 1:1. Widths marked `×k`
@@ -321,7 +330,7 @@ repeat for the nearest `k` (short lists zero-padded; `present` flag first).
 | enemies | 13 × `max_observed_enemies` | present, hp+absorption, rel xyz (yaw-rotated), vel xyz, ground_height, blocking, eating, held_ranged, sneaking |
 | teammates | 13 × `max_observed_teammates` | same shape as an enemy block |
 | projectiles | 7 × `max_observed_projectiles` | present, rel xyz, vel xyz |
-| block view | 4 × `block_view_size²` | per column: top_rel (normalized), water, lava, cobweb - row-major, front-left first |
+| block view | 4 × `block_view_size²` | per column: top_rel (normalized), water, lava, cobweb - row-major, back-left first |
 | globals | 3 | time_left, enemies_alive, teammates_alive |
 | events | 7 | reward, damage_dealt, damage_taken, swept, won, lost, done - **dropped** before the policy sees it; the trainer reads reward/done/won/lost off these columns directly |
 
@@ -339,7 +348,7 @@ event floats.
 | `src/arena.rs` | one match: holds the players / projectiles / block grid, runs the tick (`step`) by calling into the modules below, decides match end + instant reset, dispatches block placement and pickaxe mining (`mine_step`) |
 | `src/player.rs` | the `Player` entity and its whole per-tick self-update: input (look / hotbar / item use), physics integration (`integrate` - gravity/swim, then `collision::move_with_collision`; the pre-move block contact is sampled once by `arena` and passed in), the hunger / saturation / exhaustion economy, environmental effects (`apply_block_effects`, incl. fluid push), consumables, damage application, spawn / respawn, the per-tick public-state snapshot ring that laggy observers read |
 | `src/collision.rs` | vanilla per-axis AABB move against the voxel world: swept-box candidate gather (`solid_boxes`), Y/X/Z clip, the 0.6 `maxUpStep` step-up, the sneak edge back-off, and `push_out_of_solids` |
-| `src/combat.rs` | melee: `resolve_melee` (eye-ray target pick against the attacker's ping-delayed view of others, then a server-side reach re-check against the target's current position, damage + knockback, sprint-reset, attack exhaustion, sweep AoE), per-weapon stats, attack-charge scaling, crit (falling / not-in-water) / sweep (near-stationary) / sprint classification, shield block (arc), axe disable, i-frame / last-damage rule |
+| `src/combat.rs` | melee: `resolve_melee` (eye-ray target pick against the attacker's ping-delayed view of others, then a server-side reach re-check against the target's current position, damage + knockback, sprint-reset, attack exhaustion, sweep AoE), per-weapon stats, attack-charge scaling, crit (falling / not-in-water) / sweep (walking speed at most) / sprint classification, shield block (arc), axe disable, i-frame / last-damage rule |
 | `src/projectile.rs` | in-flight arrows / bolts **and thrown splash potions**: spawning, ballistic flight, swept-ray collision; arrows deal damage through armour / shield / i-frames + Piercing + knockback, potions break and apply their effect in a `splash_radius` cloud with distance falloff |
 | `src/effects.rs` | the status-effect table on each `Player` (`StatusEffects`): the 9 `Effect`s, vanilla stacking rules, per-tick Regen/Poison, the move-speed and melee-damage modifiers, and the splash-potion → effect mapping |
 | `src/observation.rs` | `Arena` state -> the wire `Observation` one slot sees (self-relative, nearest few others / arrows, inventory + hotbar, block-grid view, reward + event flags) - the mirror of `training/python/features.py` |
@@ -366,11 +375,11 @@ the full list. Top-level fields, by area:
 | **enchants** | `enchants: { fire_aspect, flame, punch, knockback, knockback_resistance }` - per-player levels (0..1 for resistance), all 0 by default |
 | **latency (domain randomization)** | `min_ping_ms` / `max_ping_ms`, `ping_jitter_ms` |
 | **regularizer** | `max_look_delta` (the per-tick crosshair clamp) |
-| **reward weights** | the `reward` block: `per_hp_dealt` / `per_hp_taken` / `win` / `loss` / `sweep_penalty` / `friendly_fire_penalty`, plus opt-in shaping (all 0 = off): `approach_per_block` and `aim_bonus` (potential-based - reward is the per-tick change of `-approach·dist + aim·cos(aim error)` vs the nearest living enemy, so they telescope and can't be farmed) and `draw_penalty` (subtracted when a match ends with equal team HP). Shaping changes only the scalar `reward`; the observation layout and `WIRE_VERSION` are unchanged |
+| **reward weights** | the `reward` block: `per_hp_dealt` / `per_hp_taken` / `win` / `loss` / `sweep_penalty` / `friendly_fire_penalty`, plus opt-in shaping (all 0 = off): `approach_per_block` and `aim_bonus` (potential-based - reward is the per-tick change of `-approach·dist + aim·cos(aim error)` vs the nearest living enemy, so they telescope and can't be farmed) and `draw_penalty` (subtracted when a match ends with equal team HP), and the human-likeness penalties `turn_penalty`, `turn_jerk_penalty`, `aim_error_penalty`, `swing_waste_penalty` (0 = off). Shaping changes only the scalar `reward`; the observation layout and `WIRE_VERSION` are unchanged |
 
 The `combat` block then holds the fine-grained numbers, grouped roughly as:
 
-- **melee** - reach, hitbox inflation, the i-frame window, attack-charge
+- **melee** - reach, hitbox inflation (0, like vanilla), the i-frame window, attack-charge
   timing, crit / sweep / sprint-knockback numbers.
 - **shield** - block amount + arc, the axe shield-disable, `swap_lockout_seconds`.
 - **weapons** - axe / bow / crossbow damage and timing, Sharpness / Power

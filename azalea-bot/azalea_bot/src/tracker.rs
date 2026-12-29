@@ -15,8 +15,9 @@
 //!
 //! All timers are in game ticks and advanced once per tick by `advance`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
+use azalea::Vec3;
 use azalea::inventory::components::EquipmentSlot;
 use azalea::protocol::packets::game::ClientboundGamePacket;
 use azalea::protocol::packets::game::c_set_player_team::Method as TeamMethod;
@@ -26,6 +27,13 @@ use azalea::world::MinecraftEntityId;
 /// Sim's `hurt_time_left` is the 20-tick (1.0 s) `invulnerableTime` window,
 /// not vanilla's shorter 10-tick `hurtTime` render timer - match the sim.
 const HURT_WINDOW_TICKS: u32 = 20;
+
+/// How many ticks back another player's speed is measured over. Servers send
+/// player positions every 2 ticks, so a 1-tick difference would alternate
+/// between zero and double the real speed.
+const SPEED_WINDOW_TICKS: usize = 2;
+/// A jump longer than this per tick is a teleport, not movement.
+const TELEPORT_BLOCKS_PER_TICK: f64 = 4.0;
 
 /// Whether another player counts as friend or foe for the observation split
 /// and the attack guard.
@@ -43,6 +51,8 @@ pub struct Tracker {
     my_team: Option<String>,
     /// Other entities' main-hand item, from `ClientboundSetEquipment`.
     mainhand: HashMap<MinecraftEntityId, ItemKind>,
+    /// Other players' last few per-tick positions, oldest first.
+    positions: HashMap<MinecraftEntityId, VecDeque<Vec3>>,
     /// Ticks left on our hurt-invulnerability flash (counts down).
     hurt_ticks: u32,
     /// Ticks left on a shield lock-out from an axe hit (counts down).
@@ -149,6 +159,38 @@ impl Tracker {
     /// The main-hand item last broadcast for `id`, if any.
     pub fn mainhand_of(&self, id: MinecraftEntityId) -> Option<ItemKind> {
         self.mainhand.get(&id).copied()
+    }
+
+    /// Record where every visible player is this tick (players no longer
+    /// listed are forgotten). Call exactly once per tick.
+    pub fn track_positions(&mut self, players: impl Iterator<Item = (MinecraftEntityId, Vec3)>) {
+        let mut old = std::mem::take(&mut self.positions);
+        for (id, pos) in players {
+            let mut trail = old.remove(&id).unwrap_or_default();
+            trail.push_back(pos);
+            if trail.len() > SPEED_WINDOW_TICKS + 1 {
+                trail.pop_front();
+            }
+            self.positions.insert(id, trail);
+        }
+    }
+
+    /// Blocks per tick `id` has been moving, from its tracked positions. The
+    /// protocol only sends another player's velocity on knockback, so the
+    /// entity's own velocity field doesn't show walking or strafing.
+    pub fn movement_of(&self, id: MinecraftEntityId) -> Vec3 {
+        let Some(trail) = self.positions.get(&id) else { return Vec3::ZERO };
+        let (Some(first), Some(last)) = (trail.front(), trail.back()) else { return Vec3::ZERO };
+        let ticks = (trail.len() - 1).max(1) as f64;
+        let d = Vec3::new(
+            (last.x - first.x) / ticks,
+            (last.y - first.y) / ticks,
+            (last.z - first.z) / ticks,
+        );
+        if d.x * d.x + d.y * d.y + d.z * d.z > TELEPORT_BLOCKS_PER_TICK.powi(2) {
+            return Vec3::ZERO;
+        }
+        d
     }
 
     /// Advance every tick timer by one tick. `drawing_bow` is whether the
@@ -279,5 +321,21 @@ mod tests {
         assert!(t.self_swap_lockout(0.05) > 0.0);
         t.advance(false);
         assert_eq!(t.self_swap_lockout(0.05), 0.0);
+    }
+
+    #[test]
+    fn speed_is_steady_when_positions_arrive_every_other_tick() {
+        let id = MinecraftEntityId(7);
+        let mut t = Tracker::new();
+        for (tick, x) in [0.0, 0.0, 0.4, 0.4, 0.8, 0.8].into_iter().enumerate() {
+            t.track_positions([(id, Vec3::new(x, 64.0, 0.0))].into_iter());
+            if tick >= 2 {
+                assert!((t.movement_of(id).x - 0.2).abs() < 1e-9, "tick {tick}");
+            }
+        }
+        t.track_positions([(id, Vec3::new(500.0, 64.0, 0.0))].into_iter());
+        assert_eq!(t.movement_of(id).x, 0.0, "a teleport is not speed");
+        t.track_positions(std::iter::empty());
+        assert_eq!(t.movement_of(id).x, 0.0, "an unseen player is forgotten");
     }
 }

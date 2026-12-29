@@ -40,7 +40,7 @@ import torch
 
 import features
 from device import resolve_device
-from env import DEFAULT_SIM_BINARY, SelfPlayArenaEnv
+from env import CHECKPOINT_DIR, DEFAULT_SIM_BINARY, SelfPlayArenaEnv
 from frame_stack import FrameStacker
 from logging_setup import get_logger, paint
 from metrics import MetricsWriter
@@ -122,6 +122,10 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_approach_per_block": ("reward", "approach_per_block"),
     "reward_aim_bonus": ("reward", "aim_bonus"),
     "reward_draw_penalty": ("reward", "draw_penalty"),
+    "reward_turn_penalty": ("reward", "turn_penalty"),
+    "reward_turn_jerk_penalty": ("reward", "turn_jerk_penalty"),
+    "reward_aim_error_penalty": ("reward", "aim_error_penalty"),
+    "reward_swing_waste_penalty": ("reward", "swing_waste_penalty"),
 }
 
 # Default `--num-arenas` is derived from the detected CPU count rather than
@@ -329,7 +333,7 @@ def build_actions(act_out: dict, num_slots: int) -> np.ndarray:
     rows[:, 3] = squashed[:, 3] * max_look_delta  # pitch_delta
     b = features.BINARY_ACTION_DIM
     rows[:, 4 : 4 + b] = binary  # jump, attack, sprint, use_item, sneak (0.0/1.0 samples)
-    rows[:, 4 + b] = slot  # held-slot action: 0..8 select, 9..20 hotkey item id (a-9)
+    rows[:, 4 + b] = slot  # held-slot action: 0..8 select, 9..25 hotkey item id (a-9)
     return rows  # ndarray [num_slots, ACTION_FLOATS_PER_SLOT]; env.step consumes it without a copy
 
 
@@ -437,7 +441,7 @@ def main():
         type=int,
         default=256,
         help="trunk width (default 256) - a balanced default: enough capacity for nuanced combat "
-        "behaviour from the 24-dim observation, still tiny enough that CPU rollout collection stays "
+        "behaviour, still tiny enough that CPU rollout collection stays "
         "latency-bound. Changing this makes existing checkpoints unresumable (pass --fresh).",
     )
     net.add_argument(
@@ -455,9 +459,8 @@ def main():
         "--frame-stack's fixed window, the LSTM carries unbounded state across ticks (truncated "
         "at the rollout boundary for BPTT), which suits the latency-delayed, occlusion-limited "
         "POMDP view of other players. The PPO update replays each slot's rollout as a sequence. "
-        "Changing this makes existing checkpoints unresumable (pass --fresh). NOTE: the live "
-        "inference bridges keep no recurrent state yet, so an --lstm checkpoint can't be exported "
-        "for live play.",
+        "Changing this makes existing checkpoints unresumable (pass --fresh). Playable live "
+        "with both azalea_bot and the mod.",
     )
     net.add_argument(
         "--lstm-hidden",
@@ -472,8 +475,8 @@ def main():
         help="observations fed to the policy = the last N frames concatenated (default 1 = the "
         "memoryless MLP). N>1 gives the same trunk a short history for the latency-delayed, "
         "occlusion-limited view of other players, at N x the input width. Changing it makes existing "
-        "checkpoints unresumable (pass --fresh). NOTE: the live inference bridges (azalea-bot, mod) "
-        "don't stack frames yet, so an N>1 checkpoint can't be exported for live play.",
+        "checkpoints unresumable (pass --fresh). NOTE: live, only azalea_bot stacks frames; "
+        "the mod doesn't yet, so train with 1 if you want to use /fight.",
     )
 
     sim = parser.add_argument_group(
@@ -610,6 +613,34 @@ def main():
         help="reward subtracted when a match ends with no winner (equal team HP - nobody landed a "
         "hit). Makes idle stand-offs cost something (sim default 0 = off; try ~2-5).",
     )
+    sim.add_argument(
+        "--reward-turn-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): penalty per radian the crosshair moves. Turning to "
+        "face someone costs the same at any speed; spinning on the spot costs every tick.",
+    )
+    sim.add_argument(
+        "--reward-turn-jerk-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): penalty per radian the turn rate changes between "
+        "ticks - discourages shaky, snapping aim.",
+    )
+    sim.add_argument(
+        "--reward-aim-error-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): per-tick penalty x (angle to the nearest enemy / pi). "
+        "Unlike --reward-aim-bonus it doesn't telescope, so looking away keeps costing.",
+    )
+    sim.add_argument(
+        "--reward-swing-waste-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): penalty per swing that hits nobody, and the uncharged "
+        "share of it for a hit thrown before the weapon recharged. Makes holding attack a bad deal.",
+    )
     parser.add_argument(
         "--ent-coef",
         "--entropy-coef-start",
@@ -681,7 +712,7 @@ def main():
         "consistent - it just trains against a noisier POMDP). A small value (~0.01) is cheap "
         "sim-to-real robustness against the live bot's imperfect state estimation; large values hurt.",
     )
-    parser.add_argument("--checkpoint-dir", type=str, default="../checkpoints")
+    parser.add_argument("--checkpoint-dir", type=str, default=CHECKPOINT_DIR)
     parser.add_argument(
         "--log-every",
         type=int,
@@ -924,6 +955,7 @@ def main():
                     f"for {frame_stack}; pass --frame-stack {ckpt_frame_stack} to resume, or --fresh to "
                     "start over"
                 )
+            features.require_current_obs(ckpt, "checkpoint")
             ckpt_obs_dim = ckpt.get("obs_dim")
             if ckpt_obs_dim is not None and ckpt_obs_dim != obs_dim:
                 raise SystemExit(
@@ -1242,8 +1274,7 @@ def main():
             device_buffer = buf.to(device)
             last_value = last_value.to(device)
 
-            # The rollout above is latency-bound and runs on `rollout_threads`
-            # (1 by default). The GAE + PPO update is a big batched matmul the
+            # The rollout above is latency-bound and runs on `rollout_threads`. The GAE + PPO update is a big batched matmul the
             # sim sits idle through, so give it most of the cores, then switch
             # back for the next rollout. (No-op on GPU.)
             if cpu_threaded_update:
@@ -1457,6 +1488,7 @@ def _save_checkpoint(
         "optimizer_state_dict": optimizer.state_dict(),
         "update": update,
         "obs_dim": policy_obs_dim,
+        "wire_version": features.WIRE_VERSION,
         "frame_stack": frame_stack,
         # Enough to rebuild the exact policy for export/inference without
         # re-deriving anything: trunk shape, and the sim-side normalization

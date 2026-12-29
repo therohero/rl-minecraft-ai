@@ -37,7 +37,7 @@
 //! 9-slot hotbar and full inventory item counts, nearby players (best-effort
 //! health, the shift-key-down bit, and each one's main-hand item from
 //! `SetEquipment`), in-flight arrows, the block-top height under and around
-//! the bot's feet (`self_ground_height` / `self_slope_*`), and a yaw-rotated
+//! the bot's feet (`self_slope_*`, others' `ground_height`), and a yaw-rotated
 //! block-grid view scanned out of the loaded world, matching
 //! `sim/src/blocks.rs::column_view` column-for-column.
 //!
@@ -505,10 +505,9 @@ pub(crate) struct Observation {
     /// Shield lock-out fraction, from the `Cooldown` packet naming the
     /// shield item (`mod tracker`).
     self_shield_disabled: f64,
-    /// Absolute block-top height under the bot's feet, and the block-top
-    /// delta one block forward / to the bot's right - scanned out of the
-    /// loaded world, matching `sim/src/observation.rs`'s `self_ground_height`
-    /// / `self_slope_forward` / `self_slope_right`.
+    /// Always 0: live heights are reported relative to the ground under the
+    /// bot, because the sim's ground sits near y=0 and a real world's doesn't.
+    /// The slopes are the block-top delta one block forward / to the right.
     self_ground_height: f64,
     self_slope_forward: f64,
     self_slope_right: f64,
@@ -858,6 +857,29 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
     Ok(())
 }
 
+/// What `self_dist_from_center` reports: a live server has no arena centre, so
+/// this is a typical mid-arena value from training rather than the distance to
+/// the world origin.
+const NEUTRAL_DIST_FROM_CENTER: f64 = 0.5;
+
+/// Friction the sim (like vanilla) applies to horizontal speed after moving:
+/// `physics.rs::GROUND_DRAG` / `AIR_DRAG`.
+const GROUND_DRAG: f64 = 0.6 * 0.91;
+const AIR_DRAG: f64 = 0.91;
+
+/// The sim's velocity for a player who just moved `moved` blocks in one tick.
+fn sim_velocity_from_movement(moved: azalea::Vec3, on_ground: bool) -> azalea::Vec3 {
+    let drag = if on_ground { GROUND_DRAG } else { AIR_DRAG };
+    azalea::Vec3::new(moved.x * drag, if on_ground { 0.0 } else { moved.y }, moved.z * drag)
+}
+
+/// Converts the client's vertical velocity to the sim's. Vanilla applies
+/// gravity after moving, the sim before it, so vanilla's value is one gravity
+/// step ahead (and reads -0.078 while standing still).
+fn sim_vertical_velocity(vel_y: f64, on_ground: bool) -> f64 {
+    if on_ground { 0.0 } else { vel_y / 0.98 + 0.08 }
+}
+
 fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
     let c = *state.consts;
     let self_pos = azalea::Vec3::from(&bot.get_component::<Position>()?);
@@ -878,10 +900,9 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
         trk.advance(drawing_bow);
     }
 
-    let dist_from_center = (self_pos.x * self_pos.x + self_pos.z * self_pos.z).sqrt();
-
     let (sin_y, cos_y) = self_yaw.sin_cos();
-    let rot = |dx: f64, dz: f64| (dx * cos_y - dz * sin_y, dx * sin_y + dz * cos_y);
+    let rot = |dx: f64, dz: f64| world_to_yaw_frame(dx, dz, sin_y, cos_y);
+    let (self_vrx, self_vrz) = rot(self_vel.x, self_vel.z);
 
     // Terrain under and around the bot (sim convention: forward = (-sin, cos),
     // right = (cos, sin); `slope_sample_distance` defaults to 1.0 block).
@@ -895,6 +916,7 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
     // last `SetEquipment` we saw for it.
     let make_other = |p: &PlayerSnapshot| -> OtherObs {
         let (rx, rz) = rot(p.pos.x - self_pos.x, p.pos.z - self_pos.z);
+        let (vrx, vrz) = rot(p.vel.x, p.vel.z);
         let mainhand = p
             .mc_id
             .and_then(|id| state.trk.lock().unwrap().mainhand_of(id))
@@ -912,10 +934,11 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
             rel_x: rx,
             rel_y: p.pos.y - self_pos.y,
             rel_z: rz,
-            vel_x: p.vel.x,
+            vel_x: vrx,
             vel_y: p.vel.y,
-            vel_z: p.vel.z,
-            ground_height: surface_y_at(bot, p.pos.x, p.pos.z, p.pos.y),
+            vel_z: vrz,
+            ground_height: (surface_y_at(bot, p.pos.x, p.pos.z, p.pos.y) - self_ground)
+                .clamp(-c.terrain_max_amplitude, c.terrain_max_amplitude),
             blocking: if blocking { 1.0 } else { 0.0 },
             eating: if eating { 1.0 } else { 0.0 },
             held_ranged: if held_ranged { 1.0 } else { 0.0 },
@@ -923,7 +946,16 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
         }
     };
 
-    let all_players = nearest_players(bot, state);
+    let mut all_players = nearest_players(bot, state);
+    {
+        let mut trk = state.trk.lock().unwrap();
+        trk.track_positions(all_players.iter().filter_map(|p| Some((p.mc_id?, p.pos))));
+        for p in &mut all_players {
+            if let Some(id) = p.mc_id {
+                p.vel = sim_velocity_from_movement(trk.movement_of(id), p.on_ground);
+            }
+        }
+    }
     let mut enemies: Vec<OtherObs> = all_players
         .iter()
         .filter(|p| p.relation == Relation::Enemy)
@@ -958,9 +990,9 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
 
     Some(Observation {
         self_hp: bot.get_component::<Health>()?.0 as f64,
-        self_vel_x: self_vel.x,
-        self_vel_y: self_vel.y,
-        self_vel_z: self_vel.z,
+        self_vel_x: self_vrx,
+        self_vel_y: sim_vertical_velocity(self_vel.y, self_on_ground),
+        self_vel_z: self_vrz,
         self_yaw,
         self_pitch,
         self_on_ground,
@@ -976,7 +1008,7 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
         self_hurt: t_hurt,
         self_food: bot.get_component::<azalea::local_player::Hunger>().map(|h| h.food as f64).unwrap_or(20.0),
         self_sneaking: if bot.crouching() { 1.0 } else { 0.0 },
-        self_dist_from_center: dist_from_center / c.arena_radius,
+        self_dist_from_center: NEUTRAL_DIST_FROM_CENTER,
         self_held: held_id as f64,
         self_absorption: bot
             .get_component::<PlayerAbsorption>()
@@ -990,7 +1022,7 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
             0.0
         },
         self_shield_disabled: t_shield_disabled,
-        self_ground_height: self_ground,
+        self_ground_height: 0.0,
         self_slope_forward: ground_forward - self_ground,
         self_slope_right: ground_right - self_ground,
         self_arrows: arrows as f64,
@@ -1061,9 +1093,24 @@ impl Item {
     /// for anything the kit doesn't model.
     fn from_kind(kind: ItemKind) -> Item {
         match kind {
-            ItemKind::DiamondSword | ItemKind::NetheriteSword => Item::Sword,
-            ItemKind::DiamondAxe | ItemKind::NetheriteAxe => Item::Axe,
-            ItemKind::DiamondPickaxe | ItemKind::NetheritePickaxe => Item::Pickaxe,
+            ItemKind::WoodenSword
+            | ItemKind::StoneSword
+            | ItemKind::GoldenSword
+            | ItemKind::IronSword
+            | ItemKind::DiamondSword
+            | ItemKind::NetheriteSword => Item::Sword,
+            ItemKind::WoodenAxe
+            | ItemKind::StoneAxe
+            | ItemKind::GoldenAxe
+            | ItemKind::IronAxe
+            | ItemKind::DiamondAxe
+            | ItemKind::NetheriteAxe => Item::Axe,
+            ItemKind::WoodenPickaxe
+            | ItemKind::StonePickaxe
+            | ItemKind::GoldenPickaxe
+            | ItemKind::IronPickaxe
+            | ItemKind::DiamondPickaxe
+            | ItemKind::NetheritePickaxe => Item::Pickaxe,
             ItemKind::Bow => Item::Bow,
             ItemKind::Crossbow => Item::Crossbow,
             ItemKind::OakPlanks
@@ -1071,7 +1118,11 @@ impl Item {
             | ItemKind::BirchPlanks
             | ItemKind::JunglePlanks
             | ItemKind::AcaciaPlanks
-            | ItemKind::DarkOakPlanks => Item::Planks,
+            | ItemKind::DarkOakPlanks
+            | ItemKind::MangrovePlanks
+            | ItemKind::CherryPlanks
+            | ItemKind::CrimsonPlanks
+            | ItemKind::WarpedPlanks => Item::Planks,
             ItemKind::Cobweb => Item::Cobweb,
             ItemKind::WaterBucket => Item::WaterBucket,
             ItemKind::LavaBucket => Item::LavaBucket,
@@ -1274,7 +1325,8 @@ fn nearest_players(bot: &Client, state: &State) -> Vec<PlayerSnapshot> {
     .into_iter()
     .filter_map(|e| {
         let pos = bot.get_entity_component::<Position>(e)?;
-        let physics = bot.get_entity_component::<azalea::entity::Physics>(e)?;
+        let on_ground = bot.get_entity_component::<azalea::entity::Physics>(e)?.on_ground();
+        let mc_id = bot.minecraft_entity_by_ecs_entity(e);
         let hp = bot
             .get_entity_component::<Health>(e)
             .map(|h| h.0 as f64)
@@ -1294,11 +1346,12 @@ fn nearest_players(bot: &Client, state: &State) -> Vec<PlayerSnapshot> {
         let relation = state.trk.lock().unwrap().relation(&name);
         Some(PlayerSnapshot {
             pos: azalea::Vec3::from(&pos),
-            vel: physics.velocity,
+            vel: azalea::Vec3::ZERO, // filled in below
+            on_ground,
             hp,
             sneaking,
             using_item,
-            mc_id: bot.minecraft_entity_by_ecs_entity(e),
+            mc_id,
             relation,
         })
     })
@@ -1308,7 +1361,9 @@ fn nearest_players(bot: &Client, state: &State) -> Vec<PlayerSnapshot> {
 /// A nearby player as read from live entity state (see [`nearest_players`]).
 struct PlayerSnapshot {
     pos: azalea::Vec3,
+    /// In the sim's convention, see [`sim_velocity_from_movement`].
     vel: azalea::Vec3,
+    on_ground: bool,
     hp: f64,
     sneaking: bool,
     using_item: bool,
@@ -1319,7 +1374,7 @@ struct PlayerSnapshot {
 }
 
 /// Nearest in-flight arrows, nearest first, position + velocity rotated
-/// into the bot's yaw frame - the same ordering `arena.rs::build_observation`
+/// into the bot's yaw frame - the same ordering `sim/src/observation.rs`
 /// produces.
 fn nearest_arrows(
     bot: &Client,
@@ -1680,9 +1735,40 @@ pub(crate) fn sprint_direction_for(walk_dir: WalkDirection) -> Option<SprintDire
     }
 }
 
+/// Rotates a world-space horizontal vector into the yaw frame the policy sees:
+/// `(along right, along forward)`, with right = (cos, sin) and forward =
+/// (-sin, cos). Mirrors `rot` in the sim's `observation.rs`.
+fn world_to_yaw_frame(dx: f64, dz: f64, sin_y: f64, cos_y: f64) -> (f64, f64) {
+    (dx * cos_y + dz * sin_y, dz * cos_y - dx * sin_y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dead_ahead_is_plus_z_in_the_yaw_frame_at_every_yaw() {
+        for i in 0..16 {
+            let (sin_y, cos_y) = (i as f64 * std::f64::consts::PI / 8.0).sin_cos();
+            let (x, z) = world_to_yaw_frame(-sin_y * 3.0, cos_y * 3.0, sin_y, cos_y);
+            assert!(x.abs() < 1e-9 && (z - 3.0).abs() < 1e-9, "ahead -> ({x}, {z})");
+            let (x, z) = world_to_yaw_frame(cos_y * 3.0, sin_y * 3.0, sin_y, cos_y);
+            assert!((x - 3.0).abs() < 1e-9 && z.abs() < 1e-9, "right -> ({x}, {z})");
+        }
+    }
+
+    #[test]
+    fn velocities_match_the_sims_convention() {
+        let moved = azalea::Vec3::new(0.28, 0.1, 0.0);
+        let ground = sim_velocity_from_movement(moved, true);
+        assert!((ground.x - 0.28 * 0.546).abs() < 1e-9 && ground.y == 0.0);
+        let air = sim_velocity_from_movement(moved, false);
+        assert!((air.x - 0.28 * 0.91).abs() < 1e-9 && air.y == 0.1);
+        // Standing still, and the tick after a 0.42 jump: vanilla stores
+        // (0.42 - 0.08) * 0.98, the sim the 0.42 it moved.
+        assert_eq!(sim_vertical_velocity(-0.0784, true), 0.0);
+        assert!((sim_vertical_velocity((0.42 - 0.08) * 0.98, false) - 0.42).abs() < 1e-9);
+    }
 
     #[test]
     fn splash_potion_contents_map_to_the_five_kit_ids() {

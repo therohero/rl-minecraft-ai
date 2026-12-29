@@ -4,7 +4,7 @@
 `<dataset dir>/<kit>/session-*-e<N>.jsonl`, one line per game tick:
 `{t, kit, target, obs, action}` (raw observation dict + the action the policy
 took), then a trailing outcome record `{t, outcome, reason, self_hp_end,
-enemy_hp_end, opponent, server, match}` with the real win/loss. This script
+enemy_hp_end, opponent, server, match, wire_version}` with the real win/loss. This script
 closes the loop:
 
   1. rebuilds each tick's feature vector with `features.observation_to_row`
@@ -13,14 +13,16 @@ closes the loop:
      `training/sim/src/arena.rs::reward` - damage dealt minus damage taken,
      plus the optional approach/aim shaping terms (`--approach-per-block`,
      `--aim-bonus`; rebuilt from the observed, ping-lagged relative position),
-     plus a terminal win/loss bonus from the logged outcome record (or, for
-     older datasets without one, guessed from the observation stream),
+     plus a terminal win/loss bonus from the logged outcome record,
   3. computes GAE advantages using the current checkpoint's value head,
   4. runs a few epochs of advantage-weighted regression (AWR): weighted
      behavioural cloning toward the actions that did well, on real-server
      observations - a gentle domain-adaptation nudge,
   5. writes the updated weights back to `training/checkpoints/latest.pt`
      (the previous file is kept as `latest.pt.pre_finetune`).
+
+Fights recorded with a different observation version (or before the mod logged
+one) are skipped: their positions mean something else to the current policy.
 
 Real-server data is scarce and off the sim's training distribution, so this
 is a nudge, not a replacement for `./run.sh` self-play. `--dry-run` prints
@@ -42,6 +44,7 @@ import numpy as np
 import torch
 
 import features
+from env import CHECKPOINT_DIR
 from logging_setup import get_logger
 from ppo_agent import ActorCritic
 
@@ -71,15 +74,43 @@ def _potential(o: dict, e0, present: bool) -> float:
     position value."""
     if not present or (not ARGS.approach_per_block and not ARGS.aim_bonus):
         return 0.0
-    rx, ry, rz = (float(e0.get(k, 0.0)) for k in ("rel_x", "rel_y", "rel_z"))
+    rx, rz = (float(e0.get(k, 0.0)) for k in ("rel_x", "rel_z"))
     phi = -ARGS.approach_per_block * math.hypot(rx, rz)
     if ARGS.aim_bonus:
-        pitch = float(o.get("self_pitch", 0.0))
-        ty = ry + _CENTRE_MINUS_EYE
-        norm = max(math.sqrt(rx * rx + ty * ty + rz * rz), 1e-3)
-        # obs coordinates are yaw-rotated, so the look ray is (0, -sin p, cos p)
-        phi += ARGS.aim_bonus * (-math.sin(pitch) * ty + math.cos(pitch) * rz) / norm
+        phi += ARGS.aim_bonus * _aim_cos(o, e0)
     return phi
+
+
+def _aim_cos(o: dict, e0) -> float:
+    """Cosine of the angle between the look ray and enemy 0's centre."""
+    rx, ry, rz = (float(e0.get(k, 0.0)) for k in ("rel_x", "rel_y", "rel_z"))
+    pitch = float(o.get("self_pitch", 0.0))
+    ty = ry + _CENTRE_MINUS_EYE
+    norm = max(math.sqrt(rx * rx + ty * ty + rz * rz), 1e-3)
+    # obs coordinates are yaw-rotated, so the look ray is (0, -sin p, cos p)
+    return (-math.sin(pitch) * ty + math.cos(pitch) * rz) / norm
+
+
+def _human_penalty(prev2: dict | None, prev: dict, cur: dict, e0, present: bool) -> float:
+    """Mirror of the sim's turn / turn-jerk / aim-error penalties (`arena.rs::
+    StepEvents::reward_with`), rebuilt from consecutive logged look angles.
+    `swing_waste_penalty` has no mirror: the log doesn't say whether a swing
+    connected."""
+    if not (ARGS.turn_penalty or ARGS.turn_jerk_penalty or ARGS.aim_error_penalty):
+        return 0.0
+
+    def turn(a: dict, b: dict) -> tuple[float, float]:
+        dyaw = float(b.get("self_yaw", 0.0)) - float(a.get("self_yaw", 0.0))
+        return math.remainder(dyaw, math.tau), float(b.get("self_pitch", 0.0)) - float(a.get("self_pitch", 0.0))
+
+    dy, dp = turn(prev, cur)
+    cost = ARGS.turn_penalty * (abs(dy) + abs(dp))
+    if prev2 is not None:
+        py, pp = turn(prev2, prev)
+        cost += ARGS.turn_jerk_penalty * (abs(dy - py) + abs(dp - pp))
+    if present and ARGS.aim_error_penalty:
+        cost += ARGS.aim_error_penalty * math.acos(max(-1.0, min(1.0, _aim_cos(cur, e0)))) / math.pi
+    return cost
 
 
 def _atanh_clip(x: np.ndarray) -> np.ndarray:
@@ -88,20 +119,22 @@ def _atanh_clip(x: np.ndarray) -> np.ndarray:
 
 def _load_session(path: str, scale: float):
     """One session file -> (obs[T,D], raw_cont[T,4], binary[T,5], slot[T],
-    reward[T], done[T]) as numpy, or None if too short."""
+    reward[T], done[T]) as numpy, or None if it can't be used."""
     rows = []
     with open(path) as f:
         for line in f:
             line = line.strip()
             if line:
                 rows.append(json.loads(line))
-    # The mod writes a trailing outcome record `{t, outcome, self_hp_end,
-    # enemy_hp_end, reason}` (no `obs` key). Older datasets don't have it -
-    # fall back to guessing the result from the observation stream.
-    outcome_rec = None
-    if rows and "obs" not in rows[-1]:
-        outcome_rec = rows.pop()
+    # The mod closes every fight with an outcome record (no `obs` key).
+    outcome_rec = rows.pop() if rows and "obs" not in rows[-1] else {}
+    name, version = os.path.basename(path), outcome_rec.get("wire_version")
+    if version != features.WIRE_VERSION:
+        log.warning("skipping %s: recorded with observation version %s, current is %d",
+                    name, version or "unknown (old mod, or the game closed mid-fight)", features.WIRE_VERSION)
+        return None
     if len(rows) < 4:
+        log.warning("skipping %s: too short", name)
         return None
 
     obs_vecs, raw_cont, binary, slot = [], [], [], []
@@ -140,31 +173,26 @@ def _load_session(path: str, scale: float):
         if enemy_present[i] and enemy_present[i + 1]:
             dealt = max(0.0, enemy_hp[i] - enemy_hp[i + 1])
         reward[i] = dealt * ARGS.per_hp_dealt - taken * ARGS.per_hp_taken + (phi[i + 1] - phi[i])
+        nxt = rows[i + 1]["obs"]
+        nxt_enemies = nxt.get("enemies") or [None]
+        reward[i] -= _human_penalty(rows[i - 1]["obs"] if i else None, rows[i]["obs"], nxt,
+                                    nxt_enemies[0], enemy_present[i + 1])
 
     done = np.zeros(T, dtype=np.float32)
     done[-1] = 1.0
-    if outcome_rec is not None:
-        # Real match result logged by the mod. Also fold in the final-tick HP
-        # deltas (the per-tick loop above stops at T-1, so the last hit /
-        # last hit taken would otherwise be dropped).
-        she = outcome_rec.get("self_hp_end")
-        if she is not None:
-            reward[-1] -= max(0.0, self_hp[-1] - float(she)) * ARGS.per_hp_taken
-        ehe = outcome_rec.get("enemy_hp_end")
-        if ehe is not None and enemy_present[-1]:
-            reward[-1] += max(0.0, enemy_hp[-1] - float(ehe)) * ARGS.per_hp_dealt
-        oc = str(outcome_rec.get("outcome", "unknown"))
-        if oc == "loss":
-            reward[-1] -= ARGS.loss
-        elif oc == "win":
-            reward[-1] += ARGS.win
-        # "unknown" (manual /fight stop, enemy ran off): no terminal bonus
-    else:
-        # legacy heuristic: enemy gone while we're alive = win; we're dead = loss.
-        if self_hp[-1] <= 0.5:
-            reward[-1] -= ARGS.loss
-        elif enemy_present[0] and not enemy_present[-1]:
-            reward[-1] += ARGS.win
+    # Fold in the final-tick HP deltas (the per-tick loop above stops at T-1, so
+    # the last hit / last hit taken would otherwise be dropped).
+    she = outcome_rec.get("self_hp_end")
+    if she is not None:
+        reward[-1] -= max(0.0, self_hp[-1] - float(she)) * ARGS.per_hp_taken
+    ehe = outcome_rec.get("enemy_hp_end")
+    if ehe is not None and enemy_present[-1]:
+        reward[-1] += max(0.0, enemy_hp[-1] - float(ehe)) * ARGS.per_hp_dealt
+    # "unknown" (manual /fight stop, enemy ran off) gets no terminal bonus.
+    if outcome_rec.get("outcome") == "loss":
+        reward[-1] -= ARGS.loss
+    elif outcome_rec.get("outcome") == "win":
+        reward[-1] += ARGS.win
 
     return (
         np.asarray(obs_vecs, dtype=np.float32),
@@ -193,7 +221,7 @@ def main():
     global ARGS
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--episodes", required=True, help="dataset dir (or a single .jsonl file)")
-    p.add_argument("--checkpoint", default="../checkpoints/latest.pt")
+    p.add_argument("--checkpoint", default=os.path.join(CHECKPOINT_DIR, "latest.pt"))
     p.add_argument("--out", default=None, help="where to write the updated checkpoint (default: overwrite --checkpoint)")
     p.add_argument("--epochs", type=int, default=4)
     p.add_argument("--batch-size", type=int, default=256)
@@ -211,6 +239,11 @@ def main():
                    help="mirror of the sim's reward.approach_per_block (use what you trained with)")
     p.add_argument("--aim-bonus", type=float, default=0.0,
                    help="mirror of the sim's reward.aim_bonus (use what you trained with)")
+    p.add_argument("--turn-penalty", type=float, default=0.0, help="mirror of the sim's reward.turn_penalty")
+    p.add_argument("--turn-jerk-penalty", type=float, default=0.0,
+                   help="mirror of the sim's reward.turn_jerk_penalty")
+    p.add_argument("--aim-error-penalty", type=float, default=0.0,
+                   help="mirror of the sim's reward.aim_error_penalty")
     p.add_argument("--dry-run", action="store_true", help="print stats, write nothing")
     ARGS = p.parse_args()
 
@@ -224,6 +257,7 @@ def main():
     features.configure(**ckpt.get("sim_constants", {}))
     scale = features.active_constants().max_look_delta
     arch = ckpt.get("arch", {})
+    features.require_current_obs(ckpt, "checkpoint")
     obs_dim = ckpt.get("obs_dim", features.OBS_DIM)
     model = ActorCritic(
         obs_dim,
@@ -247,7 +281,6 @@ def main():
     for path in sessions:
         loaded = _load_session(path, scale)
         if loaded is None:
-            log.warning("skipping %s (too short)", os.path.basename(path))
             continue
         obs, rc, bn, sl, reward, done = loaded
         if obs.shape[1] != obs_dim:

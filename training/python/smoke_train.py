@@ -30,7 +30,8 @@ then asserts on the run's own log output + the files it left behind:
      overlapped with the PPO update) trains, resumes, and survives a
      terrain-curriculum sim relaunch mid-run without desyncing or hanging;
   9. a run with the reward-shaping flags (`--reward-approach-per-block`,
-     `--reward-aim-bonus`, `--reward-draw-penalty`) reaches the sim (its
+     `--reward-aim-bonus`, `--reward-draw-penalty` and the human-likeness
+     penalties) reaches the sim (its
      strict config parser would reject an unknown field) and trains.
 
 Exit code 0 = the training loop is healthy. Non-zero prints what failed.
@@ -306,11 +307,24 @@ def main() -> int:
         print("[9/9] reward shaping run: approach + aim + draw penalty")
         shp = _run_training(sim_binary, shp_ckpt, 4, fresh=True, extra=[
             "--reward-approach-per-block", "0.05", "--reward-aim-bonus", "0.05",
-            "--reward-draw-penalty", "2"])
+            "--reward-draw-penalty", "2", "--reward-turn-penalty", "0.05",
+            "--reward-turn-jerk-penalty", "0.02", "--reward-aim-error-penalty", "0.03",
+            "--reward-swing-waste-penalty", "0.04"])
         _require(_last_update_in_log(shp) == 4, f"shaping run stopped early: {_last_update_in_log(shp)}", shp)
         _require('"approach_per_block":0.05' in shp and '"aim_bonus":0.05' in shp
-                 and '"draw_penalty":2.0' in shp, "the sim did not receive the shaping reward config", shp)
+                 and '"draw_penalty":2.0' in shp and '"turn_penalty":0.05' in shp
+                 and '"turn_jerk_penalty":0.02' in shp and '"aim_error_penalty":0.03' in shp
+                 and '"swing_waste_penalty":0.04' in shp, "the sim did not receive the shaping reward config", shp)
         print("      ok: shaping flags reach the sim and train")
+        human = _run([sys.executable, os.path.join(HERE, "probe_human.py"), "--sim-binary", sim_binary,
+                      "--checkpoint-dir", shp_ckpt, "--num-arenas", "8", "--ticks", "200"], "probe_human.py")
+        _require("facing_pct" in human and "human-like" in human, "probe_human.py printed no report", human)
+        # Regression check for the pre-v10 mirrored enemy direction: the scripted
+        # bot turns toward what it observes, so it only faces its enemy if the
+        # sim's observation and its look direction agree.
+        ref = float(re.search(r"^facing_pct\s+\S+\s+(\S+)", human, re.M).group(1))
+        _require(ref > 75, f"the scripted bot faces its enemy only {ref}% of the time", human)
+        print(f"      ok: probe_human.py reports in-match behaviour (scripted bot faces its enemy {ref:.0f}%)")
 
         pipe_ckpt = os.path.join(tmp, "pipe")
         print(f"[8/9] pipeline-rollout run: --pipeline-rollout fresh + resume + curriculum relaunch -> {pipe_ckpt}")

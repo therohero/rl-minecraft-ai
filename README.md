@@ -51,7 +51,8 @@ stops it after saving `training/checkpoints/latest.pt`):
   .\run_bot.ps1 [ip] [port] [username] [inference_url] [mc_version] [auth]
   ```
 
-  The `run_bot` scripts export + start the inference server themselves (or
+  The `run_bot` scripts export the model (when there is none yet, or training
+  has saved a newer checkpoint) and start the inference server themselves (or
   reuse one already up), then build and run `azalea_bot`. See
   [`azalea-bot/README.md`](azalea-bot/README.md) for auth and other-version
   (ViaProxy) details.
@@ -80,7 +81,9 @@ pins `nightly-2025-09-15`. rustup picks that up on its own.
 visible (`nvidia-smi` or `/proc/driver/nvidia`), otherwise the slim
 CPU-only build (~200 MB vs ~3.5 GB). It also *re-syncs* on later runs - move
 the repo to a GPU box and the next `./run.sh` swaps in the CUDA wheel;
-move it back and it swaps in the CPU one and frees the space. Force a
+move it back and it swaps in the CPU one and frees the space. A pre-RTX card
+(GTX 10-series and older) gets the `cu126` build, the last one that still
+supports it. Force a
 choice with `RL_TORCH_BACKEND=cpu` or `=cuda`. The trainer / inference
 server still pick the actual compute device at runtime (`--device auto` by
 default - CUDA/ROCm, Apple MPS, Intel XPU, DirectML, else CPU; see
@@ -242,7 +245,7 @@ definition.
 
 ### The observation, in four places
 
-The feature vector the policy sees must be byte-identical wherever it's
+The feature vector the policy sees must mean the same thing wherever it's
 built. It is defined in four files that have to stay in lockstep:
 
 | file | role |
@@ -252,12 +255,21 @@ built. It is defined in four files that have to stay in lockstep:
 | `azalea-bot/azalea_bot/src/main.rs` (`build_observation`) | reconstructs the same fields from live `azalea` client state |
 | `mod/src/client/java/rl/minecraft/ai/client/obs/ObservationBuilder.java` | the Java port of `build_observation` for the Fabric mod |
 
-`sim/src/protocol.rs::WIRE_VERSION` is bumped on any incompatible layout
-change; `env.py` carries the matching constant and the sim drops datagrams
-whose version doesn't match. The `Hello` handshake sends every
+`sim/src/protocol.rs::WIRE_VERSION` is bumped on any incompatible layout or
+meaning change (v10 fixed a mirrored enemy direction; checkpoints from before
+it are refused and need retraining). `features.py` and the mod's
+`EpisodeRecorder.java` carry the same number; the sim drops datagrams whose
+version doesn't match. The `Hello` handshake sends every
 normalization constant and the full resolved `SimConfig`, so the Python
 side never hand-copies a value, and `spec.json` carries the same set
 downstream to the live bots.
+
+A real server has no equivalent for a few sim fields, so both live clients
+convert them the same way: `time_left` is the full match length,
+`self_dist_from_center` a fixed 0.5, ground heights are relative to the
+ground under the bot (`self_ground_height` is 0), and velocities are converted
+to the sim's convention. Other players' velocity is measured from their
+movement, because servers only send it on knockback.
 
 ### One training update, end to end
 
@@ -327,9 +339,10 @@ other players is latency-delayed and occlusion-limited. `--frame-stack N`
 the same MLP gets a short history at `N`x the input width, with no
 recurrent state and no change to the PPO update. A slot's history is
 cleared the tick its match ends. `evaluate.py` picks the depth up from
-the candidate checkpoint. The live inference bridges (`azalea-bot`, `mod`)
-build a single frame and don't stack yet, so `export_model.py` refuses an
-`N>1` checkpoint - train the deployable policy with `--frame-stack 1`.
+the candidate checkpoint. Live, `azalea_bot` keeps the same history and can
+play an `N>1` checkpoint; the mod doesn't stack yet, so train with
+`--frame-stack 1` if you want to use `/fight`. A checkpoint that combines
+`--frame-stack` with `--lstm` can't be exported.
 
 ### LSTM policy head (`--lstm`)
 
@@ -361,6 +374,13 @@ farmed by oscillating), and `--reward-draw-penalty` charges an equal-HP
 timeout. Start small, e.g. `--reward-approach-per-block 0.05
 --reward-aim-bonus 0.05 --reward-draw-penalty 2`. `train_from_episodes.py`
 mirrors the two potentials (`--approach-per-block`, `--aim-bonus`).
+
+Four more flags, also off by default, push toward human-looking behaviour:
+`--reward-turn-penalty` (per radian the crosshair moves, so spinning costs),
+`--reward-turn-jerk-penalty` (per radian the turn rate changes, so shaking
+costs), `--reward-aim-error-penalty` (per tick, scaled by the angle to the
+nearest enemy) and `--reward-swing-waste-penalty` (per swing that misses or is
+thrown uncharged). `train_from_episodes.py` mirrors all but the last one.
 
 ### Terrain curriculum
 
@@ -408,6 +428,11 @@ its yaw turns toward the enemy (a real tracker is ~100%, a constant spinner
 ~50%), whether it attacks with the enemy dead ahead in reach, and its mean
 yaw. No sim or server needed; `--sample` uses sampled actions instead.
 
+`python training/python/probe_human.py` measures the same thing in real sim
+matches against the scripted bot: how often it faces its enemy, full spins per
+minute, aim shake, and how many swings are on target, with pass/fail limits
+and the scripted bot's own numbers as a reference.
+
 ### Two transports, on purpose
 
 | link | transport | why |
@@ -419,7 +444,7 @@ yaw. No sim or server needed; `--sample` uses sampled actions instead.
 
 The policy trains in a sim that is vanilla-*shaped*, not vanilla-*exact*,
 so its raw output can be physically impossible for a real client (a
-170°/tick aim snap, an attack six blocks away or through a wall, a
+shaky or snapping aim, an attack six blocks away or through a wall, a
 machine-gun click rate, a mid-air jump). A modern anticheat flags exactly
 those. Both live bridges rewrite every action to stay inside what a legit
 vanilla client can do - rotation rate-limited, low-pass smoothed,

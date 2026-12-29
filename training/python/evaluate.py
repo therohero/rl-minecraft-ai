@@ -19,7 +19,7 @@ Usage:
     python evaluate.py --matches-per-pair 400 --num-arenas 128
     python evaluate.py --sample                 # sample actions instead of the deterministic mean
 
-Reads checkpoints from --checkpoint-dir (default ../checkpoints). The sim
+Reads checkpoints from --checkpoint-dir (default training/checkpoints). The sim
 config is taken from the candidate checkpoint so the ladder is judged
 under the exact conditions it was trained for; override with --sim-config.
 """
@@ -36,7 +36,7 @@ import torch
 
 import features
 from device import resolve_device
-from env import DEFAULT_SIM_BINARY, SelfPlayArenaEnv
+from env import CHECKPOINT_DIR, DEFAULT_SIM_BINARY, SelfPlayArenaEnv
 from frame_stack import FrameStacker
 from logging_setup import get_logger
 from opponents import ScriptedOpponent
@@ -83,6 +83,7 @@ def load_policy(path: str, device: torch.device, frame_stack: int) -> ActorCriti
     mode. Raises if its observation space or frame-stack depth doesn't match
     the rest of the ladder (`frame_stack`)."""
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    features.require_current_obs(ckpt, os.path.basename(path))
     arch = ckpt.get("arch", {})
     ckpt_fs = ckpt.get("frame_stack", 1)
     if ckpt_fs != frame_stack:
@@ -291,10 +292,10 @@ def _sim_config_file(candidate_path: str, override: str | None,
         if not sim_config:
             log.warning("candidate checkpoint has no sim_config - evaluating under the sim's default config")
 
+    if match_time is not None:
+        sim_config = {**(sim_config or {}), "match_time_seconds": match_time}
     if not sim_config:
         return None, False
-    if match_time is not None:
-        sim_config = {**sim_config, "match_time_seconds": match_time}
     fd, path = tempfile.mkstemp(suffix=".json", prefix="eval-sim-config-")
     with os.fdopen(fd, "w") as f:
         json.dump(sim_config, f)
@@ -335,7 +336,7 @@ def _print_report(players: list[dict], wins: np.ndarray, draws: np.ndarray, elo:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--checkpoint-dir", default="../checkpoints")
+    ap.add_argument("--checkpoint-dir", default=CHECKPOINT_DIR)
     ap.add_argument("--candidate", default="latest.pt", help="checkpoint under test (path or name in --checkpoint-dir)")
     ap.add_argument("--sim-binary", default=DEFAULT_SIM_BINARY)
     ap.add_argument("--sim-config", default=None, help="override the sim config (default: the candidate's own)")

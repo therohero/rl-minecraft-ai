@@ -31,6 +31,8 @@ pub struct Arena {
     /// Reused collision-candidate buffer for `player::integrate` - cleared
     /// and refilled each call, never reallocated after warm-up.
     collision_scratch: Vec<Aabb>,
+    /// Each slot's (yaw, pitch) turn last tick, for `turn_jerk_penalty`.
+    prev_turn: Vec<(f32, f32)>,
 }
 
 /// Per-agent-slot outcome of one `step`: the raw damage / event flags that
@@ -47,6 +49,15 @@ pub(crate) struct StepEvents {
     /// Change in the approach / aim shaping potential over this tick
     /// (already weighted by the reward config; 0 with shaping off).
     pub shaping: f32,
+    /// Radians the crosshair moved this tick (|yaw| + |pitch|).
+    pub turn: f32,
+    /// Radians the turn rate changed since last tick (|yaw| + |pitch|).
+    pub turn_jerk: f32,
+    /// Angle to the nearest living enemy / pi (0 = dead on, 1 = behind).
+    /// Only computed while `aim_error_penalty` is on.
+    pub aim_error: f32,
+    /// 1 for a swing that hit nobody, `1 - charge` for one that connected.
+    pub swing_waste: f32,
 }
 
 impl StepEvents {
@@ -60,6 +71,10 @@ impl StepEvents {
         let mut reward = self.damage_dealt * r.per_hp_dealt - self.damage_taken * r.per_hp_taken;
         reward -= self.friendly_damage * r.friendly_fire_penalty;
         reward += self.shaping;
+        reward -= self.turn * r.turn_penalty
+            + self.turn_jerk * r.turn_jerk_penalty
+            + self.aim_error * r.aim_error_penalty
+            + self.swing_waste * r.swing_waste_penalty;
         if self.swept {
             reward -= r.sweep_penalty;
         }
@@ -83,14 +98,23 @@ fn horizontal_dist(a: &Player, b: &Player) -> f32 {
 /// `-approach_per_block * dist + aim_bonus * cos(aim error)` of `me` against
 /// `enemy` (eye -> enemy centre; `feet-to-feet + (half height - eye height)`).
 fn potential(r: &crate::config::RewardConfig, me: &Player, enemy: &Player) -> f32 {
-    let d = Vec3::new(enemy.pos.x - me.pos.x, enemy.pos.y - me.pos.y, enemy.pos.z - me.pos.z);
-    let mut phi = -r.approach_per_block * d.horizontal_length();
+    let mut phi = -r.approach_per_block * horizontal_dist(me, enemy);
     if r.aim_bonus != 0.0 {
-        let to = Vec3::new(d.x, d.y + PLAYER_HEIGHT * 0.5 - EYE_HEIGHT, d.z);
-        let look = look_direction(me.yaw, me.pitch);
-        phi += r.aim_bonus * (look.x * to.x + look.y * to.y + look.z * to.z) / to.length().max(1e-3);
+        phi += r.aim_bonus * aim_cos(me, enemy);
     }
     phi
+}
+
+/// Cosine of the angle between `me`'s look ray and the direction from its eye
+/// to `enemy`'s centre.
+fn aim_cos(me: &Player, enemy: &Player) -> f32 {
+    let to = Vec3::new(
+        enemy.pos.x - me.pos.x,
+        enemy.pos.y - me.pos.y + PLAYER_HEIGHT * 0.5 - EYE_HEIGHT,
+        enemy.pos.z - me.pos.z,
+    );
+    let look = look_direction(me.yaw, me.pitch);
+    (look.x * to.x + look.y * to.y + look.z * to.z) / to.length().max(1e-3)
 }
 
 impl Arena {
@@ -110,6 +134,7 @@ impl Arena {
             team_size,
             rng,
             collision_scratch: Vec::new(),
+            prev_turn: vec![(0.0, 0.0); 2 * team_size],
         };
         arena.randomize_spawns();
         arena
@@ -128,13 +153,15 @@ impl Arena {
     /// there is none (the terminal convention). Uses true (un-lagged)
     /// positions. Callers skip it entirely when both weights are 0.
     fn shaping_potential(&self, i: usize) -> f32 {
+        self.nearest_enemy(i).map_or(0.0, |enemy| potential(&cfg().reward, &self.players[i], enemy))
+    }
+
+    fn nearest_enemy(&self, i: usize) -> Option<&Player> {
         let me = &self.players[i];
-        let nearest = self
-            .players
+        self.players
             .iter()
             .filter(|p| p.team != me.team && p.alive())
-            .min_by(|a, b| horizontal_dist(me, a).total_cmp(&horizontal_dist(me, b)));
-        nearest.map_or(0.0, |enemy| potential(&cfg().reward, me, enemy))
+            .min_by(|a, b| horizontal_dist(me, a).total_cmp(&horizontal_dist(me, b)))
     }
 
     fn team_alive(&self, team: u8) -> bool {
@@ -182,6 +209,7 @@ impl Arena {
             }
         }
         self.time_left = cfg().match_time_seconds;
+        self.prev_turn.fill((0.0, 0.0));
     }
 
     #[allow(clippy::needless_range_loop)]
@@ -221,7 +249,12 @@ impl Arena {
             if !self.players[i].alive() {
                 continue;
             }
+            let (yaw, pitch) = (self.players[i].yaw, self.players[i].pitch);
             player::apply_input(&mut self.players[i], &eff[i]);
+            let turn = (self.players[i].yaw - yaw, self.players[i].pitch - pitch);
+            let prev = std::mem::replace(&mut self.prev_turn[i], turn);
+            ev[i].turn = turn.0.abs() + turn.1.abs();
+            ev[i].turn_jerk = (turn.0 - prev.0).abs() + (turn.1 - prev.1).abs();
 
             if let Some(shot) = self.players[i].pending_shot.take() {
                 projectile::spawn(&mut self.projectiles, &mut self.players[i], i, shot, &mut self.rng);
@@ -230,7 +263,7 @@ impl Arena {
                 self.place_from_item(i, item);
             }
             if let Some(item) = self.players[i].pending_throw.take() {
-                projectile::spawn_splash(&mut self.projectiles, &mut self.players[i], i, item, &mut self.rng);
+                projectile::spawn_splash(&mut self.projectiles, &mut self.players[i], i, item);
             }
 
             let pre_contact = self.world.player_contact(self.players[i].pos);
@@ -311,6 +344,15 @@ impl Arena {
         if shaped {
             for i in 0..n {
                 ev[i].shaping = self.shaping_potential(i) - phi_before[i];
+            }
+        }
+
+        if cfg_.reward.aim_error_penalty != 0.0 {
+            for i in 0..n {
+                if self.players[i].alive() {
+                    let cos = self.nearest_enemy(i).map_or(1.0, |e| aim_cos(&self.players[i], e));
+                    ev[i].aim_error = cos.clamp(-1.0, 1.0).acos() / std::f32::consts::PI;
+                }
             }
         }
 
@@ -554,6 +596,7 @@ mod tests {
             team_size: 1,
             rng: StdRng::seed_from_u64(42),
             collision_scratch: Vec::new(),
+            prev_turn: vec![(0.0, 0.0); 2],
         }
     }
 
@@ -1425,5 +1468,67 @@ mod tests {
         let mid = StepEvents { shaping: 0.25, ..Default::default() };
         assert_eq!(mid.reward_with(&r), 0.25, "no draw penalty mid-match");
         assert_eq!(StepEvents { done: true, ..Default::default() }.reward_with(&Default::default()), 0.0);
+    }
+
+    #[test]
+    fn human_likeness_penalties_charge_spinning_shaking_and_wasted_swings() {
+        let r = crate::config::RewardConfig {
+            turn_penalty: 0.5,
+            turn_jerk_penalty: 0.25,
+            aim_error_penalty: 2.0,
+            swing_waste_penalty: 1.0,
+            ..Default::default()
+        };
+        let ev = StepEvents { turn: 0.2, turn_jerk: 0.4, aim_error: 0.5, swing_waste: 1.0, ..Default::default() };
+        assert!((ev.reward_with(&r) + 0.1 + 0.1 + 1.0 + 1.0).abs() < 1e-6);
+        assert_eq!(ev.reward_with(&Default::default()), 0.0, "off by default");
+    }
+
+    #[test]
+    fn a_swing_is_wasted_when_it_misses_or_is_uncharged() {
+        let swing = |yaw: f32, charge: f32| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[0].yaw = yaw;
+            a.players[0].time_since_last_attack = charge;
+            let mut ev = vec![StepEvents::default(); 2];
+            combat::resolve_melee(0, &mut a.players, &a.world, &a.terrain, &mut ev);
+            ev[0].swing_waste
+        };
+        assert_eq!(swing(std::f32::consts::PI, 10.0), 1.0, "facing away hits nobody");
+        assert_eq!(swing(0.0, 10.0), 0.0, "a charged hit wastes nothing");
+        assert!(swing(0.0, 0.05) > 0.5, "a spam click is mostly wasted");
+    }
+
+    #[test]
+    fn a_steady_turn_has_no_jerk_but_a_reversal_does() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        let turn = |d: f32| Action { yaw_delta: d, ..noop() };
+        a.step(&[turn(0.1), noop()]);
+        assert!((a.prev_turn[0].0 - 0.1).abs() < 1e-5);
+        a.step(&[turn(-0.1), noop()]);
+        assert!((a.prev_turn[0].0 + 0.1).abs() < 1e-5);
+        assert!(aim_cos(&a.players[0], &a.players[1]) > 0.8, "still facing the enemy");
+    }
+
+    #[test]
+    fn an_enemy_dead_ahead_is_observed_straight_ahead_at_every_yaw() {
+        for i in 0..16 {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            let yaw = i as f32 * std::f32::consts::PI / 8.0;
+            a.players[0].yaw = yaw;
+            let (fwd, right) = (a.players[0].forward(), a.players[0].right());
+            a.players[1].pos = Vec3::new(fwd.x * 4.0, 0.0, fwd.z * 4.0);
+            a.players[1].vel = Vec3::new(right.x, 0.0, right.z);
+            a.players[0].vel = Vec3::new(fwd.x, 0.0, fwd.z);
+            for p in &mut a.players {
+                p.push_snapshot();
+            }
+            a.players[0].ping_ms = 0.0;
+            let obs = observation::build(&a, 0, StepEvents::default());
+            let e = &obs.enemies[0];
+            assert!(e.rel_x.abs() < 1e-4 && (e.rel_z - 4.0).abs() < 1e-4, "yaw {yaw}: ({}, {})", e.rel_x, e.rel_z);
+            assert!((e.vel_x - 1.0).abs() < 1e-4 && e.vel_z.abs() < 1e-4, "strafing right");
+            assert!((obs.self_vel_z - 1.0).abs() < 1e-4 && obs.self_vel_x.abs() < 1e-4, "running forward");
+        }
     }
 }

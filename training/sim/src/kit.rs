@@ -1,10 +1,9 @@
 //! Per-kit item loadouts and the `Item` enum the policy selects between.
 //!
-//! The held-item action is a categorical over `Item` *types* (not physical
-//! hotbar slots), so a kit can carry as many items as it likes. A player
-//! tracks a per-item count in `[u32; ITEM_COUNT]` indexed by `item as
-//! usize`; selecting an item the kit doesn't have, or one whose count has
-//! run out, is ignored (the held item stays put).
+//! The held-slot action either selects one of the 9 physical hotbar slots or
+//! hotkeys an `Item` into the selected one (see `HOTBAR_ACTION_DIM`), so a kit
+//! can carry more items than it has slots. A player tracks a per-item count in
+//! `[u32; ITEM_COUNT]` indexed by `item as usize`.
 
 use crate::config::{cfg, Kit};
 
@@ -226,10 +225,8 @@ pub fn loadout(kit: Kit) -> Loadout {
             l.counts[Item::LavaBucket.index()] = 2;
             l.counts[Item::GoldenApple.index()] = 8;
             l.counts[Item::GoldenHead.index()] = 2;
-            // Only 9 slots: the golden head and lava bucket don't get one -
-            // they stay in `counts` (so eating a golden apple can still fall
-            // back correctly) but aren't reachable by the policy. Documented
-            // in the READMEs.
+            // Only 9 slots: the golden head and lava bucket don't get one,
+            // but the policy can still hotkey them into the selected slot.
             l.hotbar = [
                 Item::Sword,
                 Item::Axe,

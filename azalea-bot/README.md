@@ -69,8 +69,8 @@ an accelerator (see `training/python/device.py`).
 ## The one-command path
 
 `./run_bot.sh` (bash) or `.\run_bot.ps1` (native Windows PowerShell) does
-the whole sequence for you: export `training/checkpoints/latest.pt` if no
-`model/policy.pt` exists yet, start `inference_server.py` in the background
+the whole sequence for you: export `training/checkpoints/latest.pt` if it is
+newer than `model/policy.pt` (or there is none yet), start `inference_server.py` in the background
 (reusing one already on port 8800), then build and run `azalea_bot`
 against the server, stopping the background server again on exit. All args
 are optional:
@@ -100,9 +100,8 @@ speaks exactly the protocol `azalea` is pinned to (see `Cargo.toml`'s
 server's version - the scripts then download [ViaProxy](https://github.com/ViaVersion/ViaProxy)
 once into `azalea-bot/viaproxy/`, run it locally (needs a JRE 17+ on PATH),
 and point the bot at it. ViaProxy translates between the two versions;
-`azalea-bot/viaproxy/viaproxy.yml` is written with `auth-method: NONE`
-(offline upstream) - edit it for an online-mode target (see ViaProxy's
-docs / account manager).
+`azalea-bot/viaproxy/viaproxy.yml` is rewritten on every run; set
+`AUTH=microsoft` for an online-mode server (see "ViaProxy online-mode" below).
 
 **Troubleshooting:**
 - `disconnected by the server: <reason> - auto-reconnecting in ~5s` on a
@@ -144,15 +143,20 @@ layers sit between the policy and the server:
   a logged loop rather than a silently frozen bot.
 
 `build_observation` maps live Minecraft items onto the training kit's 17
-`Item` ids (`Item::from_kind` - diamond/netherite sword → `Sword`,
+`Item` ids (`Item::from_kind` - any sword → `Sword`,
 enchanted golden apple → `GoldenHead`, …), scans the loaded world for the
 block-top heights and the yaw-rotated `block_view` grid
 (`block_column_view`, a port of `sim/src/blocks.rs::column_view`), reads
 its own tab-list latency for `self_ping_ms`, fills `self_effects` from the
 `ActiveEffects` component, and asks `mod tracker` for the four
-reconstructed timers. `self_mining` is always 0 (this bot doesn't mine) -
-the field just keeps the wire row the right width. Splash potions are not
-yet distinguished by contents or thrown (see `TODO.md`).
+reconstructed timers.
+
+Some sim fields need converting on a real server: `self_dist_from_center` is a
+fixed 0.5 (there is no arena centre), heights are relative to the ground under
+the bot (`self_ground_height` is 0), other players' velocity is measured from
+their last positions (`Tracker::movement_of` - servers only send velocity on
+knockback) with the sim's friction applied, and `self_vel_y` is shifted by the
+one gravity step the sim applies earlier than vanilla.
 
 The observation constants (`max_hp`, `arena_radius`, the combat-timing
 numbers the tracker needs, `input_order`, …) are fetched once from
@@ -198,7 +202,7 @@ it to stay inside legit-client bounds:
 |---|---|---|
 | rotation rate | clamps yaw/pitch change per tick, with a low-pass so the aim is never a perfectly linear ramp | 80 deg/tick yaw, 60 deg/tick pitch, smoothing 0.7 |
 | rotation realism | adds a sub-degree per-tick gaussian "hand tremor" so no two deltas are identical, then snaps the absolute rotation to the **vanilla 0.15 deg mouse-sensitivity grid** - the "GCD" every rotation-analysis check locks onto (`azalea` snaps to the same grid; the guard mirrors it so its aim math and the wire never drift) | tremor sigma 0.4 deg |
-| attack target | only swings when a **player hitbox is genuinely under the crosshair**, within reach, with a clear line of sight (voxel raycast against the loaded world) - and attacks *that* entity, not just the nearest one | reach 3.0, hitbox +0.1, LOS on |
+| attack target | only swings when a **player hitbox is genuinely under the crosshair**, within reach, with a clear line of sight (voxel raycast against the loaded world) - and attacks *that* entity, not just the nearest one | reach 3.0, exact hitbox, LOS on |
 | aim settle | holds fire for one tick right after a big turn (no "spun 50+ deg and hit on the same tick") | 50 deg |
 | click cadence | enforces a **randomised** minimum gap between clicks (jittered so the inter-click series isn't a metronome) plus a hard 1 s-window ceiling | 12 CPS avg, 25 ms jitter |
 | jump | dropped unless the client is actually on the ground (a mid-air jump is a textbook Fly / NoFall signature) | - |
@@ -232,11 +236,6 @@ AZALEA_GUARD_MIN_SNEAK_HOLD_TICKS  minimum ticks a crouch state is held
 AZALEA_GUARD_LOS=0/1       require line of sight to attack
 AZALEA_GUARD_DISABLE=1     pass the raw policy action straight through
 ```
-
-No client-side guard makes a bot undetectable against a well-tuned modern
-anticheat - a policy that plays visibly better than any human still stands
-out. This keeps an *honest* policy from being kicked for mechanically
-impossible inputs on servers you are authorized to run.
 
 This keeps an honest RL policy from *looking* like a cheat on servers you
 are authorized to run (your own test servers, research, CTF events). It is
@@ -280,8 +279,7 @@ headless `azalea` client only exposes an absolute set-rotation.
      the `self_*` scalars (HP/vel/look/`self_held`/`self_absorption`/
      `self_eating`/`self_bow_draw`/`self_burning`/`self_shield_disabled`/
      `self_arrows`/`self_slot`/`self_swap_lockout`/`self_food` (0-20)/
-     `self_sneaking`/`self_mining` (0-1 block-break progress, `uhc` pickaxe;
-     `azalea_bot` doesn't mine, so it reports 0)/`self_effects` (9 floats,
+     `self_sneaking`/`self_mining` (0-1 block-break progress)/`self_effects` (9 floats,
      `amplifier + 1` per status effect) ...), an `inventory` list
      (per-item counts, order = `spec.json`'s `inventory_items`), a `hotbar`
      list (the `kit::Item` id in each of the 9 physical slots - see
@@ -292,11 +290,14 @@ headless `azalea` client only exposes an absolute set-rotation.
      `block_view_size` x `block_view_size` grid around the bot. An
      other-player block is `{present, hp, rel_x, rel_y, rel_z, vel_x,
      vel_y, vel_z, ground_height, blocking, eating, held_ranged, sneaking}`;
-     `rel_x/y/z` are relative to the bot, rotated into its own yaw frame
-     (see `training/sim/src/observation.rs`). `ground_height` and `top_rel` are the
-     **y of the topmost full-collision block** under that column (integer),
-     matching the sim's voxel terrain - `azalea_bot` reads them from the
-     loaded world; report 0 only if you have no world data. (The sim's
+     `rel_x/y/z` are relative to the bot, rotated into its own yaw frame -
+     `rel_x` toward its right, `rel_z` straight ahead - and so are `vel_x/z`
+     and `self_vel_x/z` (see `training/sim/src/observation.rs`). A model
+     exported before `wire_version` 10 expects the old, mirrored frame and
+     must be retrained; the server warns when it loads one. `ground_height` is
+     the top of the highest full block under that player minus the one under the
+     bot, and `top_rel` the same per column minus the bot's own y, divided by
+     `terrain_max_amplitude`; report 0 only if you have no world data. (The sim's
      `uhc` kit also rings the arena rim with a 3-block wall, which surfaces
      through exactly these `block_view` / `ground_height` fields - a live
      bridge just reports whatever real geometry the server has, no special
@@ -310,7 +311,7 @@ headless `azalea` client only exposes an absolute set-rotation.
    - Apply the returned `move_x`/`move_z` as strafe/forward input,
      `yaw_delta`/`pitch_delta` as look-direction changes, trigger
      jump/attack when `jump`/`attack` are `true`, act on `held_slot`
-     (`0-8` = press that number key; `9-20` = a vanilla number-key
+     (`0-8` = press that number key; `9-25` = a vanilla number-key
      **hotkey** - drop `spec.json`'s `item_ids[held_slot - 9]` into the
      selected slot; `azalea_bot` just selects the slot if the item is
      already on the hotbar, and otherwise opens the inventory screen, sends
@@ -321,9 +322,8 @@ headless `azalea` client only exposes an absolute set-rotation.
      movement) when `sprint` is `true` - vanilla's sprint-attack knockback
      bonus and crit-cancelling only kick in when the client is really
      flagged as sprinting, and a landed sprint-hit clears the flag.
-4. Re-export periodically as training improves, and restart
-   `inference_server.py` to pick up the new weights (or extend it to
-   hot-reload - not implemented here to keep the seam simple).
+4. Re-export periodically as training improves; `inference_server.py` picks up
+   the new files on its own (see "Inference server hot-reload").
 
 ## A minimal example request/response
 
@@ -403,8 +403,7 @@ erroring.
 The `azalea_bot` reference client fills all of this from live game state -
 real inventory / hotbar / arrow counts, real nearby arrows, a real block
 view scanned from the loaded world, the real block-top height under and
-around the bot's feet (`self_ground_height` / `self_slope_forward` /
-`self_slope_right`), real `self_food` (hunger bar) and `self_sneaking`
+around the bot's feet (`self_slope_forward` / `self_slope_right`), real `self_food` (hunger bar) and `self_sneaking`
 (crouch state), best-effort enemy HP, each nearby player's `sneaking` bit
 and (from `SetEquipment`) their main-hand item, so `blocking` / `eating` /
 `held_ranged` are real rather than a bare "hand active" bit. The
@@ -434,16 +433,13 @@ human opponent to read. Pass `--sample` to instead draw every action from
 the trained distribution (`tanh(mean + std·noise)`, a Bernoulli per binary
 head, a categorical held-slot), which "uses the training more"; `--temperature`
 (default `1.0`) widens (`>1`) or sharpens (`<1`) that sampling. The
-exported `policy.pt` now returns `(cont_mean, cont_std, binary_probs,
-slot_probs)` so both paths work from one artifact - re-export any older
-model.
+exported `policy.pt` returns `(cont_mean, cont_std, binary_probs,
+slot_probs)` so both paths work from one artifact.
 
 ### Live frame stacking and recurrent (`--lstm`) inference
 
-`export_model.py` used to refuse a `--frame-stack N>1` or `--lstm`
-checkpoint - the live bridges built one memoryless frame and kept no state
-between ticks. Both now export and run live; `inference_server.py` stays
-otherwise stateless (no bot identity, no session), so the **client** carries
+`--frame-stack N>1` and `--lstm` checkpoints both export and run live (the mod
+supports only `--lstm` so far). `inference_server.py` stays stateless (no bot identity, no session), so the **client** carries
 whatever history the policy needs and sends it along each request:
 
 - **frame stacking** (`spec.json`'s `frame_stack > 1`): add a `prev_frames`

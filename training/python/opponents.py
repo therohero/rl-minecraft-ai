@@ -18,7 +18,7 @@ against the scripted bot is a real, non-circular strength signal - unlike
 self-play win-rate, which is ~50% by construction.
 
 The scripted bot and the snapshot nets both consume the *processed*
-observation matrix (`features.observation`/`wire_batch_to_obs` output) and
+observation matrix (`features.wire_batch_to_obs` output) and
 return raw action rows in `sim/src/protocol.rs::Action` wire order, exactly
 what `env.step` expects.
 """

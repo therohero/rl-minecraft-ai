@@ -707,8 +707,8 @@ impl BlockWorld {
     }
 
     /// The yaw-rotated `size x size` column view around a player: per column
-    /// `[surface_rel_height, water, lava, cobweb]`, row-major, front-left
-    /// first. `yaw` is the observer's yaw (so +row = forward).
+    /// `[surface_rel_height, water, lava, cobweb]`, row-major, back-left
+    /// first (+row = forward, +col = right).
     pub fn column_view(
         &self,
         pos: Vec3,
@@ -730,7 +730,7 @@ impl BlockWorld {
                 let wx = pos.x + ox * cos_y - oz * sin_y;
                 let wz = pos.z + ox * sin_y + oz * cos_y;
                 let (cx, cz) = (wx.floor() as i32, wz.floor() as i32);
-                let ceil_cell = pos.y.floor() as i32 + ceiling as i32;
+                let ceil_cell = pos.y.floor() as i32 + ceiling;
                 let surface = self.support_y(cx, cz, terrain, ceil_cell);
                 let mut water = 0.0;
                 let mut lava = 0.0;

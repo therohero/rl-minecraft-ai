@@ -103,6 +103,7 @@ def main():
     log.info("loading checkpoint: %s", args.checkpoint)
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
 
+    features.require_current_obs(ckpt, os.path.basename(args.checkpoint))
     frame_stack = ckpt.get("frame_stack", 1)
     lstm_hidden = (ckpt.get("arch") or {}).get("lstm_hidden", 0)
     if frame_stack != 1 and lstm_hidden:
@@ -246,6 +247,7 @@ def main():
 
     spec = {
         "obs_dim": obs_dim,
+        "wire_version": features.WIRE_VERSION,
         # Width of one *raw* (pre-normalization) wire **observation** row -
         # `features.WIRE_FLOATS_PER_SLOT` minus the trailing `OBS_EVENT_FLOATS`
         # (reward/damage/won/lost/done) that only exist as the *sim's* own
