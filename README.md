@@ -363,6 +363,21 @@ recurrent `(h, c)` state between ticks as an `lstm_state` field on the
 `azalea-bot/README.md`'s "Recurrent (`--lstm`) checkpoints" section for the
 wire contract).
 
+### Exploiter league
+
+A policy always has a hole that none of its practice opponents found, and a person
+finds it in a few fights. `league.py` looks for those holes: it trains an
+*exploiter* whose only opponent is the frozen main policy, adds it to
+`<checkpoint-dir>/exploiters/`, trains the main policy against all exploiters so far
+(the ones that still win come up most), and repeats.
+
+```bash
+python training/python/league.py --checkpoint-dir runs/x --cycles 5 -- --num-arenas 256 --reward-win 2
+```
+
+`runs/x/latest.pt` has to be a policy that can already fight. Everything after `--`
+goes to `train.py`. Exploiters train without the human-likeness penalties.
+
 ### Reward shaping (opt-in)
 
 The base reward (damage dealt − damage taken, ±win/loss) is nearly silent for
@@ -379,8 +394,10 @@ mirrors the two potentials (`--approach-per-block`, `--aim-bonus`).
 
 To make fights less one-sided, `--reward-combo-bonus` pays extra for each
 further hit in a row landed without being hit back (and costs the victim the
-same). The scripted opponents in the league fight in five styles: basic,
-comboing, critting, hit-selecting and punish-critting.
+same). The scripted opponents in the league fight in five styles (basic,
+comboing, critting, hit-selecting and punish-critting), and all but basic also with
+five strafe habits (their own, always right, always left, the same way as the enemy,
+or the opposite way).
 
 Seven more flags, also off by default, push toward human-looking behaviour:
 `--reward-turn-penalty` (per radian the crosshair moves, so spinning costs),

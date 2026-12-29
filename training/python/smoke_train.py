@@ -320,6 +320,14 @@ def main() -> int:
                  and '"combo_bonus":0.3' in shp and '"jump_penalty":0.07' in shp
                  and '"strafe_bias_penalty":0.06' in shp and '"attack_reach":2.65' in shp, "the sim did not receive the shaping reward config", shp)
         print("      ok: shaping flags reach the sim and train")
+        league = _run([sys.executable, os.path.join(HERE, "league.py"), "--checkpoint-dir", shp_ckpt,
+                       "--cycles", "2", "--exploiter-updates", "2", "--main-updates", "2", "--",
+                       "--sim-binary", sim_binary, "--num-arenas", "16", "--rollout-len", "8", "--log-every", "1",
+                       "--opponent-snapshot-every", "1", "--opponent-fraction", "0.5", "--device", "cpu"], "league.py")
+        _require(sorted(os.listdir(os.path.join(shp_ckpt, "exploiters"))) == ["exploiter_01.pt", "exploiter_02.pt"]
+                 and _last_update_in_log(league) == 8 and "exploiter_02 " in league,
+                 "league.py should add two exploiters and train the main policy to update 8", league)
+        print("      ok: league.py trains exploiters and the main policy against them")
         human = _run([sys.executable, os.path.join(HERE, "probe_human.py"), "--sim-binary", sim_binary,
                       "--checkpoint-dir", shp_ckpt, "--num-arenas", "8", "--ticks", "200"], "probe_human.py")
         _require("facing_pct" in human and "human-like" in human, "probe_human.py printed no report", human)

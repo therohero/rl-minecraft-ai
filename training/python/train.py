@@ -751,6 +751,13 @@ def main():
         default=25,
         help="PPO updates between freezing the current policy into the opponent pool.",
     )
+    league.add_argument(
+        "--pinned-opponents",
+        default=None,
+        metavar="DIR",
+        help="directory of checkpoints that stay in the opponent pool for good, drawn more often the more "
+        "they beat the learner (league.py puts its exploiters there).",
+    )
     parser.add_argument(
         "--obs-noise",
         type=float,
@@ -1071,6 +1078,7 @@ def main():
             make_model=make_policy,
             capacity=args.opponent_pool_size,
             snapshot_dir=os.path.join(args.checkpoint_dir, "league"),
+            pinned_dir=args.pinned_opponents,
         )
         if not args.fresh:
             pool.load()
@@ -1172,6 +1180,7 @@ def main():
 
             episode_returns: list = []
             wins = matches = scripted_w = scripted_m = env_steps = 0
+            net_w = net_m = 0
 
             for _ in range(args.rollout_len):
                 # Locked so a concurrent --pipeline-rollout weight sync
@@ -1217,6 +1226,10 @@ def main():
                         bench_finished = finished[bench_slots[finished]]
                         scripted_m += bench_finished.size
                         scripted_w += int(np.count_nonzero(info["won"][bench_finished]))
+                    elif opp_kind == "net":
+                        bench_finished = finished[bench_slots[finished]]
+                        net_m += bench_finished.size
+                        net_w += int(np.count_nonzero(info["won"][bench_finished]))
 
                 if args.obs_noise > 0.0:
                     next_obs_np = next_obs_np + opp_rng.normal(
@@ -1225,6 +1238,7 @@ def main():
                 cur_obs_np = next_obs_np
                 obs = torch.as_tensor(stacker.push(next_obs_np, dones) if stacker else next_obs_np)
 
+            pool.report(net_w, net_m)
             with model_lock, torch.no_grad():
                 *_, last_value, _ = collect_model.forward(obs, hidden)
 
@@ -1360,6 +1374,9 @@ def main():
             if args.opponent_snapshot_every > 0 and update % args.opponent_snapshot_every == 0:
                 pool.add_snapshot(model)
                 log.info("added policy snapshot to opponent pool (update=%d, pool size=%d)", update, len(pool))
+                if pool.pinned_loss:
+                    rates = ", ".join(f"{n} {100 * (1 - r):.0f}%" for n, r in pool.pinned_loss.items())
+                    log.info("win rate against each pinned opponent: %s", rates)
 
             if not np.isfinite(stats["policy_loss"]) or not np.isfinite(stats["value_loss"]):
                 log.error(

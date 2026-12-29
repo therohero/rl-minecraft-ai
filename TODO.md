@@ -25,8 +25,11 @@ commit that finishes it.
   sprint hit, and the guard only allowed 2.65 of the 3.0 reach. The live
   bot also never sprinted on a diagonal (an azalea bug, now patched), so none of its
   hits had sprint knockback and it was easy to punish-crit. A run
-  with all of this fixed follows. Still needed before merging: the user likes how
-  it fights live.
+  with all of this fixed follows. With the sprint fix alone the same model beat the
+  user 7-1, but strafing the same way as it and punish-critting still works, so
+  `league.py` now trains exploiters against it. The user wants it as strong as possible,
+  against every playstyle. Still needed before merging: a model that strafes both
+  ways and that the user likes live.
 - [ ] **Find why GrimAC flags azalea's diagonal walking.** Maybe the missing
   diagonal sprint, patched on 2026-12-29: test it again. Diagonals are on by
   default again, so a GrimAC server needs `AZALEA_GUARD_ALLOW_DIAGONAL=0`, which

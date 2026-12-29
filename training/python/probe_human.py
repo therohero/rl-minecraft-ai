@@ -38,7 +38,7 @@ import torch
 import features
 from env import CHECKPOINT_DIR, DEFAULT_SIM_BINARY, SelfPlayArenaEnv
 from evaluate import _sim_config_file, load_policy, policy_actions, resolve_checkpoint
-from opponents import SCRIPTED_STYLES, ScriptedOpponent, enemy0_offset
+from opponents import SCRIPTED_STYLES, STRAFE_HABITS, ScriptedOpponent, enemy0_offset
 
 TICKS_PER_SECOND = 20
 FACING_RAD = math.radians(30)
@@ -182,7 +182,7 @@ def main() -> int:
         mine = (np.arange(env.num_slots) // team) % 2 == 0
         me, bot = Tracker(int(mine.sum())), Tracker(int((~mine).sum()))
         my_combos, bot_combos = ComboCounter(int(mine.sum())), ComboCounter(int((~mine).sum()))
-        scripted = ScriptedOpponent(SCRIPTED_STYLES if args.style == "all" else (args.style,))
+        scripted = ScriptedOpponent(SCRIPTED_STYLES if args.style == "all" else (args.style,), STRAFE_HABITS)
         won = lost = drawn = 0
         obs = env.reset()
         for _ in range(args.ticks):

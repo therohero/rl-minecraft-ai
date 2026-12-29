@@ -60,12 +60,20 @@ def enemy0_offset() -> int:
 #            critical hit while falling from the knockback
 SCRIPTED_STYLES = ("basic", "combo", "crit", "select", "punish")
 
+# Which strafe key a `ScriptedOpponent` holds near its enemy ("basic" ignores it):
+#   own   - whatever the style does by itself
+#   right / left - always the same key
+#   same  - the key the enemy is holding, so both circle the same way
+#   track - the opposite key, which keeps it in front of the enemy
+STRAFE_HABITS = ("own", "right", "left", "same", "track")
+
 
 class ScriptedOpponent:
     """Face the nearest enemy, close the gap, strafe, and swing when it is in
     reach with the attack recharged. Deliberately mediocre and *fixed* - a
     yardstick, not a target. Stateless except for a step counter that drives
-    the strafe oscillation. `styles` are dealt out over the rows in turn.
+    the strafe oscillation. `styles` are dealt out over the rows in turn, `habits`
+    over the rounds of styles, so every combination comes up.
     """
 
     # Processed-obs indices that do not move with the team-observation config
@@ -76,9 +84,10 @@ class ScriptedOpponent:
     # aimbot yardstick.
     _MAX_TURN = 0.6
 
-    def __init__(self, styles: tuple = ("basic",)) -> None:
+    def __init__(self, styles: tuple = ("basic",), habits: tuple = ("own",)) -> None:
         self._t = 0
         self._styles = [SCRIPTED_STYLES.index(s) for s in styles]
+        self._habits = [STRAFE_HABITS.index(h) for h in habits]
 
     def actions(self, obs: np.ndarray) -> np.ndarray:
         """`obs`: `[n, obs_dim]` processed observations. Returns
@@ -155,6 +164,13 @@ class ScriptedOpponent:
         # Strafing at full speed throws off the comboer and the critters.
         move_x = np.where(combo | crit | punish, 0.0, np.where(select & (horiz < 6.0), side, move_x))
 
+        habit = np.array(self._habits)[np.arange(n) // len(self._styles) % len(self._habits)]
+        # Facing each other, an enemy holding D drifts to our left.
+        enemy_key = np.where(np.abs(obs[:, e + 5]) > 0.03, -np.sign(obs[:, e + 5]), 0.0)
+        keys = np.select([habit == k for k in range(1, 5)], [np.ones(n), -np.ones(n), enemy_key, -enemy_key])
+        use_habit = (habit > 0) & (style != SCRIPTED_STYLES.index("basic")) & (horiz < 6.0)
+        move_x = np.where(use_habit, keys, move_x)
+
         # Wander when nothing is in view.
         no_enemy = ~present
         move_z = np.where(no_enemy, 0.25, move_z)
@@ -187,14 +203,25 @@ class OpponentPool:
 
     _FILE_GLOB = "snapshot_*.pt"
 
-    def __init__(self, make_model, capacity: int, snapshot_dir: str | None = None) -> None:
-        """`make_model`: `() -> ActorCritic` (on CPU, eval-mode is set here)."""
+    def __init__(
+        self, make_model, capacity: int, snapshot_dir: str | None = None, pinned_dir: str | None = None
+    ) -> None:
+        """`make_model`: `() -> ActorCritic` (on CPU, eval-mode is set here).
+        `pinned_dir`: checkpoints that stay in the pool for good (exploiters,
+        see `league.py`); the ones that still beat the learner come up most."""
         self._make_model = make_model
         self.capacity = max(int(capacity), 0)
         self.snapshot_dir = snapshot_dir
         self._snapshots: list[dict] = []
         self._infer = None
-        self.scripted = ScriptedOpponent(SCRIPTED_STYLES)
+        self._pinned: dict[str, dict] = {}
+        self.pinned_loss: dict[str, float] = {}  # running share of matches lost to each
+        self._playing: str | None = None
+        for path in sorted(glob.glob(os.path.join(pinned_dir, "*.pt"))) if pinned_dir else []:
+            name = os.path.basename(path)[: -len(".pt")]
+            self._pinned[name] = torch.load(path, map_location="cpu", weights_only=False)["model_state_dict"]
+            self.pinned_loss[name] = 0.5
+        self.scripted = ScriptedOpponent(SCRIPTED_STYLES, STRAFE_HABITS)
 
     def __len__(self) -> int:
         return len(self._snapshots)
@@ -256,18 +283,33 @@ class OpponentPool:
 
         Returns `("scripted", None)`, `("net", ActorCritic)`, or - only when
         the pool is still empty and the scripted bot wasn't drawn -
-        `("none", None)` (that iteration is plain self-play).
+        `("none", None)` (that iteration is plain self-play). A "net" is a
+        pinned opponent half of the time when there are both kinds.
         """
+        self._playing = None
         if rng.random() < scripted_prob:
             return ("scripted", None)
-        if not self._snapshots:
+        if self._pinned and (not self._snapshots or rng.random() < 0.5):
+            names = list(self._pinned)
+            weights = np.array([0.1 + self.pinned_loss[n] for n in names])
+            self._playing = names[int(rng.choice(len(names), p=weights / weights.sum()))]
+            sd = self._pinned[self._playing]
+        elif self._snapshots:
+            sd = self._snapshots[int(rng.integers(len(self._snapshots)))]
+        else:
             return ("none", None)
-        sd = self._snapshots[int(rng.integers(len(self._snapshots)))]
         if self._infer is None:
             self._infer = self._make_model()
             self._infer.eval()
         self._infer.load_state_dict(sd)
         return ("net", self._infer)
+
+    def report(self, won: int, matches: int) -> None:
+        """The learner's result against the opponent `choose` returned last."""
+        if self._playing and matches:
+            rate = min(matches / 200.0, 1.0)
+            old = self.pinned_loss[self._playing]
+            self.pinned_loss[self._playing] = old + rate * (1.0 - won / matches - old)
 
 
 def opponent_slot_mask(num_arenas: int, players_per_arena: int, opponent_fraction: float) -> np.ndarray:

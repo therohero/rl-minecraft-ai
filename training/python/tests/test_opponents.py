@@ -9,6 +9,7 @@ import features
 from opponents import (
     OpponentPool,
     SCRIPTED_STYLES,
+    STRAFE_HABITS,
     ScriptedOpponent,
     benchmark_slot_mask,
     enemy0_offset,
@@ -181,3 +182,27 @@ def test_the_punisher_crits_while_falling_from_a_hit():
     obs[:, 2] = -0.2
     row = bot.actions(obs)[0]
     assert row[5] and row[1] > 0 and not row[6], "swings while falling, not sprinting"
+
+
+def test_strafe_habits_pick_the_key():
+    obs = _obs_with_enemy(0.0, 0.0, 2.5, n=5)
+    obs[:, enemy0_offset() + 5] = -0.1  # the enemy holds D: it drifts to our left
+    keys = np.sign(ScriptedOpponent(("combo",), STRAFE_HABITS).actions(obs)[:, 0])
+    assert list(keys) == [0, 1, -1, 1, -1]  # own, right, left, same, track
+
+
+def test_pinned_opponents_that_win_come_up_most(tmp_path):
+    def make():
+        return ActorCritic(obs_dim=features.OBS_DIM, hidden_size=8, num_layers=1)
+
+    for name in ("easy", "hard"):
+        torch.save({"model_state_dict": make().state_dict()}, tmp_path / f"{name}.pt")
+    pool = OpponentPool(make_model=make, capacity=0, pinned_dir=str(tmp_path))
+    rng = np.random.default_rng(0)
+    seen = {"easy": 0, "hard": 0}
+    for _ in range(600):
+        assert pool.choose(rng, scripted_prob=0.0)[0] == "net"
+        seen[pool._playing] += 1
+        pool.report(200 if pool._playing == "easy" else 0, 200)
+    assert pool.pinned_loss == {"easy": 0.0, "hard": 1.0}
+    assert seen["hard"] > 5 * seen["easy"] > 0
