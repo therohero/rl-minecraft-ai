@@ -40,3 +40,17 @@ def test_facing_and_swing_accuracy():
     far = _run(lambda i: 0.0, rel=(0.0, 8.0), attack=True)
     assert far["facing_pct"] == 100 and far["swing_on_target_pct"] == 0
     assert math.isclose(far["turn_deg_per_s"], 0.0)
+
+
+def test_button_mashing_is_counted():
+    t = Tracker(1)
+    obs = np.zeros((1, features.OBS_DIM), dtype=np.float32)
+    for i in range(100):
+        act = np.zeros((1, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
+        act[0, 0] = 1.0  # steady strafe: one change, at the start
+        act[0, 7] = 1.0  # use held: likewise
+        act[0, 8] = i % 2  # sneak flickers every tick
+        t.update(obs, act, np.array([False]))
+    s = t.summary()
+    assert (s["jump_pct"], s["sneak_pct"], s["use_pct"]) == (0, 50, 100)
+    assert math.isclose(s["button_changes_per_s"], (99 + 2) / 5)

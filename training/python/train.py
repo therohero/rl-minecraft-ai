@@ -126,6 +126,7 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_turn_jerk_penalty": ("reward", "turn_jerk_penalty"),
     "reward_aim_error_penalty": ("reward", "aim_error_penalty"),
     "reward_swing_waste_penalty": ("reward", "swing_waste_penalty"),
+    "reward_fidget_penalty": ("reward", "fidget_penalty"),
 }
 
 # Default `--num-arenas` is derived from the detected CPU count rather than
@@ -640,6 +641,13 @@ def main():
         default=None,
         help="human-likeness (sim default 0 = off): penalty per swing that hits nobody, and the uncharged "
         "share of it for a hit thrown before the weapon recharged. Makes holding attack a bad deal.",
+    )
+    sim.add_argument(
+        "--reward-fidget-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): penalty per press or release of jump, sneak or use "
+        "and per strafe direction change, plus a quarter of it per tick each button is held.",
     )
     parser.add_argument(
         "--ent-coef",

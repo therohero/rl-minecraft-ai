@@ -583,6 +583,9 @@ pub struct RewardConfig {
     /// amount for hitting nobody, `1 - attack charge` of it for a hit thrown
     /// before the weapon recharged. Makes holding attack a bad deal.
     pub swing_waste_penalty: f32,
+    /// Subtracted per press or release of jump, sneak or use and per strafe
+    /// direction change, plus a quarter of it per tick each of the three is held.
+    pub fidget_penalty: f32,
 }
 
 impl Default for RewardConfig {
@@ -601,6 +604,7 @@ impl Default for RewardConfig {
             turn_jerk_penalty: 0.0,
             aim_error_penalty: 0.0,
             swing_waste_penalty: 0.0,
+            fidget_penalty: 0.0,
         }
     }
 }

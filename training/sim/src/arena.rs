@@ -33,6 +33,27 @@ pub struct Arena {
     collision_scratch: Vec<Aabb>,
     /// Each slot's (yaw, pitch) turn last tick, for `turn_jerk_penalty`.
     prev_turn: Vec<(f32, f32)>,
+    /// Each slot's [`buttons`] last tick, for `fidget_penalty`.
+    prev_buttons: Vec<[i8; 4]>,
+}
+
+/// Share of a press's `fidget` cost charged for each tick a button stays down.
+const HELD_BUTTON_COST: f32 = 0.25;
+/// Strafe input below this presses no key live (both clients' dead zone).
+const STRAFE_DEAD_ZONE: f32 = 0.25;
+
+/// Jump, sneak, use and the strafe key (-1 left, 0 none, 1 right).
+fn buttons(a: &Action) -> [i8; 4] {
+    let strafe = (a.move_x > STRAFE_DEAD_ZONE) as i8 - (a.move_x < -STRAFE_DEAD_ZONE) as i8;
+    [a.jump as i8, a.sneak as i8, a.use_item as i8, strafe]
+}
+
+/// How fidgety this tick's buttons are: 1 per press, release or strafe change,
+/// plus [`HELD_BUTTON_COST`] for each of jump, sneak and use that is down.
+fn fidget(prev: [i8; 4], now: [i8; 4]) -> f32 {
+    let changes = prev.iter().zip(&now).filter(|(a, b)| a != b).count();
+    let held: i8 = now[..3].iter().sum();
+    changes as f32 + HELD_BUTTON_COST * held as f32
 }
 
 /// Per-agent-slot outcome of one `step`: the raw damage / event flags that
@@ -58,6 +79,8 @@ pub(crate) struct StepEvents {
     pub aim_error: f32,
     /// 1 for a swing that hit nobody, `1 - charge` for one that connected.
     pub swing_waste: f32,
+    /// Button churn this tick, see [`fidget`].
+    pub fidget: f32,
 }
 
 impl StepEvents {
@@ -74,7 +97,8 @@ impl StepEvents {
         reward -= self.turn * r.turn_penalty
             + self.turn_jerk * r.turn_jerk_penalty
             + self.aim_error * r.aim_error_penalty
-            + self.swing_waste * r.swing_waste_penalty;
+            + self.swing_waste * r.swing_waste_penalty
+            + self.fidget * r.fidget_penalty;
         if self.swept {
             reward -= r.sweep_penalty;
         }
@@ -135,6 +159,7 @@ impl Arena {
             rng,
             collision_scratch: Vec::new(),
             prev_turn: vec![(0.0, 0.0); 2 * team_size],
+            prev_buttons: vec![[0; 4]; 2 * team_size],
         };
         arena.randomize_spawns();
         arena
@@ -210,6 +235,7 @@ impl Arena {
         }
         self.time_left = cfg().match_time_seconds;
         self.prev_turn.fill((0.0, 0.0));
+        self.prev_buttons.fill([0; 4]);
     }
 
     #[allow(clippy::needless_range_loop)]
@@ -254,6 +280,8 @@ impl Arena {
             let turn = (self.players[i].yaw - yaw, self.players[i].pitch - pitch);
             let prev = std::mem::replace(&mut self.prev_turn[i], turn);
             ev[i].turn = turn.0.abs() + turn.1.abs();
+            let now = buttons(&actions[i]);
+            ev[i].fidget = fidget(std::mem::replace(&mut self.prev_buttons[i], now), now);
             ev[i].turn_jerk = (turn.0 - prev.0).abs() + (turn.1 - prev.1).abs();
 
             if let Some(shot) = self.players[i].pending_shot.take() {
@@ -597,6 +625,7 @@ mod tests {
             rng: StdRng::seed_from_u64(42),
             collision_scratch: Vec::new(),
             prev_turn: vec![(0.0, 0.0); 2],
+            prev_buttons: vec![[0; 4]; 2],
         }
     }
 
@@ -1482,6 +1511,22 @@ mod tests {
         let ev = StepEvents { turn: 0.2, turn_jerk: 0.4, aim_error: 0.5, swing_waste: 1.0, ..Default::default() };
         assert!((ev.reward_with(&r) + 0.1 + 0.1 + 1.0 + 1.0).abs() < 1e-6);
         assert_eq!(ev.reward_with(&Default::default()), 0.0, "off by default");
+    }
+
+    #[test]
+    fn fidgeting_counts_presses_releases_and_held_buttons() {
+        let still = buttons(&noop());
+        let strafe = |x: f32| buttons(&Action { move_x: x, ..noop() });
+        let jump = buttons(&Action { jump: true, ..noop() });
+        assert_eq!(fidget(still, still), 0.0);
+        assert_eq!(fidget(still, jump), 1.25, "a press");
+        assert_eq!(fidget(jump, jump), 0.25, "holding");
+        assert_eq!(fidget(jump, still), 1.0, "a release");
+        assert_eq!(fidget(strafe(1.0), strafe(-1.0)), 1.0, "a strafe reversal");
+        assert_eq!(fidget(strafe(1.0), strafe(0.5)), 0.0, "steady strafing is free");
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        a.step(&[Action { jump: true, ..noop() }, noop()]);
+        assert_eq!(a.prev_buttons, vec![jump, still]);
     }
 
     #[test]

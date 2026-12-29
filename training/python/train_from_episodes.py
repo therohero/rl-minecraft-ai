@@ -94,8 +94,8 @@ def _aim_cos(o: dict, e0) -> float:
 def _human_penalty(prev2: dict | None, prev: dict, cur: dict, e0, present: bool) -> float:
     """Mirror of the sim's turn / turn-jerk / aim-error penalties (`arena.rs::
     StepEvents::reward_with`), rebuilt from consecutive logged look angles.
-    `swing_waste_penalty` has no mirror: the log doesn't say whether a swing
-    connected."""
+    `swing_waste_penalty` has no mirror (the log doesn't say whether a swing
+    connected), and neither does `fidget_penalty`."""
     if not (ARGS.turn_penalty or ARGS.turn_jerk_penalty or ARGS.aim_error_penalty):
         return 0.0
 

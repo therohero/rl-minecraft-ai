@@ -25,8 +25,8 @@ commit that finishes it.
   instead, and let `inference_server.py` rebuild the model with `ppo_agent.py`
   (it already imports `features.py`); then lift the cap in `requirements.txt`,
   `ensure_deps.py`, `Dockerfile` and `ci.yml`.
-- [ ] **Mirror the wasted-swing penalty in `train_from_episodes.py`.** The other
-  three human-likeness penalties are mirrored; this one is sim-only.
+- [ ] **Mirror the wasted-swing and fidget penalties in `train_from_episodes.py`.**
+  The other three human-likeness penalties are mirrored; these are sim-only.
 
 ## Live bridge (`azalea-bot/`)
 

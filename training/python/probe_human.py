@@ -9,7 +9,10 @@ it against the scripted bot and measures what an onlooker would notice:
   * **shake** - how often per second the yaw turn flips direction (> 1 deg/tick
     on both sides, so tiny corrections don't count);
   * **swinging** - share of ticks attack is held, and how many of those had the
-    enemy roughly in the crosshair and in reach.
+    enemy roughly in the crosshair and in reach;
+  * **buttons** - share of ticks jump / sneak / use is held, and how often per
+    second one of them or the strafe direction changes. Use only has a limit
+    with the sword kit, where right-clicking does nothing.
 
 The scripted bot's own numbers are printed next to it as a reference: it
 always faces its enemy and only swings in range. The PASS/FAIL limits are
@@ -36,12 +39,17 @@ TICKS_PER_SECOND = 20
 FACING_RAD = math.radians(30)
 SHAKE_RAD = math.radians(1)
 REACH = 3.5
+STRAFE_DEAD_ZONE = 0.25  # below this neither live client presses a strafe key
 # metric -> (limit, True = must be at least / False = at most)
 LIMITS = {
     "facing_pct": (75.0, True),
     "spins_per_min": (1.0, False),
     "shakes_per_s": (3.0, False),
     "swing_on_target_pct": (50.0, True),
+    "jump_pct": (30.0, False),
+    "sneak_pct": (10.0, False),
+    "use_pct": (10.0, False),
+    "button_changes_per_s": (4.0, False),
     "win_pct": (50.0, True),
 }
 
@@ -55,6 +63,9 @@ class Tracker:
         self.ticks = self.seen = self.facing = self.spins = self.shakes = 0
         self.swings = self.on_target = 0
         self.yaw_sum = 0.0
+        self.held = np.zeros(3)  # ticks jump / sneak / use were down
+        self.prev_buttons = np.zeros((n, 4))
+        self.changes = 0
 
     def update(self, obs: np.ndarray, actions: np.ndarray, dones: np.ndarray) -> None:
         """`obs` is what the actions were chosen from."""
@@ -70,6 +81,11 @@ class Tracker:
         self.yaw_sum += float(np.abs(yaw).sum())
         self.swings += int(attack.sum())
         self.on_target += int((attack & present & (error < FACING_RAD) & (np.hypot(rel_x, rel_z) < REACH)).sum())
+        strafe = np.where(np.abs(actions[:, 0]) > STRAFE_DEAD_ZONE, np.sign(actions[:, 0]), 0.0)
+        buttons = np.column_stack([actions[:, [4, 8, 7]] > 0.5, strafe])
+        self.held += buttons[:, :3].sum(axis=0)
+        self.changes += int((buttons != self.prev_buttons).sum())
+        self.prev_buttons = buttons
         flipped = yaw * self.prev_yaw < 0
         self.shakes += int((flipped & (np.abs(yaw) > SHAKE_RAD) & (np.abs(self.prev_yaw) > SHAKE_RAD)).sum())
         self.turned = np.where(flipped, yaw, self.turned + yaw)
@@ -87,11 +103,13 @@ class Tracker:
             "shakes_per_s": self.shakes / seconds,
             "swing_pct": 100 * self.swings / max(self.ticks, 1),
             "swing_on_target_pct": 100 * self.on_target / max(self.swings, 1),
+            **{k: 100 * h / max(self.ticks, 1) for k, h in zip(("jump_pct", "sneak_pct", "use_pct"), self.held)},
+            "button_changes_per_s": self.changes / seconds,
         }
 
 
-def verdict(stats: dict) -> dict:
-    return {k: (stats[k] >= lim if at_least else stats[k] <= lim) for k, (lim, at_least) in LIMITS.items()}
+def verdict(stats: dict, limits: dict = LIMITS) -> dict:
+    return {k: (stats[k] >= lim if at_least else stats[k] <= lim) for k, (lim, at_least) in limits.items()}
 
 
 def main() -> int:
@@ -144,7 +162,10 @@ def main() -> int:
     matches = max(won + lost + drawn, 1)
     stats = {**me.summary(), "win_pct": 100 * won / matches, "loss_pct": 100 * lost / matches,
              "draw_pct": 100 * drawn / matches, "matches": won + lost + drawn, "update": ckpt.get("update")}
-    ok = verdict(stats)
+    limits = dict(LIMITS)
+    if (ckpt.get("sim_config") or {}).get("kit", "sword") != "sword":
+        del limits["use_pct"]  # shield, bow and food need right-click
+    ok = verdict(stats, limits)
     if args.json:
         print(json.dumps({**{k: round(v, 2) if isinstance(v, float) else v for k, v in stats.items()},
                           "human_like": all(ok.values())}))
@@ -154,7 +175,7 @@ def main() -> int:
           f"won {stats['win_pct']:.0f}%  lost {stats['loss_pct']:.0f}%  drew {stats['draw_pct']:.0f}%")
     print(f"{'metric':<22}{'policy':>9}{'scripted':>10}   limit")
     for k in ref:
-        lim = LIMITS.get(k)
+        lim = limits.get(k)
         note = f"{'>=' if lim[1] else '<='} {lim[0]:g}  {'PASS' if ok[k] else 'FAIL'}" if lim else ""
         print(f"{k:<22}{stats[k]:>9.1f}{ref[k]:>10.1f}   {note}")
     print(f"{'win_pct':<22}{stats['win_pct']:>9.1f}{'':>10}   >= {LIMITS['win_pct'][0]:g}  {'PASS' if ok['win_pct'] else 'FAIL'}")
