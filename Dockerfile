@@ -97,7 +97,7 @@ RUN python3 -m venv "$VIRTUAL_ENV" && pip install --upgrade pip
 # bundles CUDA/cuDNN/NCCL for a GPU this stage never uses - the same pick
 # ensure_deps.py makes for a bare-metal run.sh on a machine with no GPU.
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
-ARG TORCH_SPEC="torch>=2.1"
+ARG TORCH_SPEC="torch>=2.1,<2.16"
 RUN pip install --index-url "${TORCH_INDEX_URL}" "${TORCH_SPEC}" \
  && pip install "numpy>=1.24" "pytest>=8.0"
 
@@ -157,7 +157,7 @@ RUN python3 -m venv "$VIRTUAL_ENV" && pip install --upgrade pip
 # override for an older card or a newer CUDA, e.g.
 #   --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu126
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
-ARG TORCH_SPEC="torch>=2.7"
+ARG TORCH_SPEC="torch>=2.7,<2.16"
 RUN pip install --index-url "${TORCH_INDEX_URL}" "${TORCH_SPEC}" \
  && pip install "numpy>=1.24" "pytest>=8.0"
 

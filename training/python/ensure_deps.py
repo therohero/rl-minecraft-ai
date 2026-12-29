@@ -43,7 +43,7 @@ CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 # Volta cards (compute capability < 7.5, e.g. a GTX 1060); cu126 still has them.
 OLD_GPU_INDEX = "https://download.pytorch.org/whl/cu126"
 MIN_DEFAULT_COMPUTE_CAP = 7.5
-TORCH_SPEC = "torch>=2.1"
+TORCH_SPEC = "torch>=2.1,<2.16"  # 2.16 removed torch.jit.trace (export_model.py)
 OTHER_SPECS = ["numpy>=1.24", "pytest>=8.0"]
 
 

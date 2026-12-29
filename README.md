@@ -79,7 +79,8 @@ pins `nightly-2025-09-15`. rustup picks that up on its own.
 (`training/python/ensure_deps.py`, called by every `run*` script) picks the
 `torch` wheel that matches the machine: the CUDA build if an NVIDIA GPU is
 visible (`nvidia-smi` or `/proc/driver/nvidia`), otherwise the slim
-CPU-only build (~200 MB vs ~3.5 GB). It also *re-syncs* on later runs - move
+CPU-only build (~200 MB vs ~3.5 GB). Versions from 2.16 on are excluded: they
+dropped the function the model export uses. It also *re-syncs* on later runs - move
 the repo to a GPU box and the next `./run.sh` swaps in the CUDA wheel;
 move it back and it swaps in the CPU one and frees the space. A pre-RTX card
 (GTX 10-series and older) gets the `cu126` build, the last one that still

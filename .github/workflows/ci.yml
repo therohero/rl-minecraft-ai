@@ -39,7 +39,7 @@ jobs:
           cache: pip
       - name: install deps (CPU torch)
         run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "torch<2.16" --index-url https://download.pytorch.org/whl/cpu
           pip install -r training/python/requirements.txt
       - run: cd training/python && python -m pytest -q
 
@@ -58,7 +58,7 @@ jobs:
           cache: pip
       - name: install deps (CPU torch)
         run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "torch<2.16" --index-url https://download.pytorch.org/whl/cpu
           pip install -r training/python/requirements.txt
       - run: cargo build --release --manifest-path training/sim/Cargo.toml --locked
       - run: cd training/python && python smoke_train.py

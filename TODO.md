@@ -20,6 +20,11 @@ commit that finishes it.
   run passed `probe_human.py` after 200 updates (2026-12-29); a longer run with
   terrain follows. Still needed before merging the branch: the mod selftest, and a
   live try with the guard **on**.
+- [ ] **Replace the TorchScript export.** torch 2.16 removed `torch.jit.trace`, so
+  torch is capped below 2.16. Export the plain weights plus the network shape
+  instead, and let `inference_server.py` rebuild the model with `ppo_agent.py`
+  (it already imports `features.py`); then lift the cap in `requirements.txt`,
+  `ensure_deps.py`, `Dockerfile` and `ci.yml`.
 - [ ] **Mirror the wasted-swing penalty in `train_from_episodes.py`.** The other
   three human-likeness penalties are mirrored; this one is sim-only.
 
