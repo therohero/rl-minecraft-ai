@@ -246,6 +246,10 @@ impl Arena {
                 let pos = Vec3::new(x, self.terrain.surface_y(x, z), z);
                 let yaw = yaw_towards(Vec3::new(x, 0.0, z), enemy_centroid);
                 self.players[idx].respawn(pos, yaw, &l);
+                if self.rng.gen::<f32>() < cfg().random_start_view {
+                    self.players[idx].yaw = self.rng.gen_range(-std::f32::consts::PI..std::f32::consts::PI);
+                    self.players[idx].pitch = self.rng.gen_range(-1.4..1.4);
+                }
                 // A real connection's latency is roughly stable over a match,
                 // not white noise - roll the baseline once here.
                 let ping = self.rng.gen_range(cfg().min_ping_ms..=cfg().max_ping_ms);
@@ -1304,6 +1308,18 @@ mod tests {
         step_now(&mut arena, noop(), noop());
         step_now(&mut arena, run, noop());
         assert!(arena.players[0].sprint_hit_ready(), "W was let go for a tick");
+    }
+
+    #[test]
+    fn some_matches_start_looking_away() {
+        let mut a = Arena::new(7);
+        let mut away = 0;
+        for _ in 0..500 {
+            a.randomize_spawns();
+            away += a.players.iter().any(|p| p.pitch != 0.0) as u32;
+        }
+        // Either of two players, each with the default chance of 0.3.
+        assert!((180..=330).contains(&away), "{away} of 500 (expected about 255)");
     }
 
     #[test]

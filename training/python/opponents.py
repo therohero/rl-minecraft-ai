@@ -58,7 +58,8 @@ def enemy0_offset() -> int:
 #            or while the enemy is in the air
 #   punish - chase the enemy, and after each hit taken keep the swing for a
 #            critical hit while falling from the knockback
-SCRIPTED_STYLES = ("basic", "combo", "crit", "select", "punish")
+#   idle   - do nothing at all, like somebody away from the keyboard
+SCRIPTED_STYLES = ("basic", "combo", "crit", "select", "punish", "idle")
 
 # Which strafe key a `ScriptedOpponent` holds near its enemy ("basic" ignores it):
 #   own   - whatever the style does by itself
@@ -187,6 +188,7 @@ class ScriptedOpponent:
         rows[:, 5] = attack
         rows[:, 6] = sprint
         # use_item (7), sneak (8), held_slot (9) stay 0 - keep the default weapon.
+        rows[style == SCRIPTED_STYLES.index("idle")] = 0.0
         return rows
 
 

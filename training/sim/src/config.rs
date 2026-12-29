@@ -710,6 +710,10 @@ pub struct SimConfig {
     /// key, anything below is none. Both live clients can only do this, so a
     /// policy trained on analog speeds plays differently live.
     pub movement_keys: bool,
+    /// Chance (0..1) that a player starts a match looking in a random direction
+    /// instead of at the enemy. Live, an enemy can appear behind the bot (a
+    /// respawn, a teleport), and a policy that never sees that forgets how to turn.
+    pub random_start_view: f32,
     /// How much forward input counts as "pressing W" for sprint eligibility.
     pub sprint_forward_threshold: f32,
     /// How far ahead (blocks) terrain slope is sampled for the observation.
@@ -769,6 +773,7 @@ impl Default for SimConfig {
             terrain_flat_only: false,
             max_look_delta: 0.2,
             movement_keys: true,
+            random_start_view: 0.3,
             sprint_forward_threshold: 0.5,
             slope_sample_distance: 1.0,
             min_ping_ms: 5.0,

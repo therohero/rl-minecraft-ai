@@ -12,10 +12,10 @@ import net.minecraft.util.math.Box;
 public final class TargetSelector {
     private TargetSelector() {}
 
-    /** Alive, non-spectating, not on {@code self}'s team, and not {@code self}. */
+    /** Alive, not spectating or in creative (can't be hurt), not on {@code self}'s team, and not {@code self}. */
     public static boolean targetable(PlayerEntity self, Entity e) {
         if (e == self || !(e instanceof PlayerEntity p)) return false;
-        return p.isAlive() && !p.isSpectator() && !self.isTeammate(p);
+        return p.isAlive() && !p.isSpectator() && !p.isCreative() && !self.isTeammate(p);
     }
 
     /**

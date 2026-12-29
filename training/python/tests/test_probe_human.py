@@ -36,6 +36,7 @@ def test_facing_and_swing_accuracy():
     ahead = _run(lambda i: 0.0, attack=True)
     assert ahead["facing_pct"] == 100 and ahead["swing_on_target_pct"] == 100
     behind = _run(lambda i: 0.0, rel=(0.0, -2.0), attack=True)
+    assert behind["lost_enemy_pct"] == 100 * 160 / 200 and ahead["lost_enemy_pct"] == 0
     assert behind["facing_pct"] == 0 and behind["swing_on_target_pct"] == 0
     far = _run(lambda i: 0.0, rel=(0.0, 8.0), attack=True)
     assert far["facing_pct"] == 100 and far["swing_on_target_pct"] == 0

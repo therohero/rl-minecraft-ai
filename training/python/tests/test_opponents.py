@@ -206,3 +206,7 @@ def test_pinned_opponents_that_win_come_up_most(tmp_path):
         pool.report(200 if pool._playing == "easy" else 0, 200)
     assert pool.pinned_loss == {"easy": 0.0, "hard": 1.0}
     assert seen["hard"] > 5 * seen["easy"] > 0
+
+
+def test_the_idle_style_does_nothing():
+    assert not ScriptedOpponent(("idle",), STRAFE_HABITS).actions(_obs_with_enemy(1.0, 0.0, 2.5, n=5)).any()

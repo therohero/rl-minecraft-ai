@@ -17,6 +17,7 @@
   "terrain_flat_only": false,
   "max_look_delta": 0.2,
   "movement_keys": true,
+  "random_start_view": 0.3,
   "sprint_forward_threshold": 0.5,
   "slope_sample_distance": 1.0,
   "min_ping_ms": 5.0,

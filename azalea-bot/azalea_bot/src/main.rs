@@ -129,6 +129,7 @@ use azalea::container::ContainerClientExt;
 use azalea::inventory::components::PotionContents;
 use azalea::inventory::operations::SwapClick;
 use azalea::inventory::ItemStackData;
+use azalea::core::game_type::GameMode;
 use azalea::local_player::TabList;
 use azalea::mining::{MineProgress, StopMiningBlockEvent};
 use azalea::physics::collision::BlockWithShape;
@@ -393,7 +394,7 @@ impl Default for State {
 }
 
 /// Mirrors sim/src/protocol.rs::Action field-for-field.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct Action {
     pub move_x: f64,
     pub move_z: f64,
@@ -768,7 +769,9 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
             // 1. publish this tick's observation for the async worker, along
             //    with whatever frame-stack history this
             //    policy needs (a no-op for a plain memoryless policy).
+            let mut has_enemy = false;
             if let Some(observation) = build_observation(&bot, &state) {
+                has_enemy = observation.enemies_alive > 0.0;
                 let prev_frames = if state.consts.frame_stack > 1 {
                     state.frame_history.lock().unwrap().iter().cloned().collect()
                 } else {
@@ -798,10 +801,11 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
                 }
                 let (_, _, _, _, held_id) = read_inventory(&bot);
                 let held = Item::from_id(held_id);
+                let idle = idle_action(state.look.lock().unwrap().1);
                 let safe = state.guard.lock().unwrap().sanitize(
                     &bot,
                     &state,
-                    &decision.action,
+                    if has_enemy { &decision.action } else { &idle },
                     held.is_mining_tool(),
                     held == Item::Bow,
                     matches!(
@@ -1343,6 +1347,9 @@ fn nearest_players(bot: &Client, state: &State) -> Vec<PlayerSnapshot> {
             .get_entity_component::<GameProfileComponent>(e)
             .map(|p| p.name.clone())
             .unwrap_or_default();
+        if hp <= 0.0 || !can_be_fought(game_mode_of(bot, e)) {
+            return None;
+        }
         let relation = state.trk.lock().unwrap().relation(&name);
         Some(PlayerSnapshot {
             pos: azalea::Vec3::from(&pos),
@@ -1356,6 +1363,24 @@ fn nearest_players(bot: &Client, state: &State) -> Vec<PlayerSnapshot> {
         })
     })
     .collect()
+}
+
+/// A player's game mode from the tab list (`None` if it isn't listed).
+fn game_mode_of(bot: &Client, e: Entity) -> Option<GameMode> {
+    let uuid = bot.get_entity_component::<GameProfileComponent>(e)?.uuid;
+    bot.get_component::<TabList>()?.get(&uuid).map(|p| p.gamemode)
+}
+
+/// Creative and spectator players can't be hurt and may fly. No policy trains
+/// against that, so they are left out entirely; an unknown mode counts as normal.
+fn can_be_fought(mode: Option<GameMode>) -> bool {
+    !matches!(mode, Some(GameMode::Creative | GameMode::Spectator))
+}
+
+/// What to do with nobody to fight: stand still and look level. The policy always
+/// had an enemy in training, so its own output is meaningless then.
+fn idle_action(pitch: f64) -> Action {
+    Action { pitch_delta: (-pitch).clamp(-0.1, 0.1), ..Action::default() }
 }
 
 /// A nearby player as read from live entity state (see [`nearest_players`]).
@@ -1604,7 +1629,7 @@ pub(crate) fn nearest_player_entities(bot: &Client, state: &State) -> Vec<Entity
             .get_entity_component::<GameProfileComponent>(e)
             .map(|p| p.name.clone())
             .unwrap_or_default();
-        state.trk.lock().unwrap().relation(&name) == Relation::Enemy
+        state.trk.lock().unwrap().relation(&name) == Relation::Enemy && can_be_fought(game_mode_of(bot, e))
     })
     .collect()
 }
@@ -1745,6 +1770,21 @@ fn world_to_yaw_frame(dx: f64, dz: f64, sin_y: f64, cos_y: f64) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creative_and_spectator_players_are_not_fought() {
+        assert!(!can_be_fought(Some(GameMode::Creative)) && !can_be_fought(Some(GameMode::Spectator)));
+        assert!(can_be_fought(Some(GameMode::Survival)) && can_be_fought(Some(GameMode::Adventure)));
+        assert!(can_be_fought(None));
+    }
+
+    #[test]
+    fn idling_levels_the_view_and_presses_nothing() {
+        let a = idle_action(-1.2);
+        assert_eq!((a.pitch_delta, a.yaw_delta, a.move_x, a.move_z), (0.1, 0.0, 0.0, 0.0));
+        assert!(!a.jump && !a.attack && !a.sprint && !a.use_item && !a.sneak);
+        assert_eq!(idle_action(0.05).pitch_delta, -0.05);
+    }
 
     #[test]
     fn dead_ahead_is_plus_z_in_the_yaw_frame_at_every_yaw() {

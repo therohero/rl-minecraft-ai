@@ -394,8 +394,8 @@ mirrors the two potentials (`--approach-per-block`, `--aim-bonus`).
 
 To make fights less one-sided, `--reward-combo-bonus` pays extra for each
 further hit in a row landed without being hit back (and costs the victim the
-same). The scripted opponents in the league fight in five styles (basic,
-comboing, critting, hit-selecting and punish-critting), and all but basic also with
+same). The scripted opponents in the league fight in six styles (basic,
+comboing, critting, hit-selecting, punish-critting and standing idle), and most also with
 five strafe habits (their own, always right, always left, the same way as the enemy,
 or the opposite way).
 

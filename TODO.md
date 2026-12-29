@@ -28,8 +28,11 @@ commit that finishes it.
   with all of this fixed follows. With the sprint fix alone the same model beat the
   user 7-1, but strafing the same way as it and punish-critting still works, so
   `league.py` now trains exploiters against it. The user wants it as strong as possible,
-  against every playstyle. Still needed before merging: a model that strafes both
-  ways and that the user likes live.
+  against every playstyle. The strafing is
+  fixed (update 2852, the user couldn't beat it once), but it looks at the sky when an
+  enemy that doesn't fight ends up behind it. The league run trains with random start
+  views and an idle opponent for that. Still needed before merging: that fix, and
+  the user's OK live.
 - [ ] **Find why GrimAC flags azalea's diagonal walking.** Maybe the missing
   diagonal sprint, patched on 2026-12-29: test it again. Diagonals are on by
   default again, so a GrimAC server needs `AZALEA_GUARD_ALLOW_DIAGONAL=0`, which

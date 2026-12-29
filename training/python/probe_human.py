@@ -4,6 +4,8 @@
 it against the scripted bot and measures what an onlooker would notice:
 
   * **facing** - share of ticks with the enemy within 30 deg of the crosshair;
+  * **lost enemy** - share of ticks in which the enemy has been behind the player
+    for over 2 s (some matches start looking away, so it has to turn around);
   * **spins** - full 360 deg turns in one direction, per minute;
   * **turn rate** - mean crosshair yaw speed (deg/s);
   * **shake** - how often per second the yaw turn flips direction (> 1 deg/tick
@@ -48,6 +50,7 @@ STRAFE_DEAD_ZONE = 0.25  # below this neither live client presses a strafe key
 # metric -> (limit, True = must be at least / False = at most)
 LIMITS = {
     "facing_pct": (75.0, True),
+    "lost_enemy_pct": (1.0, False),
     "spins_per_min": (1.0, False),
     "shakes_per_s": (3.0, False),
     "swing_on_target_pct": (50.0, True),
@@ -65,6 +68,8 @@ class Tracker:
     """Accumulates the behaviour metrics for a fixed set of slots."""
 
     def __init__(self, n: int) -> None:
+        self.behind = np.zeros(n)  # ticks in a row with the enemy behind
+        self.lost = 0
         self.turned = np.zeros(n)  # signed yaw since the last direction change
         self.prev_yaw = np.zeros(n)
         self.ticks = self.seen = self.facing = self.spins = self.shakes = 0
@@ -89,6 +94,8 @@ class Tracker:
         self.ticks += len(yaw)
         self.seen += int(present.sum())
         self.facing += int((present & (error < FACING_RAD)).sum())
+        self.behind = np.where(present & (error > math.pi / 2) & ~dones, self.behind + 1, 0)
+        self.lost += int((self.behind > 2 * TICKS_PER_SECOND).sum())
         self.yaw_sum += float(np.abs(yaw).sum())
         self.swings += int(attack.sum())
         self.on_target += int((attack & present & (error < FACING_RAD) & (np.hypot(rel_x, rel_z) < REACH)).sum())
@@ -115,6 +122,7 @@ class Tracker:
         seconds = max(self.ticks, 1) / TICKS_PER_SECOND
         return {
             "facing_pct": 100 * self.facing / max(self.seen, 1),
+            "lost_enemy_pct": 100 * self.lost / max(self.seen, 1),
             "spins_per_min": 60 * self.spins / seconds,
             "turn_deg_per_s": math.degrees(self.yaw_sum) / seconds,
             "shakes_per_s": self.shakes / seconds,
