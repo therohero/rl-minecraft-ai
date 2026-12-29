@@ -85,6 +85,11 @@ else.)
 # defaults: localhost 25565 TrainedBot http://127.0.0.1:8800/act
 ```
 
+To play another exported model, set `MODEL_DIR` to its folder; nothing is
+exported then: `MODEL_DIR=../my-model ./run_bot.sh` (PowerShell:
+`$env:MODEL_DIR = "..\my-model"` first). A server already on port 8800 keeps
+its own model.
+
 Both scripts use the repo-local `.venv/` Python (the torch the model was
 exported with) if `run.sh`/`run.ps1` has created it, else a system Python.
 

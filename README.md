@@ -53,8 +53,9 @@ stops it after saving `training/checkpoints/latest.pt`):
 
   The `run_bot` scripts export the model (when there is none yet, or training
   has saved a newer checkpoint) and start the inference server themselves (or
-  reuse one already up), then build and run `azalea_bot`. See
-  [`azalea-bot/README.md`](azalea-bot/README.md) for auth and other-version
+  reuse one already up, without exporting), then build and run `azalea_bot`. See
+  [`azalea-bot/README.md`](azalea-bot/README.md) for playing another model
+  (`MODEL_DIR`), auth and other-version
   (ViaProxy) details.
 
 **3. (optional) Fine-tune on live fights.** `/fight train` in the mod records

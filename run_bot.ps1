@@ -11,11 +11,14 @@
 # speaks; needs a JRE on PATH. `auth` (6th arg): 'offline' (default) or
 # 'microsoft', passed to the bot as --auth.
 #
+# Set $env:MODEL_DIR to play another exported model (a folder with policy.pt
+# and spec.json) instead of azalea-bot/model/.
+#
 # This is the native-Windows equivalent of run_bot.sh - keep the two in
 # sync if you change one. It:
-#   1. exports training/checkpoints/latest.pt to azalea-bot/model/ if it is newer than the model there,
-#   2. starts azalea-bot/inference_server.py in the background (reusing one
-#      that's already listening on port 8800),
+#   1. reuses an inference server that's already listening on port 8800, or else
+#   2. exports training/checkpoints/latest.pt to azalea-bot/model/ if it is newer
+#      than the model there, and starts azalea-bot/inference_server.py,
 #   3. builds and runs azalea-bot/azalea_bot, pointed at the server.
 
 param(
@@ -97,27 +100,7 @@ if ($Py -eq $VenvPy) {
     if ($LASTEXITCODE -ne 0) { Die "Python dependency check failed" }
 }
 
-# 1. Export the model if there is none yet or training has saved a newer checkpoint.
-$ModelPath = Join-Path $BridgeDir "model\policy.pt"
-$Checkpoint = Join-Path $ScriptDir "training\checkpoints\latest.pt"
-$HaveModel = Test-Path $ModelPath -PathType Leaf
-$Newer = $HaveModel -and (Test-Path $Checkpoint -PathType Leaf) -and
-    ((Get-Item $Checkpoint).LastWriteTime -gt (Get-Item $ModelPath).LastWriteTime)
-if (-not $HaveModel -or $Newer) {
-    Write-Log "exporting the latest checkpoint..."
-    if (-not (Test-Path $Checkpoint -PathType Leaf)) {
-        Die "no training checkpoint at $Checkpoint - run training first (.\run.ps1)"
-    }
-    Push-Location $PythonDir
-    try {
-        & $Py export_model.py --checkpoint $Checkpoint --out-dir (Join-Path $BridgeDir "model")
-        if ($LASTEXITCODE -ne 0) { Die "failed to export model checkpoint" }
-    } finally {
-        Pop-Location
-    }
-}
-
-# 2. Start the inference server unless one is already listening.
+# 1. Reuse an inference server that is already listening.
 function Test-Port($p) {
     try {
         $c = New-Object System.Net.Sockets.TcpClient
@@ -128,11 +111,38 @@ function Test-Port($p) {
 $ServerProc = $null
 if (Test-Port $InferencePort) {
     Write-Log "inference server already running on port $InferencePort - reusing it"
+    if ($env:MODEL_DIR) { Write-Log "MODEL_DIR is ignored: that server keeps the model it was started with." }
 } else {
+    # 2. Pick the model: MODEL_DIR as it is, or the latest training checkpoint,
+    #    exported if there is no model yet or training has saved a newer one.
+    if ($env:MODEL_DIR) {
+        if (-not (Test-Path (Join-Path $env:MODEL_DIR "policy.pt") -PathType Leaf)) { Die "MODEL_DIR has no policy.pt: $env:MODEL_DIR" }
+        $ModelDir = (Resolve-Path $env:MODEL_DIR).Path
+    } else {
+        $ModelDir = Join-Path $BridgeDir "model"
+        $ModelPath = Join-Path $ModelDir "policy.pt"
+        $Checkpoint = Join-Path $ScriptDir "training\checkpoints\latest.pt"
+        $HaveModel = Test-Path $ModelPath -PathType Leaf
+        $Newer = $HaveModel -and (Test-Path $Checkpoint -PathType Leaf) -and
+            ((Get-Item $Checkpoint).LastWriteTime -gt (Get-Item $ModelPath).LastWriteTime)
+        if (-not $HaveModel -or $Newer) {
+            Write-Log "exporting the latest checkpoint..."
+            if (-not (Test-Path $Checkpoint -PathType Leaf)) {
+                Die "no training checkpoint at $Checkpoint - run training first (.\run.ps1)"
+            }
+            Push-Location $PythonDir
+            try {
+                & $Py export_model.py --checkpoint $Checkpoint --out-dir $ModelDir
+                if ($LASTEXITCODE -ne 0) { Die "failed to export model checkpoint" }
+            } finally {
+                Pop-Location
+            }
+        }
+    }
     Write-Log "starting inference server in the background..."
     $LogFile = Join-Path $BridgeDir "inference_server.log"
     $ServerProc = Start-Process -FilePath $Py `
-        -ArgumentList @((Join-Path $BridgeDir "inference_server.py"), "--model-dir", (Join-Path $BridgeDir "model"), "--port", "$InferencePort") `
+        -ArgumentList @((Join-Path $BridgeDir "inference_server.py"), "--model-dir", $ModelDir, "--port", "$InferencePort") `
         -RedirectStandardOutput $LogFile -RedirectStandardError "$LogFile.err" `
         -NoNewWindow -PassThru
 
