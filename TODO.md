@@ -18,10 +18,12 @@ commit that finishes it.
   so it could not learn to aim and learned to spin and spam attack. With that
   fixed, a 2400-update run faced its enemy and beat the scripted bot, but the
   user's live try (2026-12-29) showed it circling, jumping all the time and never
-  comboing. Causes: the guard removed the diagonal walking it was trained with,
-  the sim allowed movement at half speed, and nothing rewarded a combo. A new run
-  with key-press movement, `--reward-combo-bonus` and comboing / critting /
-  hit-selecting opponents follows. Still needed before merging: the user likes how
+  comboing. Key-press movement, `--reward-combo-bonus` and new scripted styles
+  fixed the combos. The next live try (same day, user about LT4 in sword, won
+  10-4) showed it always circling to the right and never tapping W or S. Causes: nothing
+  punished one-sided strafing, the sim gave the sprint back for free after a
+  sprint hit, and it trained with 3.0 reach while the guard allows 2.65. A run
+  with all three fixed follows. Still needed before merging: the user likes how
   it fights live.
 - [ ] **Find why GrimAC flags azalea's diagonal walking.** Diagonals are on by
   default again, so a GrimAC server needs `AZALEA_GUARD_ALLOW_DIAGONAL=0`, which
@@ -31,11 +33,15 @@ commit that finishes it.
   instead, and let `inference_server.py` rebuild the model with `ppo_agent.py`
   (it already imports `features.py`); then lift the cap in `requirements.txt`,
   `ensure_deps.py`, `Dockerfile` and `ci.yml`.
-- [ ] **Mirror the wasted-swing and fidget penalties and the combo bonus in
-  `train_from_episodes.py`.** The other three human-likeness penalties are
+- [ ] **Mirror the wasted-swing, fidget, jump and strafe penalties and the combo
+  bonus in `train_from_episodes.py`.** The other three human-likeness penalties are
   mirrored; these are sim-only.
 
 ## Live bridge (`azalea-bot/`)
+
+- [ ] **Make azalea keep the sprint used up after a sprint hit.** Vanilla needs a
+  W-tap before the next sprint hit (the sim does too), but azalea reports a stop
+  and a new start by itself, so the live bot gets sprint knockback without one.
 
 - [ ] **`azalea_bot` live features need a real-server check.** LSTM inference,
   frame stacking, splash potions, `uhc` mining, and the ViaProxy Microsoft-auth

@@ -14,6 +14,11 @@ it against the scripted bot and measures what an onlooker would notice:
     second one of them or the strafe direction changes. Use only has a limit
     with the sword kit, where right-clicking does nothing.
 
+  * **strafing** - share of strafing that went to the fighter's favourite side
+    (50 = balanced, 100 = always circles the same way);
+  * **sprint hits / W-taps** - share of hits with sprint knockback, and how often
+    per second forward is let go (needed before the next sprint hit).
+
 The scripted bot's own numbers are printed next to it as a reference: it
 always faces its enemy and only swings in range. The PASS/FAIL limits are
 rules of thumb for "not obviously a bot", not a model of a real player.
@@ -50,6 +55,8 @@ LIMITS = {
     "sneak_pct": (10.0, False),
     "use_pct": (10.0, False),
     "button_changes_per_s": (4.0, False),
+    "strafe_one_side_pct": (75.0, False),
+    "sprint_hit_pct": (30.0, True),
     "win_pct": (50.0, True),
 }
 
@@ -67,6 +74,9 @@ class Tracker:
         self.held = np.zeros(3)  # ticks jump / sneak / use were down
         self.prev_buttons = np.zeros((n, 4))
         self.changes = 0
+        self.sides = np.zeros((n, 2))  # ticks strafing left / right
+        self.prev_forward = np.zeros(n, dtype=bool)
+        self.taps = self.straight = 0
 
     def update(self, obs: np.ndarray, actions: np.ndarray, dones: np.ndarray) -> None:
         """`obs` is what the actions were chosen from."""
@@ -88,6 +98,11 @@ class Tracker:
         self.held += buttons[:, :3].sum(axis=0)
         self.changes += int((buttons != self.prev_buttons).sum())
         self.prev_buttons = buttons
+        self.sides += np.column_stack([strafe < 0, strafe > 0])
+        forward = actions[:, 1] > STRAFE_DEAD_ZONE
+        self.taps += int((self.prev_forward & ~forward).sum())
+        self.straight += int((forward & (strafe == 0)).sum())
+        self.prev_forward = forward
         flipped = yaw * self.prev_yaw < 0
         self.shakes += int((flipped & (np.abs(yaw) > SHAKE_RAD) & (np.abs(self.prev_yaw) > SHAKE_RAD)).sum())
         self.turned = np.where(flipped, yaw, self.turned + yaw)
@@ -108,25 +123,31 @@ class Tracker:
             **{k: 100 * h / max(self.ticks, 1) for k, h in zip(("jump_pct", "sneak_pct", "use_pct"), self.held)},
             "leaps_per_s": self.leaps / seconds,
             "button_changes_per_s": self.changes / seconds,
+            "strafe_one_side_pct": 100 * self.sides.max(axis=1).sum() / max(self.sides.sum(), 1),
+            "straight_forward_pct": 100 * self.straight / max(self.ticks, 1),
+            "w_taps_per_s": self.taps / seconds,
         }
 
 
 class ComboCounter:
-    """Share of hits that continue a combo (landed since the last hit taken)."""
+    """Share of hits that continue a combo (landed since the last hit taken) and
+    of hits with sprint knockback."""
 
     def __init__(self, n: int) -> None:
         self.streak = np.zeros(n, dtype=int)
-        self.hits = self.combo_hits = self.longest = 0
+        self.hits = self.combo_hits = self.longest = self.sprint_hits = 0
 
-    def update(self, dealt: np.ndarray, taken: np.ndarray, dones: np.ndarray) -> None:
+    def update(self, dealt: np.ndarray, taken: np.ndarray, dones: np.ndarray, sprint_hit: np.ndarray) -> None:
         hit, got_hit = dealt > 0, taken > 0
+        self.sprint_hits += int((hit & sprint_hit).sum())
         self.hits += int(hit.sum())
         self.combo_hits += int((hit & ~got_hit & (self.streak > 0)).sum())
         self.streak = np.where(got_hit | dones, 0, self.streak + hit)
         self.longest = max(self.longest, int(self.streak.max(initial=0)))
 
     def summary(self) -> dict:
-        return {"combo_hit_pct": 100 * self.combo_hits / max(self.hits, 1), "longest_combo": self.longest}
+        return {"combo_hit_pct": 100 * self.combo_hits / max(self.hits, 1), "longest_combo": self.longest,
+                "sprint_hit_pct": 100 * self.sprint_hits / max(self.hits, 1)}
 
 
 def verdict(stats: dict, limits: dict = LIMITS) -> dict:
@@ -172,8 +193,10 @@ def main() -> int:
             me.update(obs[mine], actions[mine], dones[mine])
             bot.update(obs[~mine], actions[~mine], dones[~mine])
             dealt, taken = info["raw"][:, features.WIRE_DAMAGE_DEALT], info["raw"][:, features.WIRE_DAMAGE_TAKEN]
+            # Neither a plain hit nor (falling only) a critical one.
+            sprint_hit = (info["raw"][:, features.WIRE_SWEPT] < 0.5) & (obs[:, 8] > 0.5)
             for counter, rows in ((my_combos, mine), (bot_combos, ~mine)):
-                counter.update(dealt[rows], taken[rows], dones[rows])
+                counter.update(dealt[rows], taken[rows], dones[rows], sprint_hit[rows])
             first = np.arange(env.num_arenas) * 2 * team
             won += int(info["won"][first].sum())
             lost += int(info["lost"][first].sum())

@@ -589,6 +589,10 @@ pub struct RewardConfig {
     /// Subtracted per jump off the ground, so a jump has to pay for itself (a
     /// critical hit, a gap closed) instead of being a habit.
     pub jump_penalty: f32,
+    /// Human-likeness (default 0 = off): per-tick penalty times how one-sided
+    /// the last few seconds of strafing were (0 = balanced or none, 1 = only one
+    /// side). Always circling the same way is easy to read and looks like a bot.
+    pub strafe_bias_penalty: f32,
     /// Extra reward for a combo: each melee hit after the first, landed without
     /// being hit back, pays this times the hits already in the row (at most
     /// [`crate::arena::MAX_COMBO_STEPS`]), and costs the victim the same.
@@ -613,6 +617,7 @@ impl Default for RewardConfig {
             swing_waste_penalty: 0.0,
             fidget_penalty: 0.0,
             jump_penalty: 0.0,
+            strafe_bias_penalty: 0.0,
             combo_bonus: 0.0,
         }
     }

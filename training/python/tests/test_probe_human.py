@@ -59,7 +59,26 @@ def test_button_mashing_is_counted():
 def test_combo_hits_are_hits_without_being_hit_back():
     c = ComboCounter(1)
     for dealt, taken in ((7, 0), (7, 0), (7, 0), (0, 7), (7, 0), (7, 7)):
-        c.update(np.array([dealt]), np.array([taken]), np.array([False]))
+        c.update(np.array([dealt]), np.array([taken]), np.array([False]), np.array([taken == 0]))
     s = c.summary()
     assert s["longest_combo"] == 3
     assert math.isclose(s["combo_hit_pct"], 100 * 2 / 5)
+    assert math.isclose(s["sprint_hit_pct"], 100 * 4 / 5)
+
+
+def _strafe(side, forward=lambda i: 1.0, ticks=200):
+    t = Tracker(1)
+    obs = np.zeros((1, features.OBS_DIM), dtype=np.float32)
+    for i in range(ticks):
+        act = np.zeros((1, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
+        act[0, 0], act[0, 1] = side(i), forward(i)
+        t.update(obs, act, np.array([False]))
+    return t.summary()
+
+
+def test_one_sided_strafing_and_w_taps():
+    assert _strafe(lambda i: 1.0)["strafe_one_side_pct"] == 100
+    s = _strafe(lambda i: (-1) ** (i // 20), forward=lambda i: float(i % 10 > 0))
+    assert s["strafe_one_side_pct"] == 50
+    assert math.isclose(s["w_taps_per_s"], 1.9)  # tick 0 has nothing to release
+    assert _strafe(lambda i: 0.0)["straight_forward_pct"] == 100

@@ -35,12 +35,18 @@ pub struct Arena {
     prev_turn: Vec<(f32, f32)>,
     /// Each slot's [`buttons`] last tick, for `fidget_penalty`.
     prev_buttons: Vec<[i8; 5]>,
+    /// Each slot's running average strafe key (-1 left .. 1 right), for
+    /// `strafe_bias_penalty`.
+    strafe_avg: Vec<f32>,
     /// Melee hits each slot has landed in a row without being hit back.
     combo: Vec<u32>,
 }
 
 /// The combo bonus stops growing after this many hits in a row.
 pub(crate) const MAX_COMBO_STEPS: u32 = 3;
+
+/// How fast the average strafe key follows the current one, per tick (~2 s).
+const STRAFE_AVG_RATE: f32 = 1.0 / 40.0;
 
 /// Share of a press's `fidget` cost charged for each tick a button stays down.
 const HELD_BUTTON_COST: f32 = 0.25;
@@ -82,6 +88,8 @@ pub(crate) struct StepEvents {
     pub swing_waste: f32,
     /// Button churn this tick, see [`fidget`].
     pub fidget: f32,
+    /// How one-sided recent strafing was, 0..1.
+    pub strafe_bias: f32,
     /// Jumped off the ground this tick.
     pub jumped: bool,
     /// Slot this player's melee swing hit for full damage (a new hurt window).
@@ -107,6 +115,7 @@ impl StepEvents {
             + self.aim_error * r.aim_error_penalty
             + self.swing_waste * r.swing_waste_penalty
             + self.fidget * r.fidget_penalty
+            + self.strafe_bias * r.strafe_bias_penalty
             + self.jumped as u8 as f32 * r.jump_penalty;
         if self.swept {
             reward -= r.sweep_penalty;
@@ -169,6 +178,7 @@ impl Arena {
             collision_scratch: Vec::new(),
             prev_turn: vec![(0.0, 0.0); 2 * team_size],
             prev_buttons: vec![[0; 5]; 2 * team_size],
+            strafe_avg: vec![0.0; 2 * team_size],
             combo: vec![0; 2 * team_size],
         };
         arena.randomize_spawns();
@@ -246,6 +256,7 @@ impl Arena {
         self.time_left = cfg().match_time_seconds;
         self.prev_turn.fill((0.0, 0.0));
         self.prev_buttons.fill([0; 5]);
+        self.strafe_avg.fill(0.0);
         self.combo.fill(0);
     }
 
@@ -295,6 +306,8 @@ impl Arena {
             ev[i].turn = turn.0.abs() + turn.1.abs();
             let now = buttons(&actions[i]);
             ev[i].fidget = fidget(std::mem::replace(&mut self.prev_buttons[i], now), now);
+            self.strafe_avg[i] += (now[3] as f32 - self.strafe_avg[i]) * STRAFE_AVG_RATE;
+            ev[i].strafe_bias = self.strafe_avg[i].abs();
             ev[i].turn_jerk = (turn.0 - prev.0).abs() + (turn.1 - prev.1).abs();
 
             if let Some(shot) = self.players[i].pending_shot.take() {
@@ -666,6 +679,7 @@ mod tests {
             collision_scratch: Vec::new(),
             prev_turn: vec![(0.0, 0.0); 2],
             prev_buttons: vec![[0; 5]; 2],
+            strafe_avg: vec![0.0; 2],
             combo: vec![0; 2],
         }
     }
@@ -1272,6 +1286,40 @@ mod tests {
         arena.players[0].time_since_last_attack = FULLY_CHARGED;
         step_now(&mut arena, attack_action(), noop());
         assert!(!arena.players[0].sprinting, "sprint ends after a sprint-attack");
+    }
+
+    #[test]
+    fn a_second_sprint_hit_needs_a_w_tap() {
+        let mut arena = duel(combat::MAX_HP, combat::MAX_HP);
+        let run = Action { move_z: 1.0, sprint: true, ..Action::NOOP };
+        step_now(&mut arena, run, noop());
+        assert!(arena.players[0].sprint_hit_ready());
+        arena.players[0].time_since_last_attack = FULLY_CHARGED;
+        step_now(&mut arena, Action { attack: true, ..run }, noop());
+        assert!(arena.players[1].hp < combat::MAX_HP, "the hit landed");
+        for _ in 0..20 {
+            step_now(&mut arena, run, noop());
+            assert!(arena.players[0].sprinting && !arena.players[0].sprint_hit_ready(), "still holding W");
+        }
+        step_now(&mut arena, noop(), noop());
+        step_now(&mut arena, run, noop());
+        assert!(arena.players[0].sprint_hit_ready(), "W was let go for a tick");
+    }
+
+    #[test]
+    fn strafing_one_way_costs_more_than_switching() {
+        let cost = |flip_every: usize| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            for t in 0..200 {
+                let side = if (t / flip_every) % 2 == 0 { 1.0 } else { -1.0 };
+                a.step(&[Action { move_x: side, ..noop() }, noop()]);
+            }
+            assert_eq!(a.strafe_avg[1], 0.0, "no strafing is free");
+            a.strafe_avg[0].abs()
+        };
+        assert!(cost(1000) > 0.95 && cost(10) < 0.2, "{} {}", cost(1000), cost(10));
+        let r = crate::config::RewardConfig { strafe_bias_penalty: 0.5, ..Default::default() };
+        assert_eq!(StepEvents { strafe_bias: 1.0, ..Default::default() }.reward_with(&r), -0.5);
     }
 
     #[test]

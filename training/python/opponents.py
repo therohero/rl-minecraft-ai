@@ -114,7 +114,7 @@ class ScriptedOpponent:
         jump = (np.sin(0.9 * self._t + np.arange(n)) > 0.985) & present  # rare dodge hop
 
         style = np.array(self._styles)[np.arange(n) % len(self._styles)]
-        ready = present & (horiz < 3.1) & (np.abs(rel_x) < 1.1) & (atk_cd > 0.9)
+        ready = present & (horiz < 2.9) & (np.abs(rel_x) < 1.1) & (atk_cd > 0.9)
         side = np.sign(strafe)
 
         combo = style == SCRIPTED_STYLES.index("combo")

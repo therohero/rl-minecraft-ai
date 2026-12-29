@@ -326,7 +326,7 @@ pub(crate) fn resolve_melee(
         pos: players[i].pos,
         vel_y: players[i].vel.y,
         on_ground: players[i].on_ground,
-        sprinting: players[i].sprinting,
+        sprinting: players[i].sprint_hit_ready(),
         in_water: world.player_contact(players[i].pos).water,
         dist_moved_last_tick: players[i].dist_moved_last_tick,
         time_since_last_attack: strength_time,
@@ -432,7 +432,8 @@ fn push(target: &mut Player, strength: f32, dir_x: f32, dir_z: f32) {
 /// A melee hit's knockback, as vanilla's two separate pushes: the base one
 /// away from the attacker (only for a hit that opened a new hurt window), then
 /// the sprint / Knockback-enchant one along the attacker's *facing*, which also
-/// slows the attacker and ends their sprint (hence W-tapping).
+/// slows the attacker and ends their sprint (hence W-tapping, see
+/// [`Player::sprint_hit_ready`]).
 fn apply_knockback(attacker: &mut Player, target: &mut Player, hit_type: HitType, full_hit: bool) {
     let c = &cfg().combat;
     let dx = target.pos.x - attacker.pos.x;
@@ -451,6 +452,7 @@ fn apply_knockback(attacker: &mut Player, target: &mut Player, hit_type: HitType
         attacker.vel.x *= 0.6;
         attacker.vel.z *= 0.6;
         attacker.sprinting = false;
+        attacker.sprint_spent = true;
     }
     // Both pushes see the pre-hit ground state; the hop lifts off after them.
     if target.vel.y > 0.0 {

@@ -23,6 +23,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Bernoulli, Categorical, Distribution, Normal
 
+import features
 from features import OBS_DIM, CONTINUOUS_ACTION_DIM, BINARY_ACTION_DIM, HOTBAR_ACTION_DIM
 
 # Every distribution here is fed values we constructed ourselves (a fresh
@@ -285,6 +286,23 @@ class RolloutBuffer:
         return advantages, returns
 
 
+def mirror_loss(model: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
+    """How differently the policy acts in a situation and in its mirror image.
+    Self-play has no reason to treat left and right alike, so it settles on
+    always circling the same way; this removes that habit."""
+    index, sign = features.mirror_obs_map()
+    frames = obs.shape[-1] // len(index)  # frame stacking repeats the layout
+    index = np.concatenate([index + k * len(index) for k in range(frames)])
+    index = torch.as_tensor(index, device=obs.device)
+    sign = torch.as_tensor(np.tile(sign, frames), device=obs.device)
+    flip = torch.tensor(features.MIRROR_CONTINUOUS, device=obs.device)
+    mean, _, buttons, *_ = model(obs)
+    m_mean, _, m_buttons, *_ = model(obs[:, index] * sign)
+    moves = (torch.tanh(mean) - torch.tanh(m_mean) * flip).pow(2).sum(-1)
+    presses = (torch.sigmoid(buttons) - torch.sigmoid(m_buttons)).pow(2).sum(-1)
+    return (moves + presses).mean()
+
+
 def ppo_update(
     model: ActorCritic,
     optimizer: torch.optim.Optimizer,
@@ -298,13 +316,18 @@ def ppo_update(
     entropy_coef: float = 0.01,
     max_grad_norm: float = 0.5,
     sample_mask: torch.Tensor | None = None,
+    mirror_coef: float = 0.0,
 ):
-    """`sample_mask`: optional bool `[num_slots]` - when given, only slots
+    """`mirror_coef`: weight of `mirror_loss` (MLP policy only).
+
+    `sample_mask`: optional bool `[num_slots]` - when given, only slots
     marked `True` (the learner-controlled ones) contribute to the update.
     Opponent-controlled slots are still collected into the buffer (their
     transitions drive the sim) but must not train the policy toward imitating
     a frozen snapshot or the scripted bot."""
     if getattr(buffer, "lstm_hidden", 0) > 0:
+        if mirror_coef:
+            raise ValueError("mirror_coef is not supported with an LSTM policy")
         return _ppo_update_recurrent(
             model, optimizer, buffer, advantages, returns,
             epochs=epochs, minibatch_size=minibatch_size, clip_ratio=clip_ratio,
@@ -359,6 +382,8 @@ def ppo_update(
             entropy_bonus = entropy.mean()
 
             loss = policy_loss + value_coef * value_loss - entropy_coef * entropy_bonus
+            if mirror_coef:
+                loss = loss + mirror_coef * mirror_loss(model, obs[idx])
 
             optimizer.zero_grad()
             loss.backward()

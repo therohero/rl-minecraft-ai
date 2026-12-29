@@ -113,6 +113,7 @@ _SIM_CONFIG_OVERRIDES = {
     "terrain_max_amplitude": (None, "terrain_max_amplitude"),
     "terrain_flat_only": (None, "terrain_flat_only"),
     "max_look_delta": (None, "max_look_delta"),
+    "attack_reach": ("combat", "attack_reach"),
     "reward_per_hp_dealt": ("reward", "per_hp_dealt"),
     "reward_per_hp_taken": ("reward", "per_hp_taken"),
     "reward_win": ("reward", "win"),
@@ -128,6 +129,7 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_swing_waste_penalty": ("reward", "swing_waste_penalty"),
     "reward_fidget_penalty": ("reward", "fidget_penalty"),
     "reward_jump_penalty": ("reward", "jump_penalty"),
+    "reward_strafe_bias_penalty": ("reward", "strafe_bias_penalty"),
     "reward_combo_bonus": ("reward", "combo_bonus"),
 }
 
@@ -660,11 +662,32 @@ def main():
         "start it teaches standing still.",
     )
     sim.add_argument(
+        "--reward-strafe-bias-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): per-tick penalty x how one-sided the last ~2 s of "
+        "strafing were. Use it with --mirror-coef against always circling the same way.",
+    )
+    sim.add_argument(
+        "--attack-reach",
+        type=float,
+        default=None,
+        help="melee reach in blocks (sim default 3.0). The live bot's guard only swings within 2.65, so "
+        "train with that to stop a policy hovering where its swings are blocked.",
+    )
+    sim.add_argument(
         "--reward-combo-bonus",
         type=float,
         default=None,
         help="(sim default 0 = off) extra reward for the 2nd, 3rd, ... melee hit in a row without being "
         "hit back: this times the hits already in the row (at most 3); the victim loses the same.",
+    )
+    parser.add_argument(
+        "--mirror-coef",
+        type=float,
+        default=0.0,
+        help="weight of a loss that makes the policy act the same with left and right swapped "
+        "(default 0 = off; not with --lstm).",
     )
     parser.add_argument(
         "--ent-coef",
@@ -1319,6 +1342,7 @@ def main():
                     value_coef=args.value_coef,
                     max_grad_norm=args.max_grad_norm,
                     sample_mask=iter_mask_t,
+                    mirror_coef=args.mirror_coef,
                 )
             finally:
                 if cpu_threaded_update:
