@@ -289,7 +289,13 @@ class RolloutBuffer:
 def mirror_loss(model: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
     """How differently the policy acts in a situation and in its mirror image.
     Self-play has no reason to treat left and right alike, so it settles on
-    always circling the same way; this removes that habit."""
+    always circling the same way; this removes that habit.
+
+    Situations with the nearest enemy behind are left out: straight behind is its
+    own mirror image, where the only symmetric answer is not to turn at all, and a
+    policy held to that never turns around."""
+    enemy = features.OBS_SELF_FLOATS + 2 + features.OBS_INVENTORY_FLOATS + features.OBS_HOTBAR_FLOATS
+    in_front = (obs[:, enemy + 4] >= 0).float()  # rel_z, 0 without an enemy
     index, sign = features.mirror_obs_map()
     frames = obs.shape[-1] // len(index)  # frame stacking repeats the layout
     index = np.concatenate([index + k * len(index) for k in range(frames)])
@@ -300,7 +306,7 @@ def mirror_loss(model: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
     m_mean, _, m_buttons, *_ = model(obs[:, index] * sign)
     moves = (torch.tanh(mean) - torch.tanh(m_mean) * flip).pow(2).sum(-1)
     presses = (torch.sigmoid(buttons) - torch.sigmoid(m_buttons)).pow(2).sum(-1)
-    return (moves + presses).mean()
+    return ((moves + presses) * in_front).mean()
 
 
 def ppo_update(

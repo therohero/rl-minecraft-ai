@@ -409,7 +409,8 @@ sneak or use and per strafe or hotbar change, and a little for holding them).
 `--reward-jump-penalty` makes each jump cost something, and
 `--reward-strafe-bias-penalty` makes always strafing to the same side cost
 something. `--mirror-coef` (e.g. 0.2) goes with that one: it is not a reward but
-a loss that makes the policy act the same with left and right swapped. Add the fidget and jump
+a loss that makes the policy act the same with left and right swapped (except with the
+enemy behind it, where that would stop it from turning around). Add the fidget and jump
 penalties only once a policy can fight (resume with them): from a random start
 they teach it to stand still. `train_from_episodes.py` mirrors only the first
 three.

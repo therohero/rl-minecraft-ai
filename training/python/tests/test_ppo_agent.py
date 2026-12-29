@@ -6,6 +6,7 @@ import torch
 
 import features
 from features import BINARY_ACTION_DIM, CONTINUOUS_ACTION_DIM, HOTBAR_ACTION_DIM
+from opponents import enemy0_offset
 from ppo_agent import ActorCritic, RolloutBuffer, mirror_loss
 
 
@@ -234,3 +235,14 @@ def test_mirror_loss_drives_the_policy_to_symmetry():
         loss.backward()
         opt.step()
     assert loss.item() < 0.05 * first
+
+
+def test_mirror_loss_lets_the_policy_pick_a_side_when_the_enemy_is_behind():
+    torch.manual_seed(0)
+    model = ActorCritic(obs_dim=features.OBS_DIM)
+    obs = torch.randn(64, features.OBS_DIM)
+    rel_z = enemy0_offset() + 4
+    obs[:, rel_z] = -obs[:, rel_z].abs()
+    assert mirror_loss(model, obs).item() == 0.0
+    obs[:, rel_z] *= -1
+    assert mirror_loss(model, obs).item() > 0.0

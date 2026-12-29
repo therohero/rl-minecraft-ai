@@ -356,7 +356,7 @@ event floats.
 | `src/kit.rs` | the `Item` enum, `HOTBAR_SLOTS` / `HOTBAR_ACTION_DIM`, and the per-kit loadout (items + counts, the 9-slot hotbar layout, enchant levels, armour) |
 | `src/blocks.rs` | the sparse block grid over the voxel terrain: the unified `is_solid_cell` predicate (terrain ground + placed solids + the implicit `uhc` rim wall), `Cell` (stored `(x,z,y)`-ordered), voxel-DDA ray-blocking + face-offset placement (`raycast_place_target`) + pickaxe mine targeting (`raycast_mine_target` - placed blocks only, never floor/wall), water/lava flow on per-fluid schedules (per-kind selective reflood, reused scratch, skipped when sourceless) + **source-first** drain, flow-vector push, lava+water -> stone/cobblestone/obsidian, fluid/cobweb overlap, `support_y`, the column-view observation |
 | `src/physics.rs` | vanilla per-tick movement constants (`MAX_UP_STEP`, `COLLISION_EPSILON`, ...), `Vec3` / `Aabb` (ray/box + segment intersection, `union` / `translated`), `pair_mut` |
-| `src/terrain.rs` | rolling terrain quantized to integer block columns (`column_top`) - 5 shapes x random params (capped so no neighbour column steps >1 block), seeded per arena |
+| `src/terrain.rs` | rolling terrain quantized to integer block columns (`column_top`) - 5 shapes x random params, half of them flat (capped so no neighbour column steps >1 block), seeded per arena |
 | `src/config.rs` | `SimConfig` / `Kit` - every runtime-tunable knob, with defaults matching vanilla where it matters |
 
 ## Configuration
