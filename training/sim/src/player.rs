@@ -673,6 +673,10 @@ pub(crate) fn apply_input(p: &mut Player, action: &Action) {
 
     let mut move_x = clamp(action.move_x, -1.0, 1.0);
     let mut move_z = clamp(action.move_z, -1.0, 1.0);
+    if cfg().movement_keys {
+        move_x = key(move_x);
+        move_z = key(move_z);
+    }
     let input_len = (move_x * move_x + move_z * move_z).sqrt();
     if input_len > 1.0 {
         move_x /= input_len;
@@ -721,6 +725,14 @@ pub(crate) fn apply_input(p: &mut Player, action: &Action) {
     }
 
     p.time_since_last_attack += DT;
+}
+
+/// Movement input below this presses no key (both live clients' dead zone).
+pub(crate) const MOVE_DEAD_ZONE: f32 = 0.25;
+
+/// An analog movement input as a key press: -1, 0 or 1.
+pub(crate) fn key(input: f32) -> f32 {
+    if input.abs() > MOVE_DEAD_ZONE { input.signum() } else { 0.0 }
 }
 
 /// The held-slot action: `0..HOTBAR_SLOTS` selects a physical slot;

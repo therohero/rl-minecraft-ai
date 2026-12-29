@@ -16,19 +16,24 @@ commit that finishes it.
 - [ ] **Finish and try the human-like model (`fix/look-delta-default`).**
   Every model up to wire version 9 saw enemy positions rotated the wrong way,
   so it could not learn to aim and learned to spin and spam attack. With that
-  fixed and the human-likeness penalties on, a 2400-update run with terrain
-  (2026-12-29) passes every `probe_human.py` limit except jumping: it holds jump
-  47 % of the time (limit 30 %), mostly to land critical hits. The mod selftest
-  passes. Still needed before merging the branch: a live try with the guard
-  **on**, and the user's verdict on the jumping - then either train it down or
-  change the limit.
+  fixed, a 2400-update run faced its enemy and beat the scripted bot, but the
+  user's live try (2026-12-29) showed it circling, jumping all the time and never
+  comboing. Causes: the guard removed the diagonal walking it was trained with,
+  the sim allowed movement at half speed, and nothing rewarded a combo. A new run
+  with key-press movement, `--reward-combo-bonus` and comboing / critting /
+  hit-selecting opponents follows. Still needed before merging: the user likes how
+  it fights live.
+- [ ] **Find why GrimAC flags azalea's diagonal walking.** Diagonals are on by
+  default again, so a GrimAC server needs `AZALEA_GUARD_ALLOW_DIAGONAL=0`, which
+  makes the bot fight clearly worse.
 - [ ] **Replace the TorchScript export.** torch 2.16 removed `torch.jit.trace`, so
   torch is capped below 2.16. Export the plain weights plus the network shape
   instead, and let `inference_server.py` rebuild the model with `ppo_agent.py`
   (it already imports `features.py`); then lift the cap in `requirements.txt`,
   `ensure_deps.py`, `Dockerfile` and `ci.yml`.
-- [ ] **Mirror the wasted-swing and fidget penalties in `train_from_episodes.py`.**
-  The other three human-likeness penalties are mirrored; these are sim-only.
+- [ ] **Mirror the wasted-swing and fidget penalties and the combo bonus in
+  `train_from_episodes.py`.** The other three human-likeness penalties are
+  mirrored; these are sim-only.
 
 ## Live bridge (`azalea-bot/`)
 

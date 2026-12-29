@@ -49,23 +49,34 @@ def enemy0_offset() -> int:
     )
 
 
+# How a `ScriptedOpponent` fights:
+#   basic  - walk up, strafe, swing whenever recharged (the fixed yardstick)
+#   combo  - sprint in, land sprint hits at the edge of reach, let go of W
+#            after each hit to keep the distance (W-tap); never jumps
+#   crit   - jump next to the enemy and swing on the way down
+#   select - hang back just out of reach, then strike right after being hit
+#            or while the enemy is in the air
+SCRIPTED_STYLES = ("basic", "combo", "crit", "select")
+
+
 class ScriptedOpponent:
     """Face the nearest enemy, close the gap, strafe, and swing when it is in
     reach with the attack recharged. Deliberately mediocre and *fixed* - a
     yardstick, not a target. Stateless except for a step counter that drives
-    the strafe oscillation.
+    the strafe oscillation. `styles` are dealt out over the rows in turn.
     """
 
     # Processed-obs indices that do not move with the team-observation config
     # (they are inside the fixed leading self block).
-    _PITCH_SIN, _PITCH_COS, _ATK_CD = 6, 7, 9
+    _VEL_Y, _PITCH_SIN, _PITCH_COS, _GROUND, _ATK_CD, _HURT = 2, 6, 7, 8, 9, 16
     # Cap the turn per tick to a human-ish rate so the bot can be out-strafed
     # - the point is a beatable, non-adaptive curriculum opponent, not an
     # aimbot yardstick.
     _MAX_TURN = 0.6
 
-    def __init__(self) -> None:
+    def __init__(self, styles: tuple = ("basic",)) -> None:
         self._t = 0
+        self._styles = [SCRIPTED_STYLES.index(s) for s in styles]
 
     def actions(self, obs: np.ndarray) -> np.ndarray:
         """`obs`: `[n, obs_dim]` processed observations. Returns
@@ -101,6 +112,37 @@ class ScriptedOpponent:
         attack = present & (horiz < 3.0) & (np.abs(rel_x) < 1.1) & (atk_cd > 0.85)
         sprint = present & (horiz > 3.5) & (move_z > 0.5)
         jump = (np.sin(0.9 * self._t + np.arange(n)) > 0.985) & present  # rare dodge hop
+
+        style = np.array(self._styles)[np.arange(n) % len(self._styles)]
+        ready = present & (horiz < 3.1) & (np.abs(rel_x) < 1.1) & (atk_cd > 0.9)
+        side = np.sign(strafe)
+
+        combo = style == SCRIPTED_STYLES.index("combo")
+        reset = (atk_cd < 0.35) | (horiz < 1.8)  # just hit, or too close
+        move_z = np.where(combo, np.where(reset, np.where(horiz < 2.4, -1.0, 0.0), 1.0), move_z)
+        attack = np.where(combo, ready, attack)
+        sprint = np.where(combo, present & ~reset, sprint)
+        jump = jump & ~combo
+
+        crit = style == SCRIPTED_STYLES.index("crit")
+        grounded, falling = obs[:, self._GROUND] > 0.5, obs[:, self._VEL_Y] < -0.05
+        attack = np.where(crit, ready & falling & ~grounded, attack)
+        jump = np.where(crit, present & grounded & (horiz < 3.6) & (atk_cd > 0.5), jump)
+        move_z = np.where(crit, np.where(horiz > 1.6, 1.0, 0.0), move_z)
+        sprint = np.where(crit, present & (horiz > 4.0), sprint)
+
+        select = style == SCRIPTED_STYLES.index("select")
+        # Go in when just hit, when the enemy is in the air, or - so two
+        # patient fighters don't wait forever - for part of every 4 s.
+        go = (obs[:, self._HURT] > 0.45) | (rel_y > 0.3) | ((self._t + 7 * np.arange(n)) % 80 < 25)
+        go = go & (atk_cd > 0.8)
+        hold = np.where(horiz > 3.9, 1.0, np.where(horiz < 3.4, -1.0, 0.0))
+        move_z = np.where(select, np.where(go, 1.0, hold), move_z)
+        attack = np.where(select, ready, attack)
+        sprint = np.where(select, present & go, sprint)
+        jump = jump & ~select
+        # Strafing at full speed throws off the comboer and the critter.
+        move_x = np.where(combo | crit, 0.0, np.where(select & (horiz < 6.0), side, move_x))
 
         # Wander when nothing is in view.
         no_enemy = ~present
@@ -141,7 +183,7 @@ class OpponentPool:
         self.snapshot_dir = snapshot_dir
         self._snapshots: list[dict] = []
         self._infer = None
-        self.scripted = ScriptedOpponent()
+        self.scripted = ScriptedOpponent(SCRIPTED_STYLES)
 
     def __len__(self) -> int:
         return len(self._snapshots)

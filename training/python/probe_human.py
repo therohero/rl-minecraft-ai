@@ -33,7 +33,7 @@ import torch
 import features
 from env import CHECKPOINT_DIR, DEFAULT_SIM_BINARY, SelfPlayArenaEnv
 from evaluate import _sim_config_file, load_policy, policy_actions, resolve_checkpoint
-from opponents import ScriptedOpponent, enemy0_offset
+from opponents import SCRIPTED_STYLES, ScriptedOpponent, enemy0_offset
 
 TICKS_PER_SECOND = 20
 FACING_RAD = math.radians(30)
@@ -63,6 +63,7 @@ class Tracker:
         self.ticks = self.seen = self.facing = self.spins = self.shakes = 0
         self.swings = self.on_target = 0
         self.yaw_sum = 0.0
+        self.leaps = 0
         self.held = np.zeros(3)  # ticks jump / sneak / use were down
         self.prev_buttons = np.zeros((n, 4))
         self.changes = 0
@@ -83,6 +84,7 @@ class Tracker:
         self.on_target += int((attack & present & (error < FACING_RAD) & (np.hypot(rel_x, rel_z) < REACH)).sum())
         strafe = np.where(np.abs(actions[:, 0]) > STRAFE_DEAD_ZONE, np.sign(actions[:, 0]), 0.0)
         buttons = np.column_stack([actions[:, [4, 8, 7]] > 0.5, strafe])
+        self.leaps += int(((actions[:, 4] > 0.5) & (obs[:, 8] > 0.5)).sum())
         self.held += buttons[:, :3].sum(axis=0)
         self.changes += int((buttons != self.prev_buttons).sum())
         self.prev_buttons = buttons
@@ -104,8 +106,27 @@ class Tracker:
             "swing_pct": 100 * self.swings / max(self.ticks, 1),
             "swing_on_target_pct": 100 * self.on_target / max(self.swings, 1),
             **{k: 100 * h / max(self.ticks, 1) for k, h in zip(("jump_pct", "sneak_pct", "use_pct"), self.held)},
+            "leaps_per_s": self.leaps / seconds,
             "button_changes_per_s": self.changes / seconds,
         }
+
+
+class ComboCounter:
+    """Share of hits that continue a combo (landed since the last hit taken)."""
+
+    def __init__(self, n: int) -> None:
+        self.streak = np.zeros(n, dtype=int)
+        self.hits = self.combo_hits = self.longest = 0
+
+    def update(self, dealt: np.ndarray, taken: np.ndarray, dones: np.ndarray) -> None:
+        hit, got_hit = dealt > 0, taken > 0
+        self.hits += int(hit.sum())
+        self.combo_hits += int((hit & ~got_hit & (self.streak > 0)).sum())
+        self.streak = np.where(got_hit | dones, 0, self.streak + hit)
+        self.longest = max(self.longest, int(self.streak.max(initial=0)))
+
+    def summary(self) -> dict:
+        return {"combo_hit_pct": 100 * self.combo_hits / max(self.hits, 1), "longest_combo": self.longest}
 
 
 def verdict(stats: dict, limits: dict = LIMITS) -> dict:
@@ -121,6 +142,7 @@ def main() -> int:
     ap.add_argument("--num-arenas", type=int, default=64)
     ap.add_argument("--port", type=int, default=9997, help="UDP port (not the trainer's, so both can run)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--style", default="all", choices=("all", *SCRIPTED_STYLES), help="how the scripted enemy fights")
     ap.add_argument("--sample", action="store_true", help="sample actions instead of the deterministic mode")
     ap.add_argument("--json", action="store_true", help="print one JSON line instead of the table")
     args = ap.parse_args()
@@ -138,7 +160,8 @@ def main() -> int:
         team = env.num_slots // env.num_arenas // 2
         mine = (np.arange(env.num_slots) // team) % 2 == 0
         me, bot = Tracker(int(mine.sum())), Tracker(int((~mine).sum()))
-        scripted = ScriptedOpponent()
+        my_combos, bot_combos = ComboCounter(int(mine.sum())), ComboCounter(int((~mine).sum()))
+        scripted = ScriptedOpponent(SCRIPTED_STYLES if args.style == "all" else (args.style,))
         won = lost = drawn = 0
         obs = env.reset()
         for _ in range(args.ticks):
@@ -148,6 +171,9 @@ def main() -> int:
             next_obs, _, dones, info = env.step(actions)
             me.update(obs[mine], actions[mine], dones[mine])
             bot.update(obs[~mine], actions[~mine], dones[~mine])
+            dealt, taken = info["raw"][:, features.WIRE_DAMAGE_DEALT], info["raw"][:, features.WIRE_DAMAGE_TAKEN]
+            for counter, rows in ((my_combos, mine), (bot_combos, ~mine)):
+                counter.update(dealt[rows], taken[rows], dones[rows])
             first = np.arange(env.num_arenas) * 2 * team
             won += int(info["won"][first].sum())
             lost += int(info["lost"][first].sum())
@@ -160,7 +186,7 @@ def main() -> int:
             os.unlink(config_path)
 
     matches = max(won + lost + drawn, 1)
-    stats = {**me.summary(), "win_pct": 100 * won / matches, "loss_pct": 100 * lost / matches,
+    stats = {**me.summary(), **my_combos.summary(), "win_pct": 100 * won / matches, "loss_pct": 100 * lost / matches,
              "draw_pct": 100 * drawn / matches, "matches": won + lost + drawn, "update": ckpt.get("update")}
     limits = dict(LIMITS)
     if (ckpt.get("sim_config") or {}).get("kit", "sword") != "sword":
@@ -170,7 +196,7 @@ def main() -> int:
         print(json.dumps({**{k: round(v, 2) if isinstance(v, float) else v for k, v in stats.items()},
                           "human_like": all(ok.values())}))
         return 0
-    ref = bot.summary()
+    ref = {**bot.summary(), **bot_combos.summary()}
     print(f"{os.path.basename(path)} (update {ckpt.get('update')}) vs scripted, {stats['matches']} matches: "
           f"won {stats['win_pct']:.0f}%  lost {stats['loss_pct']:.0f}%  drew {stats['draw_pct']:.0f}%")
     print(f"{'metric':<22}{'policy':>9}{'scripted':>10}   limit")

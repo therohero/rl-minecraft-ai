@@ -586,6 +586,10 @@ pub struct RewardConfig {
     /// Subtracted per press or release of jump, sneak or use and per strafe
     /// direction change, plus a quarter of it per tick each of the three is held.
     pub fidget_penalty: f32,
+    /// Extra reward for a combo: each melee hit after the first, landed without
+    /// being hit back, pays this times the hits already in the row (at most
+    /// [`crate::arena::MAX_COMBO_STEPS`]), and costs the victim the same.
+    pub combo_bonus: f32,
 }
 
 impl Default for RewardConfig {
@@ -605,6 +609,7 @@ impl Default for RewardConfig {
             aim_error_penalty: 0.0,
             swing_waste_penalty: 0.0,
             fidget_penalty: 0.0,
+            combo_bonus: 0.0,
         }
     }
 }
@@ -692,6 +697,10 @@ pub struct SimConfig {
     /// Changing it rescales the yaw/pitch action head, so a checkpoint
     /// trained at one value does not transfer to another.
     pub max_look_delta: f32,
+    /// Move like a keyboard: any input past the dead zone is a fully pressed
+    /// key, anything below is none. Both live clients can only do this, so a
+    /// policy trained on analog speeds plays differently live.
+    pub movement_keys: bool,
     /// How much forward input counts as "pressing W" for sprint eligibility.
     pub sprint_forward_threshold: f32,
     /// How far ahead (blocks) terrain slope is sampled for the observation.
@@ -750,6 +759,7 @@ impl Default for SimConfig {
             terrain_max_amplitude: 3.0,
             terrain_flat_only: false,
             max_look_delta: 0.2,
+            movement_keys: true,
             sprint_forward_threshold: 0.5,
             slope_sample_distance: 1.0,
             min_ping_ms: 5.0,

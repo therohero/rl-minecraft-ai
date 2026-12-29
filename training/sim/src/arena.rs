@@ -34,23 +34,24 @@ pub struct Arena {
     /// Each slot's (yaw, pitch) turn last tick, for `turn_jerk_penalty`.
     prev_turn: Vec<(f32, f32)>,
     /// Each slot's [`buttons`] last tick, for `fidget_penalty`.
-    prev_buttons: Vec<[i8; 4]>,
+    prev_buttons: Vec<[i8; 5]>,
+    /// Melee hits each slot has landed in a row without being hit back.
+    combo: Vec<u32>,
 }
+
+/// The combo bonus stops growing after this many hits in a row.
+pub(crate) const MAX_COMBO_STEPS: u32 = 3;
 
 /// Share of a press's `fidget` cost charged for each tick a button stays down.
 const HELD_BUTTON_COST: f32 = 0.25;
-/// Strafe input below this presses no key live (both clients' dead zone).
-const STRAFE_DEAD_ZONE: f32 = 0.25;
-
-/// Jump, sneak, use and the strafe key (-1 left, 0 none, 1 right).
-fn buttons(a: &Action) -> [i8; 4] {
-    let strafe = (a.move_x > STRAFE_DEAD_ZONE) as i8 - (a.move_x < -STRAFE_DEAD_ZONE) as i8;
-    [a.jump as i8, a.sneak as i8, a.use_item as i8, strafe]
+/// Jump, sneak, use, the strafe key (-1 left, 0 none, 1 right) and hotbar key.
+fn buttons(a: &Action) -> [i8; 5] {
+    [a.jump as i8, a.sneak as i8, a.use_item as i8, player::key(a.move_x) as i8, a.slot as i8]
 }
 
-/// How fidgety this tick's buttons are: 1 per press, release or strafe change,
+/// How fidgety this tick's buttons are: 1 per press, release, strafe or slot change,
 /// plus [`HELD_BUTTON_COST`] for each of jump, sneak and use that is down.
-fn fidget(prev: [i8; 4], now: [i8; 4]) -> f32 {
+fn fidget(prev: [i8; 5], now: [i8; 5]) -> f32 {
     let changes = prev.iter().zip(&now).filter(|(a, b)| a != b).count();
     let held: i8 = now[..3].iter().sum();
     changes as f32 + HELD_BUTTON_COST * held as f32
@@ -81,6 +82,10 @@ pub(crate) struct StepEvents {
     pub swing_waste: f32,
     /// Button churn this tick, see [`fidget`].
     pub fidget: f32,
+    /// Slot this player's melee swing hit for full damage (a new hurt window).
+    pub full_hit_on: Option<usize>,
+    /// Combo steps scored (positive) or suffered (negative) this tick.
+    pub combo: f32,
 }
 
 impl StepEvents {
@@ -94,6 +99,7 @@ impl StepEvents {
         let mut reward = self.damage_dealt * r.per_hp_dealt - self.damage_taken * r.per_hp_taken;
         reward -= self.friendly_damage * r.friendly_fire_penalty;
         reward += self.shaping;
+        reward += self.combo * r.combo_bonus;
         reward -= self.turn * r.turn_penalty
             + self.turn_jerk * r.turn_jerk_penalty
             + self.aim_error * r.aim_error_penalty
@@ -159,7 +165,8 @@ impl Arena {
             rng,
             collision_scratch: Vec::new(),
             prev_turn: vec![(0.0, 0.0); 2 * team_size],
-            prev_buttons: vec![[0; 4]; 2 * team_size],
+            prev_buttons: vec![[0; 5]; 2 * team_size],
+            combo: vec![0; 2 * team_size],
         };
         arena.randomize_spawns();
         arena
@@ -235,7 +242,8 @@ impl Arena {
         }
         self.time_left = cfg().match_time_seconds;
         self.prev_turn.fill((0.0, 0.0));
-        self.prev_buttons.fill([0; 4]);
+        self.prev_buttons.fill([0; 5]);
+        self.combo.fill(0);
     }
 
     #[allow(clippy::needless_range_loop)]
@@ -354,6 +362,8 @@ impl Arena {
             combat::resolve_melee(i, &mut self.players, &self.world, &self.terrain, &mut ev);
         }
 
+        self.score_combos(&mut ev);
+
         projectile::step_all(
             &mut self.projectiles,
             &mut self.players,
@@ -398,6 +408,31 @@ impl Arena {
             self.randomize_spawns();
         }
         obs
+    }
+
+    /// Update every slot's hits-in-a-row from this tick's full melee hits and
+    /// score the steps. A trade (both hit on the same tick) ends both combos.
+    fn score_combos(&mut self, ev: &mut [StepEvents]) {
+        let mut hit = vec![false; ev.len()];
+        for e in ev.iter() {
+            if let Some(v) = e.full_hit_on {
+                hit[v] = true;
+            }
+        }
+        for i in 0..ev.len() {
+            let Some(v) = ev[i].full_hit_on else { continue };
+            if !hit[i] && self.players[i].team != self.players[v].team {
+                let steps = self.combo[i].min(MAX_COMBO_STEPS) as f32;
+                ev[i].combo += steps;
+                ev[v].combo -= steps;
+                self.combo[i] += 1;
+            }
+        }
+        for (combo, hit) in self.combo.iter_mut().zip(hit) {
+            if hit {
+                *combo = 0;
+            }
+        }
     }
 
     /// A whole team down, or a timeout on total team HP + absorption: mark
@@ -625,7 +660,8 @@ mod tests {
             rng: StdRng::seed_from_u64(42),
             collision_scratch: Vec::new(),
             prev_turn: vec![(0.0, 0.0); 2],
-            prev_buttons: vec![[0; 4]; 2],
+            prev_buttons: vec![[0; 5]; 2],
+            combo: vec![0; 2],
         }
     }
 
@@ -1527,6 +1563,43 @@ mod tests {
         let mut a = duel(combat::MAX_HP, combat::MAX_HP);
         a.step(&[Action { jump: true, ..noop() }, noop()]);
         assert_eq!(a.prev_buttons, vec![jump, still]);
+    }
+
+    #[test]
+    fn a_combo_pays_more_per_hit_until_the_victim_hits_back() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        let mut tick = |hits: [Option<usize>; 2]| {
+            let mut ev = vec![StepEvents::default(); 2];
+            ev[0].full_hit_on = hits[0];
+            ev[1].full_hit_on = hits[1];
+            a.score_combos(&mut ev);
+            (ev[0].combo, ev[1].combo)
+        };
+        let hit = [Some(1), None];
+        assert_eq!([tick(hit), tick(hit), tick(hit)], [(0.0, 0.0), (1.0, -1.0), (2.0, -2.0)]);
+        assert_eq!([tick(hit), tick(hit)], [(3.0, -3.0), (3.0, -3.0)], "capped");
+        assert_eq!(tick([None, Some(0)]), (0.0, 0.0), "hit back");
+        assert_eq!(tick(hit), (0.0, 0.0), "starts over");
+        assert_eq!(tick([Some(1), Some(0)]), (0.0, 0.0), "a trade");
+        assert_eq!(tick(hit), (0.0, 0.0), "a trade ends the combo");
+        let r = crate::config::RewardConfig { combo_bonus: 0.5, ..Default::default() };
+        assert_eq!(StepEvents { combo: 2.0, ..Default::default() }.reward_with(&r), 1.0);
+    }
+
+    #[test]
+    fn movement_works_like_keys() {
+        let speed = |x: f32| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            let before = a.players[0].pos;
+            for _ in 0..5 {
+                a.step(&[Action { move_z: x, ..noop() }, noop()]);
+            }
+            let now = a.players[0].pos;
+            (now.x - before.x).hypot(now.z - before.z)
+        };
+        assert_eq!(speed(0.2), 0.0, "below the dead zone");
+        assert!(speed(0.3) > 0.3);
+        assert_eq!(speed(0.3), speed(1.0), "a key is on or off");
     }
 
     #[test]

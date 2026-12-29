@@ -377,13 +377,18 @@ timeout. Start small, e.g. `--reward-approach-per-block 0.05
 --reward-aim-bonus 0.05 --reward-draw-penalty 2`. `train_from_episodes.py`
 mirrors the two potentials (`--approach-per-block`, `--aim-bonus`).
 
+To make fights less one-sided, `--reward-combo-bonus` pays extra for each
+further hit in a row landed without being hit back (and costs the victim the
+same). The scripted opponents in the league fight in four styles: basic,
+comboing, critting and hit-selecting.
+
 Five more flags, also off by default, push toward human-looking behaviour:
 `--reward-turn-penalty` (per radian the crosshair moves, so spinning costs),
 `--reward-turn-jerk-penalty` (per radian the turn rate changes, so shaking
 costs), `--reward-aim-error-penalty` (per tick, scaled by the angle to the
 nearest enemy), `--reward-swing-waste-penalty` (per swing that misses or is
 thrown uncharged) and `--reward-fidget-penalty` (per press or release of jump,
-sneak or use and per strafe change, and a little for holding them).
+sneak or use and per strafe or hotbar change, and a little for holding them).
 `train_from_episodes.py` mirrors all but the last two.
 
 ### Terrain curriculum
@@ -435,7 +440,7 @@ yaw. No sim or server needed; `--sample` uses sampled actions instead.
 `python training/python/probe_human.py` measures the same thing in real sim
 matches against the scripted bot: how often it faces its enemy, full spins per
 minute, aim shake, how many swings are on target, and how much it jumps, sneaks,
-right-clicks and flips its strafe direction, with pass/fail limits
+right-clicks and flips its strafe direction, and how many hits belong to a combo, with pass/fail limits
 and the scripted bot's own numbers as a reference.
 
 ### Two transports, on purpose

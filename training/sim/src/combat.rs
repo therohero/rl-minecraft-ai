@@ -372,6 +372,9 @@ pub(crate) fn resolve_melee(
             }
             let (attacker, victim) = pair_mut(players, i, tj);
             apply_knockback(attacker, victim, result.hit_type, refresh);
+            if refresh {
+                ev[i].full_hit_on = Some(tj);
+            }
         }
     }
 

@@ -16,6 +16,7 @@
   "terrain_max_amplitude": 3.0,
   "terrain_flat_only": false,
   "max_look_delta": 0.2,
+  "movement_keys": true,
   "sprint_forward_threshold": 0.5,
   "slope_sample_distance": 1.0,
   "min_ping_ms": 5.0,
@@ -159,6 +160,7 @@
     "turn_jerk_penalty": 0.0,
     "aim_error_penalty": 0.0,
     "swing_waste_penalty": 0.0,
-    "fidget_penalty": 0.0
+    "fidget_penalty": 0.0,
+    "combo_bonus": 0.0
   }
 }

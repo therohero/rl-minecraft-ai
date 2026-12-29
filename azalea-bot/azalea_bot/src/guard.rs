@@ -102,10 +102,10 @@ pub(crate) struct GuardConfig {
     /// (~0.2-0.4 blocks when sprinting), so an attack that is exactly at
     /// `reach` here can be past 3.0 there and flag GrimAC's Reach.
     pub reach_margin: f64,
-    /// Allow diagonal walk directions (`ForwardLeft`, ...). Off by default:
-    /// in testing a constant diagonal input made GrimAC's Simulation check
-    /// flag continuously while constant forward input never did, so the
-    /// guard collapses a diagonal to its dominant axis. See
+    /// Allow diagonal walk directions (`ForwardLeft`, ...). On by default:
+    /// policies are trained with them and fight much worse without. Constant
+    /// diagonal input makes GrimAC's Simulation check flag, so turn this off
+    /// there; the guard then collapses a diagonal to its dominant axis. See
     /// [`cardinal_walk`].
     pub allow_diagonal: bool,
     /// Block-interaction reach for mining a placed block (`uhc` kit) and for
@@ -143,7 +143,7 @@ impl Default for GuardConfig {
             aim_settle_deg: 50.0,
             reach: 3.0,
             reach_margin: 0.35,
-            allow_diagonal: false,
+            allow_diagonal: true,
             mine_reach: 4.5,
             hitbox_expansion: 0.0,
             require_line_of_sight: true,

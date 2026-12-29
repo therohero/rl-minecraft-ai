@@ -8,6 +8,7 @@ import torch
 import features
 from opponents import (
     OpponentPool,
+    SCRIPTED_STYLES,
     ScriptedOpponent,
     benchmark_slot_mask,
     enemy0_offset,
@@ -152,3 +153,20 @@ def test_ppo_update_sample_mask_drops_masked_slots():
     # (different loss than the full pass on the same buffer).
     assert np.isfinite(stats_masked["policy_loss"]) and np.isfinite(stats_full["policy_loss"])
     assert stats_masked["value_loss"] != stats_full["value_loss"]
+
+
+def test_styles_fight_differently():
+    n = 4  # one row per style: basic, combo, crit, select
+    obs = _obs_with_enemy(0.0, 0.0, 2.5, n=n)
+    obs[:, 9] = 1.0  # recharged
+    obs[:, 8] = 1.0  # on the ground
+    rows = ScriptedOpponent(SCRIPTED_STYLES).actions(obs)
+    basic, combo, crit, select = rows
+    assert basic[5] and combo[5] and combo[6], "the comboer lands a sprint hit"
+    assert crit[4] and not crit[5], "the crit bot jumps first"
+    obs[:, 8], obs[:, 2] = 0.0, -0.2
+    assert ScriptedOpponent(SCRIPTED_STYLES).actions(obs)[2, 5], "and swings while falling"
+    obs[:, 9] = 0.1
+    rows = ScriptedOpponent(SCRIPTED_STYLES).actions(obs)
+    assert rows[1, 1] <= 0 and not rows[1, 6], "the comboer lets go of W after a hit"
+    assert rows[3, 1] < 0, "the hit-selector steps back out of reach"

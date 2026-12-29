@@ -4,7 +4,7 @@ import numpy as np
 
 import features
 from opponents import enemy0_offset
-from probe_human import Tracker
+from probe_human import ComboCounter, Tracker
 
 
 def _run(yaw_per_tick, rel=(0.0, 2.0), attack=False, ticks=200):
@@ -54,3 +54,12 @@ def test_button_mashing_is_counted():
     s = t.summary()
     assert (s["jump_pct"], s["sneak_pct"], s["use_pct"]) == (0, 50, 100)
     assert math.isclose(s["button_changes_per_s"], (99 + 2) / 5)
+
+
+def test_combo_hits_are_hits_without_being_hit_back():
+    c = ComboCounter(1)
+    for dealt, taken in ((7, 0), (7, 0), (7, 0), (0, 7), (7, 0), (7, 7)):
+        c.update(np.array([dealt]), np.array([taken]), np.array([False]))
+    s = c.summary()
+    assert s["longest_combo"] == 3
+    assert math.isclose(s["combo_hit_pct"], 100 * 2 / 5)

@@ -127,6 +127,7 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_aim_error_penalty": ("reward", "aim_error_penalty"),
     "reward_swing_waste_penalty": ("reward", "swing_waste_penalty"),
     "reward_fidget_penalty": ("reward", "fidget_penalty"),
+    "reward_combo_bonus": ("reward", "combo_bonus"),
 }
 
 # Default `--num-arenas` is derived from the detected CPU count rather than
@@ -647,7 +648,14 @@ def main():
         type=float,
         default=None,
         help="human-likeness (sim default 0 = off): penalty per press or release of jump, sneak or use "
-        "and per strafe direction change, plus a quarter of it per tick each button is held.",
+        "and per strafe or hotbar-slot change, plus a quarter of it per tick each button is held.",
+    )
+    sim.add_argument(
+        "--reward-combo-bonus",
+        type=float,
+        default=None,
+        help="(sim default 0 = off) extra reward for the 2nd, 3rd, ... melee hit in a row without being "
+        "hit back: this times the hits already in the row (at most 3); the victim loses the same.",
     )
     parser.add_argument(
         "--ent-coef",
