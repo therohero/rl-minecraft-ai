@@ -70,6 +70,10 @@ Rust (via [rustup](https://rustup.rs)) and Python 3.10+. `run.sh` / `run.ps1`
 build the sim, create the repo-local `.venv/`, and install the Python deps
 into it - nothing touches your global environment.
 
+`azalea_bot` needs nightly Rust, and its `azalea-entity` dependency doesn't
+compile on newer nightlies, so `azalea-bot/azalea_bot/rust-toolchain.toml`
+pins `nightly-2025-09-15`. rustup picks that up on its own.
+
 **GPU is optional and auto-detected.** The dependency step
 (`training/python/ensure_deps.py`, called by every `run*` script) picks the
 `torch` wheel that matches the machine: the CUDA build if an NVIDIA GPU is
@@ -394,6 +398,15 @@ evenly across the two starting sides, run continuously across
 `--num-arenas` arenas, and a Bradley-Terry fit turns the pairwise results
 into one Elo-scaled number per player. It only reads checkpoints - no
 training state is touched.
+
+A win rate can't tell a policy that faces and tracks its opponent from one
+that circle-strafes and lucks into hits (one beat the scripted bot ~86% in the
+sim and still walked in circles live). `python training/python/probe_aim.py`
+is the cheap check for that: it puts one enemy at a ring of bearings in front
+of a stationary bot and prints what the deterministic policy does - how often
+its yaw turns toward the enemy (a real tracker is ~100%, a constant spinner
+~50%), whether it attacks with the enemy dead ahead in reach, and its mean
+yaw. No sim or server needed; `--sample` uses sampled actions instead.
 
 ### Two transports, on purpose
 
