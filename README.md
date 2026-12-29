@@ -382,14 +382,17 @@ further hit in a row landed without being hit back (and costs the victim the
 same). The scripted opponents in the league fight in four styles: basic,
 comboing, critting and hit-selecting.
 
-Five more flags, also off by default, push toward human-looking behaviour:
+Six more flags, also off by default, push toward human-looking behaviour:
 `--reward-turn-penalty` (per radian the crosshair moves, so spinning costs),
 `--reward-turn-jerk-penalty` (per radian the turn rate changes, so shaking
 costs), `--reward-aim-error-penalty` (per tick, scaled by the angle to the
 nearest enemy), `--reward-swing-waste-penalty` (per swing that misses or is
 thrown uncharged) and `--reward-fidget-penalty` (per press or release of jump,
 sneak or use and per strafe or hotbar change, and a little for holding them).
-`train_from_episodes.py` mirrors all but the last two.
+`--reward-jump-penalty` makes each jump cost something. Add the fidget and jump
+penalties only once a policy can fight (resume with them): from a random start
+they teach it to stand still. `train_from_episodes.py` mirrors only the first
+three.
 
 ### Terrain curriculum
 

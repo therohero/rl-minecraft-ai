@@ -127,6 +127,7 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_aim_error_penalty": ("reward", "aim_error_penalty"),
     "reward_swing_waste_penalty": ("reward", "swing_waste_penalty"),
     "reward_fidget_penalty": ("reward", "fidget_penalty"),
+    "reward_jump_penalty": ("reward", "jump_penalty"),
     "reward_combo_bonus": ("reward", "combo_bonus"),
 }
 
@@ -649,6 +650,14 @@ def main():
         default=None,
         help="human-likeness (sim default 0 = off): penalty per press or release of jump, sneak or use "
         "and per strafe or hotbar-slot change, plus a quarter of it per tick each button is held.",
+    )
+    sim.add_argument(
+        "--reward-jump-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): penalty per jump off the ground, so jumping has to pay "
+        "for itself. Like --reward-fidget-penalty, add it once the policy can fight: from a random "
+        "start it teaches standing still.",
     )
     sim.add_argument(
         "--reward-combo-bonus",

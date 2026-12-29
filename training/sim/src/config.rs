@@ -586,6 +586,9 @@ pub struct RewardConfig {
     /// Subtracted per press or release of jump, sneak or use and per strafe
     /// direction change, plus a quarter of it per tick each of the three is held.
     pub fidget_penalty: f32,
+    /// Subtracted per jump off the ground, so a jump has to pay for itself (a
+    /// critical hit, a gap closed) instead of being a habit.
+    pub jump_penalty: f32,
     /// Extra reward for a combo: each melee hit after the first, landed without
     /// being hit back, pays this times the hits already in the row (at most
     /// [`crate::arena::MAX_COMBO_STEPS`]), and costs the victim the same.
@@ -609,6 +612,7 @@ impl Default for RewardConfig {
             aim_error_penalty: 0.0,
             swing_waste_penalty: 0.0,
             fidget_penalty: 0.0,
+            jump_penalty: 0.0,
             combo_bonus: 0.0,
         }
     }

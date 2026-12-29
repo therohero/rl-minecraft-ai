@@ -161,6 +161,7 @@
     "aim_error_penalty": 0.0,
     "swing_waste_penalty": 0.0,
     "fidget_penalty": 0.0,
+    "jump_penalty": 0.0,
     "combo_bonus": 0.0
   }
 }

@@ -310,13 +310,13 @@ def main() -> int:
             "--reward-draw-penalty", "2", "--reward-turn-penalty", "0.05",
             "--reward-turn-jerk-penalty", "0.02", "--reward-aim-error-penalty", "0.03",
             "--reward-swing-waste-penalty", "0.04", "--reward-fidget-penalty", "0.05",
-            "--reward-combo-bonus", "0.3"])
+            "--reward-combo-bonus", "0.3", "--reward-jump-penalty", "0.07"])
         _require(_last_update_in_log(shp) == 4, f"shaping run stopped early: {_last_update_in_log(shp)}", shp)
         _require('"approach_per_block":0.05' in shp and '"aim_bonus":0.05' in shp
                  and '"draw_penalty":2.0' in shp and '"turn_penalty":0.05' in shp
                  and '"turn_jerk_penalty":0.02' in shp and '"aim_error_penalty":0.03' in shp
                  and '"swing_waste_penalty":0.04' in shp and '"fidget_penalty":0.05' in shp
-                 and '"combo_bonus":0.3' in shp, "the sim did not receive the shaping reward config", shp)
+                 and '"combo_bonus":0.3' in shp and '"jump_penalty":0.07' in shp, "the sim did not receive the shaping reward config", shp)
         print("      ok: shaping flags reach the sim and train")
         human = _run([sys.executable, os.path.join(HERE, "probe_human.py"), "--sim-binary", sim_binary,
                       "--checkpoint-dir", shp_ckpt, "--num-arenas", "8", "--ticks", "200"], "probe_human.py")

@@ -82,6 +82,8 @@ pub(crate) struct StepEvents {
     pub swing_waste: f32,
     /// Button churn this tick, see [`fidget`].
     pub fidget: f32,
+    /// Jumped off the ground this tick.
+    pub jumped: bool,
     /// Slot this player's melee swing hit for full damage (a new hurt window).
     pub full_hit_on: Option<usize>,
     /// Combo steps scored (positive) or suffered (negative) this tick.
@@ -104,7 +106,8 @@ impl StepEvents {
             + self.turn_jerk * r.turn_jerk_penalty
             + self.aim_error * r.aim_error_penalty
             + self.swing_waste * r.swing_waste_penalty
-            + self.fidget * r.fidget_penalty;
+            + self.fidget * r.fidget_penalty
+            + self.jumped as u8 as f32 * r.jump_penalty;
         if self.swept {
             reward -= r.sweep_penalty;
         }
@@ -284,7 +287,9 @@ impl Arena {
                 continue;
             }
             let (yaw, pitch) = (self.players[i].yaw, self.players[i].pitch);
+            let grounded = self.players[i].on_ground;
             player::apply_input(&mut self.players[i], &eff[i]);
+            ev[i].jumped = grounded && !self.players[i].on_ground;
             let turn = (self.players[i].yaw - yaw, self.players[i].pitch - pitch);
             let prev = std::mem::replace(&mut self.prev_turn[i], turn);
             ev[i].turn = turn.0.abs() + turn.1.abs();
@@ -1584,6 +1589,17 @@ mod tests {
         assert_eq!(tick(hit), (0.0, 0.0), "a trade ends the combo");
         let r = crate::config::RewardConfig { combo_bonus: 0.5, ..Default::default() };
         assert_eq!(StepEvents { combo: 2.0, ..Default::default() }.reward_with(&r), 1.0);
+    }
+
+    #[test]
+    fn a_jump_costs_once_per_leap() {
+        let r = crate::config::RewardConfig { jump_penalty: 0.5, ..Default::default() };
+        assert_eq!(StepEvents { jumped: true, ..Default::default() }.reward_with(&r), -0.5);
+        let mut p = duel(combat::MAX_HP, combat::MAX_HP).players.remove(0);
+        let jump = Action { jump: true, ..noop() };
+        p.on_ground = true;
+        player::apply_input(&mut p, &jump);
+        assert!(!p.on_ground, "jumping leaves the ground in the same tick, which is what `jumped` checks");
     }
 
     #[test]
