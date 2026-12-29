@@ -22,10 +22,13 @@ commit that finishes it.
   fixed the combos. The next live try (same day, user about LT4 in sword, won
   10-4) showed it always circling to the right and never tapping W or S. Causes: nothing
   punished one-sided strafing, the sim gave the sprint back for free after a
-  sprint hit, and the guard only allowed 2.65 of the 3.0 reach. A run
-  with all three fixed follows. Still needed before merging: the user likes how
+  sprint hit, and the guard only allowed 2.65 of the 3.0 reach. The live
+  bot also never sprinted on a diagonal (an azalea bug, now patched), so none of its
+  hits had sprint knockback and it was easy to punish-crit. A run
+  with all of this fixed follows. Still needed before merging: the user likes how
   it fights live.
-- [ ] **Find why GrimAC flags azalea's diagonal walking.** Diagonals are on by
+- [ ] **Find why GrimAC flags azalea's diagonal walking.** Maybe the missing
+  diagonal sprint, patched on 2026-12-29: test it again. Diagonals are on by
   default again, so a GrimAC server needs `AZALEA_GUARD_ALLOW_DIAGONAL=0`, which
   makes the bot fight clearly worse.
 - [ ] **Replace the TorchScript export.** torch 2.16 removed `torch.jit.trace`, so
@@ -39,9 +42,6 @@ commit that finishes it.
 
 ## Live bridge (`azalea-bot/`)
 
-- [ ] **Make azalea keep the sprint used up after a sprint hit.** Vanilla needs a
-  W-tap before the next sprint hit (the sim does too), but azalea reports a stop
-  and a new start by itself, so the live bot gets sprint knockback without one.
 
 - [ ] **`azalea_bot` live features need a real-server check.** LSTM inference,
   frame stacking, splash potions, `uhc` mining, and the ViaProxy Microsoft-auth

@@ -56,7 +56,9 @@ def enemy0_offset() -> int:
 #   crit   - jump next to the enemy and swing on the way down
 #   select - hang back just out of reach, then strike right after being hit
 #            or while the enemy is in the air
-SCRIPTED_STYLES = ("basic", "combo", "crit", "select")
+#   punish - chase the enemy, and after each hit taken keep the swing for a
+#            critical hit while falling from the knockback
+SCRIPTED_STYLES = ("basic", "combo", "crit", "select", "punish")
 
 
 class ScriptedOpponent:
@@ -141,8 +143,17 @@ class ScriptedOpponent:
         attack = np.where(select, ready, attack)
         sprint = np.where(select, present & go, sprint)
         jump = jump & ~select
-        # Strafing at full speed throws off the comboer and the critter.
-        move_x = np.where(combo | crit, 0.0, np.where(select & (horiz < 6.0), side, move_x))
+        punish = style == SCRIPTED_STYLES.index("punish")
+        # Run back in through the knockback, but not sprinting while falling next
+        # to the enemy, which would cancel the crit. Jump after a hit that didn't
+        # lift it.
+        just_hit = obs[:, self._HURT] > 0.6
+        attack = np.where(punish, ready & np.where(grounded, ~just_hit, falling), attack)
+        move_z = np.where(punish, 1.0, move_z)
+        sprint = np.where(punish, present & ~(falling & (horiz < 3.2)), sprint)
+        jump = np.where(punish, present & grounded & just_hit & (atk_cd > 0.5), jump)
+        # Strafing at full speed throws off the comboer and the critters.
+        move_x = np.where(combo | crit | punish, 0.0, np.where(select & (horiz < 6.0), side, move_x))
 
         # Wander when nothing is in view.
         no_enemy = ~present

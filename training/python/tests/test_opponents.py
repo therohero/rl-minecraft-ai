@@ -170,3 +170,14 @@ def test_styles_fight_differently():
     rows = ScriptedOpponent(SCRIPTED_STYLES).actions(obs)
     assert rows[1, 1] <= 0 and not rows[1, 6], "the comboer lets go of W after a hit"
     assert rows[3, 1] < 0, "the hit-selector steps back out of reach"
+
+
+def test_the_punisher_crits_while_falling_from_a_hit():
+    obs = _obs_with_enemy(0.0, 0.0, 2.5)
+    obs[:, 8], obs[:, 16] = 0.0, 0.8  # knocked into the air by a hit
+    bot = ScriptedOpponent(("punish",))
+    obs[:, 2] = 0.2
+    assert not bot.actions(obs)[0, 5], "still rising: a hit now would be a plain one"
+    obs[:, 2] = -0.2
+    row = bot.actions(obs)[0]
+    assert row[5] and row[1] > 0 and not row[6], "swings while falling, not sprinting"

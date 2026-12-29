@@ -379,8 +379,8 @@ mirrors the two potentials (`--approach-per-block`, `--aim-bonus`).
 
 To make fights less one-sided, `--reward-combo-bonus` pays extra for each
 further hit in a row landed without being hit back (and costs the victim the
-same). The scripted opponents in the league fight in four styles: basic,
-comboing, critting and hit-selecting.
+same). The scripted opponents in the league fight in five styles: basic,
+comboing, critting, hit-selecting and punish-critting.
 
 Seven more flags, also off by default, push toward human-looking behaviour:
 `--reward-turn-penalty` (per radian the crosshair moves, so spinning costs),
@@ -510,6 +510,7 @@ decode (`features.observation_to_row`) against training's vectorized one
 
 ## License
 
-GPL-3.0-only - see [`LICENSE`](LICENSE). `azalea-bot/vendor/azalea-physics` is
-a vendored copy of [azalea](https://github.com/azalea-rs/azalea)'s physics
-crate and stays under its own MIT license (see the `LICENSE` file there).
+GPL-3.0-only - see [`LICENSE`](LICENSE). `azalea-bot/vendor/` holds
+vendored copies of [azalea](https://github.com/azalea-rs/azalea)'s physics and
+client crates, which stay under their own MIT license (see the `LICENSE` files
+there).

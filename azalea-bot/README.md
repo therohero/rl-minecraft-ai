@@ -195,6 +195,8 @@ or read.
 
 **Vendored azalea patch:** `vendor/azalea-physics` is upstream `azalea-physics` 0.15.1 (MIT) plus vanilla's cobweb slowdown in `collision::move_colliding` (upstream leaves `stuckSpeedMultiplier` as a TODO, so the client moved and took knockback at full speed inside a web while the server slowed it - GrimAC Simulation / AntiKB). It is wired in with `[patch.crates-io]` in `azalea_bot/Cargo.toml`; drop it once upstream has this.
 
+**Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` 0.15.1 (MIT) with two sprint fixes, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit.
+
 ### Client-side legality guard (`azalea_bot/src/guard.rs`)
 
 The policy trained in a sim that is vanilla-*shaped*, not vanilla-*exact*,
