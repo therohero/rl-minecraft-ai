@@ -22,7 +22,7 @@ commit that finishes it.
   fixed the combos. The next live try (same day, user about LT4 in sword, won
   10-4) showed it always circling to the right and never tapping W or S. Causes: nothing
   punished one-sided strafing, the sim gave the sprint back for free after a
-  sprint hit, and it trained with 3.0 reach while the guard allows 2.65. A run
+  sprint hit, and the guard only allowed 2.65 of the 3.0 reach. A run
   with all three fixed follows. Still needed before merging: the user likes how
   it fights live.
 - [ ] **Find why GrimAC flags azalea's diagonal walking.** Diagonals are on by
@@ -63,7 +63,8 @@ commit that finishes it.
 - [ ] **Confirm the GrimAC fixes on a real server, and the leftovers.** Against
   `mod/test-server` (Paper 1.21.11 + GrimAC 2.3.74) the guard now holds still /
   releases the bow during item use (NoSlow), keeps the previous rotation on
-  item-use ticks (BadPacketsJ), swings only within `reach - 0.35` (Reach), sends a
+  item-use ticks (BadPacketsJ), swings only within `reach - 0.35` (Reach; off by default since
+  2026-12-29, `AZALEA_GUARD_REACH_MARGIN=0.35` brings it back), sends a
   bare `UseItem` when the crosshair is on an entity (InvalidInteractCursor),
   throttles `UseItem` to vanilla's 4-tick repeat (Post) and drops diagonal walking
   (Simulation: 0 flags in 40 s with the real policy, was a flag every few

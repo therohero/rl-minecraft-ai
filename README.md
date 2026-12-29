@@ -397,9 +397,10 @@ penalties only once a policy can fight (resume with them): from a random start
 they teach it to stand still. `train_from_episodes.py` mirrors only the first
 three.
 
-`--attack-reach 2.65` trains with the reach the live bot really has (its guard
-doesn't swing from further away). A policy trained at the default 3.0 hovers
-just outside it, where all its swings are blocked.
+`--attack-reach` changes the melee reach (default 3.0, like vanilla and the live
+bot). Only lower it for a server where the live bot needs
+`AZALEA_GUARD_REACH_MARGIN`: a policy hovers at the edge of the reach it trained
+with, so with a shorter one live its swings are blocked.
 
 ### Terrain curriculum
 

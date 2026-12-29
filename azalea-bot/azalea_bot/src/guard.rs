@@ -97,10 +97,11 @@ pub(crate) struct GuardConfig {
     pub aim_settle_deg: f64,
     /// Melee reach, eye to hitbox surface (blocks). Vanilla survival: 3.0.
     pub reach: f64,
-    /// Safety margin (blocks) subtracted from `reach` before swinging. The
-    /// client's view of a moving target lags the server's by a tick or two
-    /// (~0.2-0.4 blocks when sprinting), so an attack that is exactly at
-    /// `reach` here can be past 3.0 there and flag GrimAC's Reach.
+    /// Safety margin (blocks) subtracted from `reach` before swinging. Off by
+    /// default: the bot hits from vanilla's full 3.0 like a real player, which
+    /// is also what policies train with. The client's view of a moving target
+    /// lags the server's by a tick or two (~0.2-0.4 blocks when sprinting), so
+    /// if GrimAC's Reach check flags, set 0.35.
     pub reach_margin: f64,
     /// Allow diagonal walk directions (`ForwardLeft`, ...). On by default:
     /// policies are trained with them and fight much worse without. Constant
@@ -142,7 +143,7 @@ impl Default for GuardConfig {
             aim_jitter_deg: 0.4,
             aim_settle_deg: 50.0,
             reach: 3.0,
-            reach_margin: 0.35,
+            reach_margin: 0.0,
             allow_diagonal: true,
             mine_reach: 4.5,
             hitbox_expansion: 0.0,

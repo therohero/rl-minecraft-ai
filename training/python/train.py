@@ -672,8 +672,8 @@ def main():
         "--attack-reach",
         type=float,
         default=None,
-        help="melee reach in blocks (sim default 3.0). The live bot's guard only swings within 2.65, so "
-        "train with that to stop a policy hovering where its swings are blocked.",
+        help="melee reach in blocks (sim default 3.0, like the live bot). If you set AZALEA_GUARD_REACH_MARGIN "
+        "live, train with 3.0 minus that, or the policy hovers where its swings are blocked.",
     )
     sim.add_argument(
         "--reward-combo-bonus",
