@@ -11,9 +11,9 @@ This module widens the opponent distribution:
     policy (league-style), and
   * `ScriptedOpponent` is a fixed, never-trained heuristic bot.
 
-Each PPO iteration `train.py` may hand one team in a fraction of the arenas
-to an opponent drawn from here; those slots' transitions are masked out of
-the PPO update (see `ppo_agent.ppo_update(sample_mask=...)`). Win-rate
+`train.py` may hand one team in a fraction of the arenas to opponents drawn
+from here (`MatchOpponents`: a new draw for every match, kept until that match
+ends); those slots' transitions are masked out of the PPO update (see `ppo_agent.ppo_update(sample_mask=...)`). Win-rate
 against the scripted bot is a real, non-circular strength signal - unlike
 self-play win-rate, which is ~50% by construction.
 
@@ -194,8 +194,8 @@ class ScriptedOpponent:
 
 class OpponentPool:
     """A capped, rolling pool of frozen policy snapshots plus one shared
-    `ScriptedOpponent`. Cheap: a snapshot is just CPU state-dict tensors, and
-    only one extra `ActorCritic` is ever instantiated (reused across draws).
+    `ScriptedOpponent`. Cheap: every opponent is one small CPU net, built the
+    first time it is drawn.
 
     When `snapshot_dir` is set the pool is *persistent*: every `add_snapshot`
     mirrors the whole rolling set to `snapshot_dir/snapshot_<i>.pt`, and
@@ -215,10 +215,11 @@ class OpponentPool:
         self.capacity = max(int(capacity), 0)
         self.snapshot_dir = snapshot_dir
         self._snapshots: list[dict] = []
-        self._infer = None
+        # Ready-to-play nets with the state dict they were built from, by its id()
+        # (holding on to the dict keeps that id from being reused).
+        self._models: dict[int, tuple[dict, torch.nn.Module]] = {}
         self._pinned: dict[str, dict] = {}
         self.pinned_loss: dict[str, float] = {}  # running share of matches lost to each
-        self._playing: str | None = None
         for path in sorted(glob.glob(os.path.join(pinned_dir, "*.pt"))) if pinned_dir else []:
             name = os.path.basename(path)[: -len(".pt")]
             self._pinned[name] = torch.load(path, map_location="cpu", weights_only=False)["model_state_dict"]
@@ -280,38 +281,107 @@ class OpponentPool:
             log.info("loaded %d opponent-league snapshot(s) from %s", len(loaded), self.snapshot_dir)
         return len(loaded)
 
-    def choose(self, rng: np.random.Generator, scripted_prob: float):
-        """Pick this iteration's opponent.
+    def choose(self, rng: np.random.Generator, scripted_prob: float) -> tuple[str, str | None, torch.nn.Module | None]:
+        """Pick the opponent for one match, as `(kind, name, model)`.
 
-        Returns `("scripted", None)`, `("net", ActorCritic)`, or - only when
-        the pool is still empty and the scripted bot wasn't drawn -
-        `("none", None)` (that iteration is plain self-play). A "net" is a
-        pinned opponent half of the time when there are both kinds.
+        `kind` is "scripted", "net", or - only when the pool is still empty and
+        the scripted bot wasn't drawn - "none" (plain self-play). A "net" is a
+        pinned opponent half of the time when there are both kinds; only those
+        have a `name`, for `report`.
         """
-        self._playing = None
         if rng.random() < scripted_prob:
-            return ("scripted", None)
-        if self._pinned and (not self._snapshots or rng.random() < 0.5):
+            return ("scripted", None, None)
+        snapshots = list(self._snapshots)  # --pipeline-rollout adds to it from another thread
+        if self._pinned and (not snapshots or rng.random() < 0.5):
             names = list(self._pinned)
             weights = np.array([0.1 + self.pinned_loss[n] for n in names])
-            self._playing = names[int(rng.choice(len(names), p=weights / weights.sum()))]
-            sd = self._pinned[self._playing]
-        elif self._snapshots:
-            sd = self._snapshots[int(rng.integers(len(self._snapshots)))]
-        else:
-            return ("none", None)
-        if self._infer is None:
-            self._infer = self._make_model()
-            self._infer.eval()
-        self._infer.load_state_dict(sd)
-        return ("net", self._infer)
+            name = names[int(rng.choice(len(names), p=weights / weights.sum()))]
+            return ("net", name, self._model(self._pinned[name]))
+        if snapshots:
+            return ("net", None, self._model(snapshots[int(rng.integers(len(snapshots)))]))
+        return ("none", None, None)
 
-    def report(self, won: int, matches: int) -> None:
-        """The learner's result against the opponent `choose` returned last."""
-        if self._playing and matches:
-            rate = min(matches / 200.0, 1.0)
-            old = self.pinned_loss[self._playing]
-            self.pinned_loss[self._playing] = old + rate * (1.0 - won / matches - old)
+    def _model(self, state_dict: dict) -> torch.nn.Module:
+        """The net for a state dict of this pool, built once. Nets of snapshots
+        that left the pool are dropped here (a running match keeps its own)."""
+        if id(state_dict) not in self._models:
+            current = {id(sd) for sd in (*self._snapshots, *self._pinned.values())}
+            self._models = {k: m for k, m in self._models.items() if k in current}
+            model = self._make_model()
+            model.load_state_dict(state_dict)
+            self._models[id(state_dict)] = (state_dict, model.eval())
+        return self._models[id(state_dict)][1]
+
+    def report(self, name: str | None, won: bool) -> None:
+        """The learner's result of one whole match against the pinned opponent `name`."""
+        if name is not None:
+            self.pinned_loss[name] += ((0.0 if won else 1.0) - self.pinned_loss[name]) / 200.0
+
+
+class MatchOpponents:
+    """Plays the opponent slots of the opponent arenas.
+
+    Every arena draws its own opponent and keeps it until the match is over. (A
+    match is several rollouts long: swapping opponents between rollouts meant
+    the learner hardly ever played a whole match against an exploiter, and
+    credited the result to whoever happened to be playing at the end.)
+
+    "Rows" below are the opponent slots in slot order, `team_size` per arena.
+    """
+
+    def __init__(self, pool: OpponentPool, rng: np.random.Generator, scripted_prob: float,
+                 num_arenas: int, team_size: int, zero_hidden, to_actions) -> None:
+        """`zero_hidden(n)`: a fresh recurrent state for `n` rows (`None` for an
+        MLP). `to_actions(act_out, n)`: a policy's output as wire action rows."""
+        self._pool, self._rng, self._scripted_prob = pool, rng, scripted_prob
+        self._team_size, self._to_actions, self._zero_hidden = team_size, to_actions, zero_hidden
+        self._num_arenas = num_arenas
+        self.restart()
+
+    def restart(self) -> None:
+        """New opponents everywhere (all matches were just reset)."""
+        self._playing = [self._draw() for _ in range(self._num_arenas)]
+        self._hidden = self._zero_hidden(self._num_arenas * self._team_size)
+
+    def _draw(self):
+        return self._pool.choose(self._rng, self._scripted_prob)
+
+    def _rows(self, keep) -> np.ndarray:
+        """Mask over the rows: those in arenas whose opponent passes `keep`."""
+        return np.repeat(np.fromiter((keep(o) for o in self._playing), dtype=bool, count=self._num_arenas), self._team_size)
+
+    def controlled(self) -> np.ndarray:
+        """Mask over the rows: `False` where the live policy plays itself."""
+        return self._rows(lambda o: o[0] != "none")
+
+    def scripted_arenas(self) -> np.ndarray:
+        return np.array([o[0] == "scripted" for o in self._playing], dtype=bool)
+
+    @torch.no_grad()
+    def act(self, obs: torch.Tensor, frame: np.ndarray, actions: np.ndarray) -> None:
+        """Overwrite `actions` (one line per row) wherever an opponent plays.
+        `obs`: what a policy sees; `frame`: the latest single observation."""
+        scripted = self._rows(lambda o: o[0] == "scripted")
+        if scripted.any():
+            # The whole batch, because a row's fighting style follows from its position.
+            actions[scripted] = self._pool.scripted.actions(frame)[scripted]
+        for model in {id(o[2]): o[2] for o in self._playing if o[0] == "net"}.values():
+            rows = np.nonzero(self._rows(lambda o, m=model: o[2] is m))[0]
+            h = self._hidden
+            out = model.act(obs[rows], None if h is None else (h[0][:, rows], h[1][:, rows]))
+            actions[rows] = self._to_actions(out, rows.size)
+            if h is not None:
+                h[0][:, rows], h[1][:, rows] = out["hidden"]
+
+    def finish(self, arenas: np.ndarray, won: np.ndarray) -> None:
+        """These arenas' matches ended (`won`: by the learner): draw new opponents."""
+        for arena, learner_won in zip(arenas, won):
+            self._pool.report(self._playing[arena][1], bool(learner_won))
+            self._playing[arena] = self._draw()
+            if self._hidden is not None:
+                rows = slice(arena * self._team_size, (arena + 1) * self._team_size)
+                self._hidden[0][:, rows] = 0.0
+                self._hidden[1][:, rows] = 0.0
 
 
 def opponent_slot_mask(num_arenas: int, players_per_arena: int, opponent_fraction: float) -> np.ndarray:
@@ -329,17 +399,3 @@ def opponent_slot_mask(num_arenas: int, players_per_arena: int, opponent_fractio
         base = a * players_per_arena
         learner[base + team_size : base + players_per_arena] = False
     return learner
-
-
-def benchmark_slot_mask(num_arenas: int, players_per_arena: int, opponent_fraction: float) -> np.ndarray:
-    """Boolean `[num_slots]` mask, `True` for the *learner* team-A slots of the
-    opponent arenas - the slots whose win/loss is a clean strength signal
-    when the opponent is the scripted bot."""
-    num_slots = num_arenas * players_per_arena
-    team_size = players_per_arena // 2
-    bench = np.zeros(num_slots, dtype=bool)
-    n_opp = int(round(num_arenas * float(opponent_fraction)))
-    for a in range(min(n_opp, num_arenas)):
-        base = a * players_per_arena
-        bench[base : base + team_size] = True
-    return bench

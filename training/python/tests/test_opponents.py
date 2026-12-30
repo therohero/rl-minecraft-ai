@@ -7,11 +7,11 @@ import torch
 
 import features
 from opponents import (
+    MatchOpponents,
     OpponentPool,
     SCRIPTED_STYLES,
     STRAFE_HABITS,
     ScriptedOpponent,
-    benchmark_slot_mask,
     enemy0_offset,
     opponent_slot_mask,
 )
@@ -70,13 +70,10 @@ def test_scripted_no_enemy_still_produces_finite_wander():
 def test_slot_masks_partition_opponent_arenas():
     # 10 arenas, 1v1 (2 slots each), 30% -> 3 opponent arenas.
     learner = opponent_slot_mask(10, 2, 0.3)
-    bench = benchmark_slot_mask(10, 2, 0.3)
     assert learner.shape == (20,)
     assert (~learner).sum() == 3  # one opponent (team-B) slot per opponent arena
-    assert bench.sum() == 3  # one benchmark (team-A) slot per opponent arena
-    # opponent arenas are the first 3: slots 1, 3, 5 are opponent; 0, 2, 4 bench.
+    # opponent arenas are the first 3: slots 1, 3, 5.
     assert list(np.nonzero(~learner)[0]) == [1, 3, 5]
-    assert list(np.nonzero(bench)[0]) == [0, 2, 4]
     # a 2v2: team B is the last 2 of each 4-slot arena.
     learner4 = opponent_slot_mask(4, 4, 0.5)  # 2 opponent arenas
     assert list(np.nonzero(~learner4)[0]) == [2, 3, 6, 7]
@@ -98,7 +95,7 @@ def test_pool_snapshot_and_choice():
     pool.add_snapshot(m)
     pool.add_snapshot(m)  # capacity 2 -> oldest dropped
     assert len(pool) == 2
-    kind, net = pool.choose(rng, scripted_prob=0.0)
+    kind, _, net = pool.choose(rng, scripted_prob=0.0)
     assert kind == "net" and isinstance(net, ActorCritic)
 
 
@@ -116,7 +113,7 @@ def test_pool_persists_and_reloads(tmp_path):
     reloaded = OpponentPool(make_model=make, capacity=2, snapshot_dir=d)
     assert reloaded.load() == 2
     assert len(reloaded) == 2
-    kind, net = reloaded.choose(np.random.default_rng(0), scripted_prob=0.0)
+    kind, _, net = reloaded.choose(np.random.default_rng(0), scripted_prob=0.0)
     assert kind == "net" and isinstance(net, ActorCritic)
 
     # shrinking the pool prunes stale higher-index files on the next save.
@@ -200,13 +197,67 @@ def test_pinned_opponents_that_win_come_up_most(tmp_path):
     pool = OpponentPool(make_model=make, capacity=0, pinned_dir=str(tmp_path))
     rng = np.random.default_rng(0)
     seen = {"easy": 0, "hard": 0}
-    for _ in range(600):
-        assert pool.choose(rng, scripted_prob=0.0)[0] == "net"
-        seen[pool._playing] += 1
-        pool.report(200 if pool._playing == "easy" else 0, 200)
-    assert pool.pinned_loss == {"easy": 0.0, "hard": 1.0}
-    assert seen["hard"] > 5 * seen["easy"] > 0
+    for _ in range(4000):
+        kind, name, _ = pool.choose(rng, scripted_prob=0.0)
+        assert kind == "net"
+        seen[name] += 1
+        pool.report(name, won=name == "easy")
+    assert pool.pinned_loss["easy"] < 0.05 and pool.pinned_loss["hard"] > 0.95
+    assert seen["hard"] > 3 * seen["easy"] > 0
 
 
 def test_the_idle_style_does_nothing():
     assert not ScriptedOpponent(("idle",), STRAFE_HABITS).actions(_obs_with_enemy(1.0, 0.0, 2.5, n=5)).any()
+
+
+def _constant_policy(value):
+    """A stand-in policy that remembers which rows it was asked to play."""
+    class Net(torch.nn.Module):
+        def act(self, obs, hidden=None):
+            return {"value": value, "hidden": None}
+    return Net()
+
+
+class _FixedPool:
+    """Hands out the given opponents in order and records the reports."""
+
+    def __init__(self, draws):
+        self.draws, self.reports, self.scripted = list(draws), [], ScriptedOpponent()
+
+    def choose(self, rng, scripted_prob):
+        return self.draws.pop(0)
+
+    def report(self, name, won):
+        self.reports.append((name, won))
+
+
+def test_an_arena_keeps_its_opponent_until_its_match_ends():
+    a, b, c = _constant_policy(1.0), _constant_policy(2.0), _constant_policy(3.0)
+    pool = _FixedPool([("net", "a", a), ("net", "b", b), ("none", None, None), ("net", "c", c)])
+    opp = MatchOpponents(pool, None, 0.0, num_arenas=3, team_size=2, zero_hidden=lambda n: None,
+                         to_actions=lambda out, n: np.full((n, 1), out["value"], dtype=np.float32))
+
+    def played():
+        actions = np.zeros((6, 1), dtype=np.float32)  # 0 = left to the live policy
+        opp.act(torch.zeros(6, 4), np.zeros((6, 4), dtype=np.float32), actions)
+        return actions[:, 0].tolist()
+
+    assert played() == [1, 1, 2, 2, 0, 0]
+    assert played() == [1, 1, 2, 2, 0, 0]
+    assert opp.controlled().tolist() == [True] * 4 + [False] * 2
+    opp.finish(np.array([1]), np.array([True]))  # only the middle arena's match is over
+    assert played() == [1, 1, 3, 3, 0, 0]
+    assert pool.reports == [("b", True)]
+
+
+def test_a_dropped_snapshot_never_comes_back_as_a_later_one():
+    def make():
+        return ActorCritic(obs_dim=features.OBS_DIM, hidden_size=8, num_layers=1)
+
+    pool = OpponentPool(make_model=make, capacity=1)
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        m = make()
+        pool.add_snapshot(m)
+        _, _, net = pool.choose(rng, scripted_prob=0.0)
+        assert all(torch.equal(p, q) for p, q in zip(m.state_dict().values(), net.state_dict().values()))

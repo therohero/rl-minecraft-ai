@@ -44,7 +44,7 @@ from env import CHECKPOINT_DIR, DEFAULT_SIM_BINARY, SelfPlayArenaEnv
 from frame_stack import FrameStacker
 from logging_setup import get_logger, paint
 from metrics import MetricsWriter
-from opponents import OpponentPool, benchmark_slot_mask, opponent_slot_mask
+from opponents import MatchOpponents, OpponentPool, opponent_slot_mask
 from ppo_agent import ActorCritic, RolloutBuffer, ppo_update
 
 log = get_logger(__name__)
@@ -1083,9 +1083,7 @@ def main():
         if not args.fresh:
             pool.load()
         learner_slots = opponent_slot_mask(num_slots // env.players_per_arena, env.players_per_arena, args.opponent_fraction)
-        bench_slots = benchmark_slot_mask(num_slots // env.players_per_arena, env.players_per_arena, args.opponent_fraction)
         opp_idx = np.nonzero(~learner_slots)[0]
-        learner_mask_t = torch.as_tensor(learner_slots)
         n_opp_arenas = int(round((num_slots // env.players_per_arena) * args.opponent_fraction))
         if opp_idx.size:
             log.info(
@@ -1096,6 +1094,10 @@ def main():
             )
         else:
             log.info("opponent league disabled (--opponent-fraction 0) - pure self-play")
+        team_size = env.players_per_arena // 2
+        opponents = MatchOpponents(
+            pool, opp_rng, args.scripted_opponent_prob, n_opp_arenas, team_size, collect_model.zero_hidden, build_actions
+        )
         scripted_wins = 0
         scripted_matches = 0
 
@@ -1163,24 +1165,17 @@ def main():
                     obs = torch.as_tensor(stacker.reset(cur_obs_np) if stacker else cur_obs_np)
                     hidden = collect_model.zero_hidden(num_slots)
                     episode_return[:] = 0.0
+                    opponents.restart()
 
-            # Pick this iteration's opponent (shared by every opponent arena).
-            if opp_idx.size:
-                opp_kind, opp_net = pool.choose(opp_rng, args.scripted_opponent_prob)
-            else:
-                opp_kind, opp_net = "none", None
-            iter_learner = learner_slots if opp_kind != "none" else np.ones(num_slots, dtype=bool)
-            iter_mask_t = learner_mask_t if opp_kind != "none" else None
+            # Slots the live policy plays for the whole rollout; only these train.
+            trained_slots = np.ones(num_slots, dtype=bool)
 
             # The LSTM state entering this rollout is what truncated BPTT
-            # replays from; the opponent net carries its own state, freshly
-            # zeroed since a new opponent is drawn every iteration.
+            # replays from.
             buf.set_init_hidden(hidden)
-            opp_hidden = opp_net.zero_hidden(opp_idx.size) if opp_kind == "net" else None
 
             episode_returns: list = []
             wins = matches = scripted_w = scripted_m = env_steps = 0
-            net_w = net_m = 0
 
             for _ in range(args.rollout_len):
                 # Locked so a concurrent --pipeline-rollout weight sync
@@ -1190,18 +1185,17 @@ def main():
                     act_out = collect_model.act(obs, hidden)
                 actions = build_actions(act_out, num_slots)
 
-                if opp_kind == "scripted":
-                    actions[opp_idx] = pool.scripted.actions(cur_obs_np[opp_idx])
-                elif opp_kind == "net":
-                    with torch.no_grad():
-                        opp_out = opp_net.act(obs[opp_idx], opp_hidden)
-                    actions[opp_idx] = build_actions(opp_out, opp_idx.size)
+                live_slots = np.ones(num_slots, dtype=bool)
+                if opp_idx.size:
+                    opp_actions = actions[opp_idx]
+                    opponents.act(obs[opp_idx], cur_obs_np[opp_idx], opp_actions)
+                    actions[opp_idx] = opp_actions
+                    live_slots[opp_idx] = ~opponents.controlled()
+                    trained_slots &= live_slots
 
                 next_obs_np, rewards, dones, info = env.step(actions)
                 env_steps += num_slots
                 hidden = _reset_hidden(act_out["hidden"], dones)
-                if opp_kind == "net":
-                    opp_hidden = _reset_hidden(opp_out["hidden"], dones[opp_idx])
 
                 buf.add(
                     obs=obs,
@@ -1217,19 +1211,19 @@ def main():
                 episode_return += rewards
                 if dones.any():
                     finished = np.nonzero(dones)[0]
-                    learner_finished = finished[iter_learner[finished]]
+                    learner_finished = finished[live_slots[finished]]
                     episode_returns.extend(episode_return[learner_finished].tolist())
                     episode_return[finished] = 0.0
                     matches += learner_finished.size
                     wins += int(np.count_nonzero(info["won"][learner_finished]))
-                    if opp_kind == "scripted":
-                        bench_finished = finished[bench_slots[finished]]
-                        scripted_m += bench_finished.size
-                        scripted_w += int(np.count_nonzero(info["won"][bench_finished]))
-                    elif opp_kind == "net":
-                        bench_finished = finished[bench_slots[finished]]
-                        net_m += bench_finished.size
-                        net_w += int(np.count_nonzero(info["won"][bench_finished]))
+                    # The learner's first slot in every opponent arena that just finished.
+                    ended = np.nonzero(dones[: n_opp_arenas * env.players_per_arena : env.players_per_arena])[0]
+                    if ended.size:
+                        won = np.asarray(info["won"])[ended * env.players_per_arena].astype(bool)
+                        vs_scripted = opponents.scripted_arenas()[ended]
+                        scripted_m += int(vs_scripted.sum())
+                        scripted_w += int(won[vs_scripted].sum())
+                        opponents.finish(ended, won)
 
                 if args.obs_noise > 0.0:
                     next_obs_np = next_obs_np + opp_rng.normal(
@@ -1238,13 +1232,12 @@ def main():
                 cur_obs_np = next_obs_np
                 obs = torch.as_tensor(stacker.push(next_obs_np, dones) if stacker else next_obs_np)
 
-            pool.report(net_w, net_m)
             with model_lock, torch.no_grad():
                 *_, last_value, _ = collect_model.forward(obs, hidden)
 
             return {
                 "last_value": last_value,
-                "iter_mask_t": iter_mask_t,
+                "iter_mask_t": None if trained_slots.all() else torch.as_tensor(trained_slots),
                 "curr_amp": curr_amp,
                 "episode_returns": episode_returns,
                 "wins": wins,
