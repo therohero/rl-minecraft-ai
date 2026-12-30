@@ -22,6 +22,10 @@ The repo is split into three top-level folders:
 | [`azalea-bot/`](azalea-bot/README.md) | the seam between a trained checkpoint and a live game: `inference_server.py` serves the exported policy over localhost HTTP, and `azalea_bot/` is a ready-made Rust Minecraft client (via the `azalea` crate) that drives the bot on a real server, with off-the-tick inference and a client-side legality guard. |
 | [`mod/`](mod/README.md) | a client-side **Fabric mod** (MC 26.4.1). `/fight` takes over with the trained policy (via `azalea-bot/inference_server.py`) - passive by default, `/fight target` to engage; `/fight train` also records the fight as a dataset (one file per fight), tagged with the kit auto-detected from your inventory (uhc / sword / axe, default sword). |
 
+Trained models, with their test results and weaknesses, are on the
+[releases page](https://github.com/therohero/rl-minecraft-ai/releases). Unpack one and
+start `run_bot` or `run_bot_mod` with `MODEL_DIR` set to its folder.
+
 ## Quickstart
 
 **1. Train** (builds the Rust sim, sets up `.venv/`, runs self-play; `Ctrl+C`
