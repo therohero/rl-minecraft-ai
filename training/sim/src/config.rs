@@ -638,7 +638,7 @@ pub struct RewardConfig {
     /// direction change, plus a quarter of it per tick each of the three is held.
     pub fidget_penalty: f32,
     /// Subtracted per jump off the ground, so a jump has to pay for itself (a
-    /// critical hit, a gap closed) instead of being a habit.
+    /// critical hit, a gap closed) instead of being a habit. Climbing a step is free.
     pub jump_penalty: f32,
     /// Human-likeness (default 0 = off): per-tick penalty times how one-sided
     /// the last few seconds of strafing were (0 = balanced or none, 1 = only one
