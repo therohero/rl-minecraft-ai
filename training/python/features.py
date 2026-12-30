@@ -21,6 +21,9 @@ import numpy as np
 CONTINUOUS_ACTION_DIM = 4
 # Binary actions: jump, attack, sprint, use_item, sneak
 BINARY_ACTION_DIM = 5
+BINARY_ACTION_ORDER = ["jump", "attack", "sprint", "use_item", "sneak"]
+# Pressed by their chance when playing, not when the chance passes 0.5 (see azalea-bot/README.md).
+SAMPLED_BUTTONS = ["jump"]
 # Item types (must match kit.rs) - width of the `inventory` observation block.
 ITEM_COUNT = 17
 # Status-effect types (must match effects.rs::EFFECT_COUNT) - width of the

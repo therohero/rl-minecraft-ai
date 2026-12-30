@@ -112,20 +112,26 @@ def load_policy(path: str, device: torch.device, frame_stack: int) -> ActorCriti
 # action selection
 # --------------------------------------------------------------------------
 
+_SAMPLED = [features.BINARY_ACTION_ORDER.index(name) for name in features.SAMPLED_BUTTONS]
+
+
 @torch.no_grad()
 def policy_actions(model: ActorCritic, obs: torch.Tensor, sample: bool, hidden=None):
     """`([n, ACTION_FLOATS_PER_SLOT] actions, new_hidden)` for the given
-    observation rows. `sample=False` takes the distribution's mode
-    (tanh(mean), logit>0, argmax) for a crisp, reproducible strength
-    measurement. `new_hidden` is `None` for the MLP head."""
+    observation rows. `sample=False` plays as the live server does: the
+    distribution's mode (tanh(mean), logit>0, argmax), except for the buttons in
+    `features.SAMPLED_BUTTONS`, which are drawn by their chance. `new_hidden` is `None` for the MLP head."""
     if sample:
         out = model.act(obs, hidden)
         new_hidden = out["hidden"]
     else:
         mean, _, binary_logits, slot_logits, _, new_hidden = model.forward(obs, hidden)
+        binary = (binary_logits > 0).to(mean.dtype)
+        for i in _SAMPLED:
+            binary[:, i] = torch.bernoulli(torch.sigmoid(binary_logits[:, i]))
         out = {
             "squashed_cont": torch.tanh(mean),
-            "binary_action": (binary_logits > 0).to(mean.dtype),
+            "binary_action": binary,
             "slot_action": slot_logits.argmax(dim=-1),
         }
     return build_actions(out, obs.shape[0]), new_hidden

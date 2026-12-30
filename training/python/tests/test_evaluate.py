@@ -4,7 +4,10 @@ checkpoints -> Elo table) is exercised by `smoke_train.py`.
 """
 
 import numpy as np
+import torch
 
+import evaluate
+import features
 from evaluate import _build_queue, bradley_terry_elo, discover_ladder, resolve_checkpoint
 
 
@@ -67,3 +70,24 @@ def test_resolve_checkpoint_accepts_path_or_bare_name(tmp_path):
     p.write_bytes(b"x")
     assert resolve_checkpoint(str(p), "/nonexistent") == str(p)
     assert resolve_checkpoint("latest.pt", str(tmp_path)) == str(p)
+
+
+class _FixedPolicy:
+    """Every button has the same chance, everywhere."""
+
+    def __init__(self, chance):
+        self.logit = float(np.log(chance / (1 - chance)))
+
+    def forward(self, obs, hidden=None):
+        n = obs.shape[0]
+        return (torch.zeros(n, features.CONTINUOUS_ACTION_DIM), None, torch.full((n, features.BINARY_ACTION_DIM), self.logit),
+                torch.zeros(n, features.HOTBAR_ACTION_DIM), None, None)
+
+
+def test_only_jump_is_pressed_by_its_chance():
+    torch.manual_seed(0)
+    first_button = features.CONTINUOUS_ACTION_DIM
+    actions, _ = evaluate.policy_actions(_FixedPolicy(0.25), torch.zeros(4000, features.OBS_DIM), sample=False)
+    pressed = actions[:, first_button : first_button + features.BINARY_ACTION_DIM].mean(0)
+    assert 0.2 < pressed[0] < 0.3
+    assert (pressed[1:] == 0).all()

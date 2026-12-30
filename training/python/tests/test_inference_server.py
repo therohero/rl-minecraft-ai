@@ -24,6 +24,8 @@ PYDIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_ROOT = os.path.dirname(os.path.dirname(PYDIR))
 EXPORT = os.path.join(PYDIR, "export_model.py")
 SERVER = os.path.join(REPO_ROOT, "azalea-bot", "inference_server.py")
+sys.path.insert(0, os.path.dirname(SERVER))
+import inference_server  # noqa: E402
 
 MIN_OBS = {
     "self_hp": 20.0,
@@ -151,3 +153,17 @@ def test_lstm_checkpoint_act_tolerates_a_garbled_state(tmp_path):
     with _Server(model_dir) as server:
         resp = server.act({**MIN_OBS, "lstm_state": {"h": [1.0, 2.0], "c": "not a list"}})
         assert len(resp["lstm_state"]["h"]) == 8
+
+
+def test_sampled_buttons_follow_their_chance_and_old_exports_keep_the_threshold():
+    handler = object.__new__(inference_server.PolicyHandler)
+    chances = torch.tensor([0.25, 0.25, 0.75, 0.0, 0.0])
+
+    def pressed(spec):
+        handler.spec = {"binary_action_threshold": 0.5, **spec}
+        flags = [handler._select_action(torch.zeros(4), torch.ones(4), chances, torch.ones(3))[1] for _ in range(2000)]
+        return {name: sum(f[name] for f in flags) / len(flags) for name in flags[0]}
+
+    new = pressed({"sampled_buttons": ["jump"]})
+    assert 0.2 < new["jump"] < 0.3 and new["attack"] == 0 and new["sprint"] == 1
+    assert pressed({})["jump"] == 0

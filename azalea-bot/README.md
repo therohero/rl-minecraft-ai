@@ -445,7 +445,12 @@ normalizes correctly.
 
 `inference_server.py` takes the policy's **deterministic mode** by default
 (`tanh(mean)` continuous, each binary head thresholded at 0.5, `argmax`
-held-slot). That is stable but predictable - a frozen policy is easy for a
+held-slot), except for the buttons in `spec.json`'s `sampled_buttons` (jump),
+which are pressed by their chance, as in training. A jump is right in a few ticks out of
+many, so its chance rarely passes 0.5: thresholded, the policy stayed stuck below a block
+(5% of its matches against a standing enemy were draws, 0 of 2205 with the chance).
+A model exported without that field is thresholded everywhere.
+The rest is stable but predictable - a frozen policy is easy for a
 human opponent to read. Pass `--sample` to instead draw every action from
 the trained distribution (`tanh(mean + std·noise)`, a Bernoulli per binary
 head, a categorical held-slot), which "uses the training more"; `--temperature`
