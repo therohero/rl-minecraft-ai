@@ -1,0 +1,4 @@
+name: FightRecorder
+version: 1
+main: FightRecorder
+api-version: '1.21'

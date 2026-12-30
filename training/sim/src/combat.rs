@@ -1,6 +1,6 @@
 //! Melee combat: vanilla's attack-charge damage scaling, its three hit
 //! types (sweep, critical, sprint) and the knockback each imparts, the
-//! 0.5 s hurt-invulnerability window, 180-deg shield blocking, the sweep
+//! 20-tick hurt-invulnerability window, 180-deg shield blocking, the sweep
 //! attack's area of effect, and per-weapon stats (sword / axe / pickaxe,
 //! Sharpness) including the axe's shield-disable.
 //!
@@ -10,6 +10,9 @@
 //! live in `projectile.rs`.
 
 pub const MAX_HP: f32 = 20.0;
+/// Vanilla `isSweepAttack`: no sweep at or above 2.5x the walk speed attribute
+/// of horizontal movement per tick.
+const SWEEP_MAX_MOVE_PER_TICK: f32 = 2.5 * crate::physics::WALK_ACCEL_PER_TICK;
 
 use crate::arena::StepEvents;
 use crate::blocks::BlockWorld;
@@ -20,7 +23,7 @@ use crate::player::{add_exhaustion, Player};
 use crate::terrain::Terrain;
 
 /// Which of vanilla's three melee hit types landed. `Sweep` is the default:
-/// no special condition (falling, sprinting) applied.
+/// no special condition (charged while falling or sprinting) applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitType {
     Sweep,
@@ -41,7 +44,7 @@ pub struct Armor {
 
 /// The stats of the weapon a melee hit is resolved with. When attribute
 /// swapping is in play this is the *previously* held weapon, not the one
-/// now in hand (see `arena::try_attack`).
+/// now in hand (see `resolve_melee`).
 #[derive(Debug, Clone, Copy)]
 pub struct Weapon {
     pub base_damage: f32,
@@ -168,26 +171,30 @@ pub fn resolve_attack(
     let combat = &cfg().combat;
 
     let strength = strength_scale(attacker.time_since_last_attack, weapon.recharge_seconds);
-    let mut damage = (weapon.base_damage + weapon.sharpness_bonus + attacker.effect_damage_add).max(0.0)
-        * damage_multiplier(strength);
+    let mut damage =
+        (weapon.base_damage + attacker.effect_damage_add).max(0.0) * damage_multiplier(strength);
 
-    // Vanilla crit: falling, not on the ground, not in water, not sprinting,
-    // and a nearly-full swing.
+    // Vanilla `Player.attack`: both special hits need a nearly-full swing, so
+    // a spam-clicked sprint hit is a plain weak hit with no extra knockback.
+    // A crit also needs to be falling, out of water and not sprinting.
+    let charged = strength > combat.charged_hit_threshold;
     let can_crit = attacker.vel_y < 0.0 && !attacker.on_ground && !attacker.in_water;
-    let hit_type = if attacker.sprinting {
+    let hit_type = if attacker.sprinting && charged {
         HitType::SprintKnockback
-    } else if can_crit && strength >= combat.crit_strength_threshold {
+    } else if can_crit && charged && !attacker.sprinting {
         damage *= combat.crit_damage_multiplier;
         HitType::Critical
     } else {
         HitType::Sweep
     };
+    // Enchantment damage scales linearly with charge and is not crit-boosted.
+    damage += weapon.sharpness_bonus * strength;
 
     let triggers_sweep = hit_type == HitType::Sweep
         && weapon.sweeps
         && attacker.on_ground
-        && strength > combat.sweep_strength_threshold
-        && attacker.dist_moved_last_tick < crate::physics::WALK_ACCEL_PER_TICK;
+        && charged
+        && attacker.dist_moved_last_tick < SWEEP_MAX_MOVE_PER_TICK;
 
     let mut damage = apply_armor_reduction(damage, target.armor);
 
@@ -233,7 +240,7 @@ pub(crate) fn weapon_for(base_item: Item, held: Item, sharpness: u32) -> Weapon 
     let (base, recharge, disables, sweeps) = match base_item {
         Item::Sword => (c.sword_base_damage, c.attack_recharge_seconds, false, true),
         Item::Axe => (c.axe_base_damage, c.axe_attack_recharge_seconds, true, false),
-        Item::Pickaxe => (c.pickaxe_base_damage, 0.5, false, false),
+        Item::Pickaxe => (c.pickaxe_base_damage, 1.0 / 1.2, false, false),
         // fist / bow / anything else
         _ => (1.0, 0.25, false, false),
     };
@@ -304,7 +311,10 @@ pub(crate) fn resolve_melee(
     let strength_time = players[i].time_since_last_attack;
     players[i].time_since_last_attack = 0.0;
 
-    let Some((tj, _)) = target else { return };
+    let Some((tj, _)) = target else {
+        ev[i].swing_waste = 1.0;
+        return;
+    };
 
     // Attribute swap (MC-28289): a same-tick slot switch makes the hit
     // resolve with the *previously* held item's damage / speed / traits.
@@ -316,7 +326,7 @@ pub(crate) fn resolve_melee(
         pos: players[i].pos,
         vel_y: players[i].vel.y,
         on_ground: players[i].on_ground,
-        sprinting: players[i].sprinting,
+        sprinting: players[i].sprint_hit_ready(),
         in_water: world.player_contact(players[i].pos).water,
         dist_moved_last_tick: players[i].dist_moved_last_tick,
         time_since_last_attack: strength_time,
@@ -328,13 +338,9 @@ pub(crate) fn resolve_melee(
     let target_state = players[tj].target_state();
     let result = resolve_attack(&attacker_state, &weapon, &target_state);
     ev[i].swept = result.hit_type == HitType::Sweep;
+    ev[i].swing_waste = 1.0 - strength_scale(strength_time, weapon.recharge_seconds);
 
-    // Vanilla: a sprint-attack ends your sprint - you re-press it for the
-    // next one (this is why W-tapping exists). Any landed hit costs 0.1
-    // exhaustion.
-    if result.hit_type == HitType::SprintKnockback {
-        players[i].sprinting = false;
-    }
+    // Any landed hit costs 0.1 exhaustion.
     add_exhaustion(&mut players[i], combat_cfg.attack_exhaustion);
 
     if same_team && !friendly_fire {
@@ -365,7 +371,10 @@ pub(crate) fn resolve_melee(
                 players[tj].burn_time_left = players[tj].burn_time_left.max(secs);
             }
             let (attacker, victim) = pair_mut(players, i, tj);
-            apply_knockback(attacker, victim, result.hit_type);
+            apply_knockback(attacker, victim, result.hit_type, refresh);
+            if refresh {
+                ev[i].full_hit_on = Some(tj);
+            }
         }
     }
 
@@ -405,53 +414,61 @@ pub(crate) fn resolve_melee(
     }
 }
 
-fn apply_knockback(attacker: &mut Player, target: &mut Player, hit_type: HitType) {
-    let dx = attacker.pos.x - target.pos.x;
-    let dz = attacker.pos.z - target.pos.z;
-    let dist = (dx * dx + dz * dz).sqrt();
-    if dist < 1e-4 {
+/// Vanilla `LivingEntity.knockback`: halve the target's velocity, then push it
+/// by `strength` along the unit direction `(dir_x, dir_z)`, plus a capped hop
+/// while it is grounded.
+fn push(target: &mut Player, strength: f32, dir_x: f32, dir_z: f32) {
+    let s = strength * (1.0 - target.armor.knockback_resistance).clamp(0.0, 1.0);
+    if s <= 0.0 {
         return;
     }
-    let kb = cfg().combat;
-    let nx = dx / dist;
-    let nz = dz / dist;
-    // Knockback enchant (sword): extra push along the same direction.
-    let horiz = kb.base_knockback + attacker.knockback as f32 * kb.knockback_enchant_per_level;
-    // Knockback Resistance (armour attribute): scales the whole impulse.
-    let resist = (1.0 - target.armor.knockback_resistance).clamp(0.0, 1.0);
-    target.vel.x = target.vel.x / 2.0 - nx * horiz * resist;
-    target.vel.z = target.vel.z / 2.0 - nz * horiz * resist;
+    target.vel.x = target.vel.x / 2.0 + dir_x * s;
+    target.vel.z = target.vel.z / 2.0 + dir_z * s;
     if target.on_ground {
-        target.vel.y = (target.vel.y / 2.0 + kb.base_knockback * resist).min(kb.knockback_vertical_cap);
-        target.on_ground = false;
-    }
-    if hit_type == HitType::SprintKnockback {
-        let fwd = attacker.forward();
-        target.vel.x += fwd.x * kb.sprint_knockback_bonus * resist;
-        target.vel.z += fwd.z * kb.sprint_knockback_bonus * resist;
-        target.vel.y += kb.sprint_knockback_vertical_bonus * resist;
-        target.on_ground = false;
-        attacker.vel.x *= 0.6;
-        attacker.vel.z *= 0.6;
-        attacker.sprinting = false;
+        target.vel.y = (target.vel.y / 2.0 + s).min(cfg().combat.knockback_vertical_cap);
     }
 }
 
-fn apply_sweep_knockback(attacker: &mut Player, target: &mut Player) {
+/// A melee hit's knockback, as vanilla's two separate pushes: the base one
+/// away from the attacker (only for a hit that opened a new hurt window), then
+/// the sprint / Knockback-enchant one along the attacker's *facing*, which also
+/// slows the attacker and ends their sprint (hence W-tapping, see
+/// [`Player::sprint_hit_ready`]).
+fn apply_knockback(attacker: &mut Player, target: &mut Player, hit_type: HitType, full_hit: bool) {
+    let c = &cfg().combat;
+    let dx = target.pos.x - attacker.pos.x;
+    let dz = target.pos.z - attacker.pos.z;
+    let dist = (dx * dx + dz * dz).sqrt();
+    if full_hit && dist > 1e-4 {
+        push(target, c.base_knockback, dx / dist, dz / dist);
+    }
+    let mut extra = attacker.knockback as f32 * c.knockback_enchant_per_level;
+    if hit_type == HitType::SprintKnockback {
+        extra += c.sprint_knockback_bonus;
+    }
+    if extra > 0.0 {
+        let fwd = attacker.forward();
+        push(target, extra, fwd.x, fwd.z);
+        attacker.vel.x *= 0.6;
+        attacker.vel.z *= 0.6;
+        attacker.sprinting = false;
+        attacker.sprint_spent = true;
+    }
+    // Both pushes see the pre-hit ground state; the hop lifts off after them.
+    if target.vel.y > 0.0 {
+        target.on_ground = false;
+    }
+}
+
+fn apply_sweep_knockback(attacker: &Player, target: &mut Player) {
     let dx = target.pos.x - attacker.pos.x;
     let dz = target.pos.z - attacker.pos.z;
     let dist = (dx * dx + dz * dz).sqrt();
     if dist < 1e-4 {
         return;
     }
-    let resist = (1.0 - target.armor.knockback_resistance).clamp(0.0, 1.0);
-    let s = cfg().combat.sweep_knockback * resist;
-    let nx = dx / dist;
-    let nz = dz / dist;
-    target.vel.x = target.vel.x / 2.0 + nx * s;
-    target.vel.z = target.vel.z / 2.0 + nz * s;
-    if target.on_ground {
-        target.vel.y = (target.vel.y / 2.0 + s).min(cfg().combat.knockback_vertical_cap);
+    push(target, cfg().combat.sweep_knockback, dx / dist, dz / dist);
+    if target.vel.y > 0.0 {
         target.on_ground = false;
     }
 }
@@ -547,21 +564,67 @@ mod tests {
     fn knockback_enchant_adds_push_and_resistance_removes_it() {
         let plain = {
             let (mut a, mut t) = knockback_pair(0, 0.0);
-            apply_knockback(&mut a, &mut t, HitType::Sweep);
+            apply_knockback(&mut a, &mut t, HitType::Sweep, true);
             t.vel.z.abs()
         };
         let enchanted = {
             let (mut a, mut t) = knockback_pair(2, 0.0);
-            apply_knockback(&mut a, &mut t, HitType::Sweep);
+            apply_knockback(&mut a, &mut t, HitType::Sweep, true);
             t.vel.z.abs()
         };
         let resisted = {
             let (mut a, mut t) = knockback_pair(2, 1.0); // full resistance
-            apply_knockback(&mut a, &mut t, HitType::Sweep);
+            apply_knockback(&mut a, &mut t, HitType::Sweep, true);
             t.vel.z.abs()
         };
         assert!(enchanted > plain, "Knockback II pushes harder: {enchanted} vs {plain}");
         assert!(resisted < 1e-6, "full Knockback Resistance cancels the push: {resisted}");
+    }
+
+    #[test]
+    fn a_sprint_hit_needs_a_charged_swing() {
+        let sword = weapon_for(Item::Sword, Item::Sword, 0);
+        let hit = |charge_seconds: f32| {
+            let a = AttackerState { sprinting: true, time_since_last_attack: charge_seconds, ..atk() };
+            resolve_attack(&a, &sword, &tgt()).hit_type
+        };
+        assert_eq!(hit(crate::player::FULLY_CHARGED), HitType::SprintKnockback);
+        assert_eq!(hit(0.1), HitType::Sweep, "a spam-clicked sprint hit is a plain weak hit");
+    }
+
+    #[test]
+    fn sharpness_scales_with_charge_and_ignores_the_crit_multiplier() {
+        let bare = Armor { points: 0.0, toughness: 0.0, protection_epf: 0.0, knockback_resistance: 0.0 };
+        let target = TargetState { armor: bare, ..tgt() };
+        let damage = |a: &AttackerState, sharp| {
+            resolve_attack(a, &weapon_for(Item::Sword, Item::Sword, sharp), &target).full_damage
+        };
+        let bonus = |a: &AttackerState| damage(a, 3) - damage(a, 0);
+        let falling = AttackerState { on_ground: false, vel_y: -0.2, ..atk() };
+        assert!((damage(&falling, 0) - 7.0 * 1.5).abs() < 1e-4, "it is a crit");
+        assert!((bonus(&atk()) - 2.0).abs() < 1e-4);
+        assert!((bonus(&falling) - 2.0).abs() < 1e-4);
+        // Half charge -> half the bonus.
+        let half = AttackerState { time_since_last_attack: 0.625 * 0.5 - 0.025, ..atk() };
+        assert!((bonus(&half) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn sprint_knockback_is_a_second_push_with_a_capped_hop() {
+        let (mut a, mut t) = knockback_pair(0, 0.0); // attacker faces +z, at the target
+        t.on_ground = true;
+        a.sprinting = true;
+        apply_knockback(&mut a, &mut t, HitType::SprintKnockback, true);
+        assert!((t.vel.z - (0.4 / 2.0 + 0.5)).abs() < 1e-5, "{}", t.vel.z);
+        assert!((t.vel.y - 0.4).abs() < 1e-5, "hop is capped: {}", t.vel.y);
+        assert!(!t.on_ground && !a.sprinting);
+    }
+
+    #[test]
+    fn a_hit_inside_the_hurt_window_has_no_base_knockback() {
+        let (mut a, mut t) = knockback_pair(0, 0.0);
+        apply_knockback(&mut a, &mut t, HitType::Sweep, false);
+        assert_eq!(t.vel, Vec3::ZERO);
     }
 
     #[test]

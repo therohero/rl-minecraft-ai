@@ -75,14 +75,15 @@ each death or kill - so every file is exactly one fight. `obs` is the
 defaults to `<game dir>/rl-datasets` (override in config).
 
 The **last** line of each file is an outcome record with no `obs` key:
-`{t, outcome, reason, self_hp_end, enemy_hp_end, opponent, server, match}`.
+`{t, outcome, reason, self_hp_end, enemy_hp_end, opponent, server, match, wire_version}`.
 `outcome` is `win` (target down while we were alive), `loss` (we died), or
 `unknown` (ended by hand / disengaged / dimension change).
 `train_from_episodes.py` uses it for the terminal win/loss reward and the
-final-tick HP deltas instead of guessing from the observation stream; the
-same fields (plus `episode`, `ticks`, timestamps) are copied into the
-`manifest.jsonl` line. Older datasets without the record still fall back to
-the guess.
+final-tick HP deltas; the same fields (plus `episode`, `ticks`, timestamps)
+are copied into the `manifest.jsonl` line. `wire_version` says which
+observation layout the fight was recorded with: `train_from_episodes.py` skips
+fights from another version, and ones without it (recorded by an older mod, or
+the game closed mid-fight).
 
 `/fight train` only **collects data** - it does not change the model while
 you play. The message it prints on start/stop points at the file and the
@@ -97,7 +98,7 @@ command below.
 
 `run_train_mod.sh` runs `training/python/train_from_episodes.py`: it
 reconstructs a per-tick reward from the observation stream (damage dealt −
-damage taken, ±win/loss, mirroring `training/sim/src/arena.rs`; pass `--approach-per-block` / `--aim-bonus` after `--` to mirror the sim's opt-in shaping if you trained with it - rebuilt from the ping-lagged observed enemy position, so approximate; the sim's `draw_penalty` isn't mirrored since the mod logs no draw outcome), then does a
+damage taken, ±win/loss, mirroring `training/sim/src/arena.rs`; pass `--approach-per-block` / `--aim-bonus` after `--` to mirror the sim's opt-in shaping if you trained with it - rebuilt from the ping-lagged observed enemy position, so approximate; the sim's `draw_penalty` isn't mirrored since the mod logs no draw outcome; `--turn-penalty` / `--turn-jerk-penalty` / `--aim-error-penalty` mirror the human-likeness terms), then does a
 few epochs of **advantage-weighted regression** on top of the current
 checkpoint - a gentle nudge toward what worked in *real* fights, on
 *real*-server observations. The previous checkpoint is kept as
@@ -150,8 +151,8 @@ mode / a dimension change all pause the loop and stop recording):
 5. In `train` mode, `EpisodeRecorder` streams `{t, kit, target, obs,
    action}` to the current `session-*-e<N>.jsonl`; each death / kill /
    disengage / dimension change closes that file with a
-   `{t, outcome, reason, self_hp_end, enemy_hp_end, opponent, server, match}`
-   record and rolls to `-e<N+1>`.
+   `{t, outcome, reason, self_hp_end, enemy_hp_end, opponent, server, match,
+   wire_version}` record and rolls to `-e<N+1>`.
 
 `ActionApplier` is deliberately lighter than `azalea_bot`'s guard in the
 places a real vanilla client already covers (jump-on-ground, the hunger cost
@@ -170,8 +171,9 @@ framerate instead of stepping 20×/s; the plan always lands in full before
 the tick's movement packet. So every rotation the server sees is an integer
 multiple of the mouse-count quantum with bounded velocity/acceleration and
 per-tick noise. On top of the real attack cooldown, `tryAttack` adds a jittered
-minimum click gap and a `max_cps` ceiling. Hit legality is unchanged (reach,
-a 14° facing cone, block line-of-sight, aim-settle). A buried kit item is
+minimum click gap and a `max_cps` ceiling. A hit needs the view ray to enter
+the target's hitbox within `reach` of the eyes with no block in front (the
+vanilla rule, same as the sim), after the aim has settled. A buried kit item is
 hotkeyed into the hotbar via the player's own always-open (`syncId 0`)
 screen handler - the same `SWAP` click a vanilla client sends when you drag
 an item onto a number key - rate-limited by `hotkey_swap_min_gap_ticks`.
@@ -180,8 +182,9 @@ an item onto a number key - rate-limited by `hotkey_swap_min_gap_ticks`.
 `GET /spec` on a daemon thread at fight start and falls back to
 `Spec.DEFAULT` (the sim defaults) until it arrives. A respawn hands the
 client a fresh player entity, so the guard's low-pass and the
-reconstructed timers are reset when the entity instance changes (and that
-same instance swap is itself read as a death).
+reconstructed timers are reset when the entity instance changes. That swap is
+read as a death, unless the dimension changed with it (a portal), which ends
+the episode as `unknown`.
 
 ## Configuration
 
@@ -194,10 +197,10 @@ max_yaw_deg_per_tick      = 80
 max_pitch_deg_per_tick    = 60
 reach                     = 3.0
 rotation_smoothing        = 0.7    # 1.0 = no smoothing, lower = softer accel onto target
-aim_jitter_deg            = 0.4    # per-tick gaussian "hand tremor" mixed into rotation
+aim_jitter_deg            = 0.2    # per-tick gaussian "hand tremor" mixed into rotation
 aim_settle_deg            = 50     # hold the attack one tick after a turn bigger than this
 min_sneak_hold_ticks      = 3      # debounce: min ticks a sneak state is held before flipping
-require_line_of_sight     = true   # don't attack through a wall even if in reach + facing cone
+require_line_of_sight     = true   # don't attack through a wall even if in reach
 hotkey_swap_min_gap_ticks = 10     # min ticks between buried-item inventory swaps
 hud_enabled               = true   # small on-screen mode/kit/target/latency readout while fighting
 fight_through_death       = false  # keep fighting after death (also /fight stopfightingtoggle)
@@ -206,6 +209,12 @@ engage_range              = 0      # /fight target auto max distance (blocks); 0
 death_teleport_blocks     = 8      # a 1-tick position jump this far reads as a death
 death_hp_floor            = 4      # HP at/below this then instantly restored reads as a death
 disengage_ticks           = 100    # end the episode after the target has been gone this many ticks
+mouse_sensitivity         = -1     # -1 = use your in-game setting; else 0..1
+max_yaw_accel_deg         = 18     # virtual-mouse acceleration cap (deg/tick^2) - no instant flicks
+max_pitch_accel_deg       = 14
+aim_latency_ticks         = 0      # extra reaction lag in ticks
+max_cps                   = 12     # click-rate ceiling on top of the real attack cooldown
+click_jitter_ms           = 25     # random spread on the minimum click gap
 ```
 
 ## Build & run
@@ -246,10 +255,11 @@ only ever loaded reflectively behind `FabricLoader.isDevelopmentEnvironment()`
 
 `SelfTest` is the mod's answer to `smoke_train.py`: a tick-driven state
 machine that sets up the test world, equips the sword kit, spawns a dummy,
-runs `/fight train` against it for 200 ticks, then asserts on the observation
+turns 110° away from it, runs `/fight train` against it for 200 ticks, then asserts on the observation
 stream (built every tick, no NaNs), the applied actions, the `ClientGuard`
 invariants (peak CPS within cap, every applied rotation an integer mouse-count
-multiple), aim convergence, and the dataset the recorder wrote (episode file
+multiple), aim convergence (it has to turn back onto the dummy, so a mirrored
+observation fails), and the dataset the recorder wrote (episode file
 with a trailing outcome record, manifest appended). It prints `PASS` / `FAIL`
 / `SKIP` per assertion and writes `<game dir>/rl-debug/selftest-<stamp>.json`.
 
@@ -268,7 +278,15 @@ Run it unattended with `-Drl.minecraft.ai.debug.autorun=selftest` (or
 `RL_DEBUG_AUTORUN=selftest`, plus `RL_DEBUG_LOG=verbose` for the tick log):
 the harness opens vanilla's test-world screen, clicks *Create New World*,
 waits for the join, runs the selftest and `halt()`s the client with exit
-code 0 (all pass) or 1. Needs a working display for `runClient`.
+code 0 (all pass) or 1. On Linux it can run without a visible window, inside
+headless [cage](https://github.com/cage-kiosk/cage) (with Xwayland):
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
+  RL_DEBUG_AUTORUN=selftest cage -- ./gradlew runClient
+```
+
+cage may not pass the exit code on, so check `pass` in the result file.
 
 Known gaps (solo-only limits, not bugs): the dummy is a client-side entity
 the server can't see, so a hit never lands - `cps_within_cap` only checks the
@@ -333,11 +351,14 @@ The observation is a best-effort port of
 `training/sim/src/observation.rs`) - keep the three in sync when the wire
 format changes. A live server has no equivalent for some sim-only fields:
 
-- `time_left` is pinned to the match length, `self_dist_from_center` uses the
-  spec's arena radius - so the normalised feature at least lands in range.
-- `self_ground_height` is the absolute surface Y, exactly as `azalea_bot`
-  reports it - off-distribution on tall terrain but consistent between the two
-  clients.
+- `time_left` is pinned to the match length and `self_dist_from_center` to 0.5
+  (a server has no arena centre).
+- Heights are relative to the ground under you: `self_ground_height` is 0 and
+  other players' `ground_height` is the difference, clamped to the trained range.
+- Other players' velocity is how far they moved last tick, with the sim's
+  friction applied - servers only send real velocity on knockback.
+  `self_vel_y` is shifted by the one gravity step the sim applies earlier.
+- `self_hurt` counts the 20-tick invulnerability window, not the 10-tick red flash.
 
 Everything else is read straight off live client state, including
 `self_shield_disabled` (the real item-cooldown manager), `self_mining`

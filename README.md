@@ -51,9 +51,11 @@ stops it after saving `training/checkpoints/latest.pt`):
   .\run_bot.ps1 [ip] [port] [username] [inference_url] [mc_version] [auth]
   ```
 
-  The `run_bot` scripts export + start the inference server themselves (or
-  reuse one already up), then build and run `azalea_bot`. See
-  [`azalea-bot/README.md`](azalea-bot/README.md) for auth and other-version
+  The `run_bot` scripts export the model (when there is none yet, or training
+  has saved a newer checkpoint) and start the inference server themselves (or
+  reuse one already up, without exporting), then build and run `azalea_bot`. See
+  [`azalea-bot/README.md`](azalea-bot/README.md) for playing another model
+  (`MODEL_DIR`), auth and other-version
   (ViaProxy) details.
 
 **3. (optional) Fine-tune on live fights.** `/fight train` in the mod records
@@ -78,9 +80,12 @@ pins `nightly-2025-09-15`. rustup picks that up on its own.
 (`training/python/ensure_deps.py`, called by every `run*` script) picks the
 `torch` wheel that matches the machine: the CUDA build if an NVIDIA GPU is
 visible (`nvidia-smi` or `/proc/driver/nvidia`), otherwise the slim
-CPU-only build (~200 MB vs ~3.5 GB). It also *re-syncs* on later runs - move
+CPU-only build (~200 MB vs ~3.5 GB). Versions from 2.16 on are excluded: they
+dropped the function the model export uses. It also *re-syncs* on later runs - move
 the repo to a GPU box and the next `./run.sh` swaps in the CUDA wheel;
-move it back and it swaps in the CPU one and frees the space. Force a
+move it back and it swaps in the CPU one and frees the space. A pre-RTX card
+(GTX 10-series and older) gets the `cu126` build, the last one that still
+supports it. Force a
 choice with `RL_TORCH_BACKEND=cpu` or `=cuda`. The trainer / inference
 server still pick the actual compute device at runtime (`--device auto` by
 default - CUDA/ROCm, Apple MPS, Intel XPU, DirectML, else CPU; see
@@ -221,6 +226,7 @@ definition.
   `sim/src/observation.rs`), shared-policy control *is* self-play - no
   separate opponent process. An opponent league (`opponents.py`) mixes in
   frozen past snapshots and a fixed scripted bot for a fraction of arenas
+  (each arena keeps its opponent for a whole match)
   so training doesn't converge to something only a mirror of itself can't
   punish.
 
@@ -242,7 +248,7 @@ definition.
 
 ### The observation, in four places
 
-The feature vector the policy sees must be byte-identical wherever it's
+The feature vector the policy sees must mean the same thing wherever it's
 built. It is defined in four files that have to stay in lockstep:
 
 | file | role |
@@ -252,12 +258,21 @@ built. It is defined in four files that have to stay in lockstep:
 | `azalea-bot/azalea_bot/src/main.rs` (`build_observation`) | reconstructs the same fields from live `azalea` client state |
 | `mod/src/client/java/rl/minecraft/ai/client/obs/ObservationBuilder.java` | the Java port of `build_observation` for the Fabric mod |
 
-`sim/src/protocol.rs::WIRE_VERSION` is bumped on any incompatible layout
-change; `env.py` carries the matching constant and the sim drops datagrams
-whose version doesn't match. The `Hello` handshake sends every
+`sim/src/protocol.rs::WIRE_VERSION` is bumped on any incompatible layout or
+meaning change (v10 fixed a mirrored enemy direction; checkpoints from before
+it are refused and need retraining). `features.py` and the mod's
+`EpisodeRecorder.java` carry the same number; the sim drops datagrams whose
+version doesn't match. The `Hello` handshake sends every
 normalization constant and the full resolved `SimConfig`, so the Python
 side never hand-copies a value, and `spec.json` carries the same set
 downstream to the live bots.
+
+A real server has no equivalent for a few sim fields, so both live clients
+convert them the same way: `time_left` is the full match length,
+`self_dist_from_center` a fixed 0.5, ground heights are relative to the
+ground under the bot (`self_ground_height` is 0), and velocities are converted
+to the sim's convention. Other players' velocity is measured from their
+movement, because servers only send it on knockback.
 
 ### One training update, end to end
 
@@ -327,9 +342,10 @@ other players is latency-delayed and occlusion-limited. `--frame-stack N`
 the same MLP gets a short history at `N`x the input width, with no
 recurrent state and no change to the PPO update. A slot's history is
 cleared the tick its match ends. `evaluate.py` picks the depth up from
-the candidate checkpoint. The live inference bridges (`azalea-bot`, `mod`)
-build a single frame and don't stack yet, so `export_model.py` refuses an
-`N>1` checkpoint - train the deployable policy with `--frame-stack 1`.
+the candidate checkpoint. Live, `azalea_bot` keeps the same history and can
+play an `N>1` checkpoint; the mod doesn't stack yet, so train with
+`--frame-stack 1` if you want to use `/fight`. A checkpoint that combines
+`--frame-stack` with `--lstm` can't be exported.
 
 ### LSTM policy head (`--lstm`)
 
@@ -348,6 +364,37 @@ recurrent `(h, c)` state between ticks as an `lstm_state` field on the
 `azalea-bot/README.md`'s "Recurrent (`--lstm`) checkpoints" section for the
 wire contract).
 
+### Exploiter league
+
+A policy always has a hole that none of its practice opponents found, and a person
+finds it in a few fights. `league.py` looks for those holes: it trains an
+*exploiter* whose only opponent is the frozen main policy, adds it to
+`<checkpoint-dir>/exploiters/`, trains the main policy against all exploiters so far
+(the ones that still win come up most), and repeats.
+
+```bash
+python training/python/league.py --checkpoint-dir runs/x --cycles 5 -- --num-arenas 256 --reward-win 2
+```
+
+`runs/x/latest.pt` has to be a policy that can already fight. Everything after `--`
+goes to `train.py`. Exploiters train without the human-likeness penalties.
+
+### Practising against a copy of a person
+A person fights in ways no scripted bot or exploiter does. Their playstyle can be
+turned into a training opponent:
+
+1. **Record.** `training/fight-recorder/build.sh <server folder>` builds a small plugin for
+   a Paper 1.21.11 server. It writes both players' position, view, keys, health and
+   every hit, 20 times a second, to `plugins/FightRecorder/<time>.csv`.
+2. **Copy.** `clone_player.py --player <name> --out copy.pt <csv files>` trains a policy that
+   presses the same keys and turns the same way. Half an hour of varied fights is a good
+   start; with a few minutes it gets lost in situations the person never was in.
+3. **Let the copy practise** (needed with little data, or it just loses). Put `copy.pt` in
+   a new checkpoint folder as `latest.pt` and train it against the bot with
+   `--style-checkpoint copy.pt`, which punishes drifting away from the person's
+   style (`--style-coef` says how strictly).
+4. **Train the bot** with the result in its `--pinned-opponents` folder.
+
 ### Reward shaping (opt-in)
 
 The base reward (damage dealt − damage taken, ±win/loss) is nearly silent for
@@ -361,6 +408,34 @@ farmed by oscillating), and `--reward-draw-penalty` charges an equal-HP
 timeout. Start small, e.g. `--reward-approach-per-block 0.05
 --reward-aim-bonus 0.05 --reward-draw-penalty 2`. `train_from_episodes.py`
 mirrors the two potentials (`--approach-per-block`, `--aim-bonus`).
+
+To make fights less one-sided, `--reward-combo-bonus` pays extra for each
+further hit in a row landed without being hit back (and costs the victim the
+same). The scripted opponents in the league fight in six styles (basic,
+comboing, critting, hit-selecting, punish-critting and standing idle), and most also with
+five strafe habits (their own, always right, always left, the same way as the enemy,
+or the opposite way).
+
+Seven more flags, also off by default, push toward human-looking behaviour:
+`--reward-turn-penalty` (per radian the crosshair moves, so spinning costs),
+`--reward-turn-jerk-penalty` (per radian the turn rate changes, so shaking
+costs), `--reward-aim-error-penalty` (per tick, scaled by the angle to the
+nearest enemy), `--reward-swing-waste-penalty` (per swing that misses or is
+thrown uncharged) and `--reward-fidget-penalty` (per press or release of jump,
+sneak or use and per strafe or hotbar change, and a little for holding them).
+`--reward-jump-penalty` makes each jump cost something, and
+`--reward-strafe-bias-penalty` makes always strafing to the same side cost
+something. `--mirror-coef` (e.g. 0.2) goes with that one: it is not a reward but
+a loss that makes the policy act the same with left and right swapped (except with the
+enemy behind it, where that would stop it from turning around). Add the fidget and jump
+penalties only once a policy can fight (resume with them): from a random start
+they teach it to stand still. `train_from_episodes.py` mirrors only the first
+three.
+
+`--attack-reach` changes the melee reach (default 3.0, like vanilla and the live
+bot). Only lower it for a server where the live bot needs
+`AZALEA_GUARD_REACH_MARGIN`: a policy hovers at the edge of the reach it trained
+with, so with a shorter one live its swings are blocked.
 
 ### Terrain curriculum
 
@@ -408,6 +483,12 @@ its yaw turns toward the enemy (a real tracker is ~100%, a constant spinner
 ~50%), whether it attacks with the enemy dead ahead in reach, and its mean
 yaw. No sim or server needed; `--sample` uses sampled actions instead.
 
+`python training/python/probe_human.py` measures the same thing in real sim
+matches against the scripted bot: how often it faces its enemy, full spins per
+minute, aim shake, how many swings are on target, and how much it jumps, sneaks,
+right-clicks and flips its strafe direction, and how many hits belong to a combo, with pass/fail limits
+and the scripted bot's own numbers as a reference.
+
 ### Two transports, on purpose
 
 | link | transport | why |
@@ -419,7 +500,7 @@ yaw. No sim or server needed; `--sample` uses sampled actions instead.
 
 The policy trains in a sim that is vanilla-*shaped*, not vanilla-*exact*,
 so its raw output can be physically impossible for a real client (a
-170°/tick aim snap, an attack six blocks away or through a wall, a
+shaky or snapping aim, an attack six blocks away or through a wall, a
 machine-gun click rate, a mid-air jump). A modern anticheat flags exactly
 those. Both live bridges rewrite every action to stay inside what a legit
 vanilla client can do - rotation rate-limited, low-pass smoothed,
@@ -464,6 +545,7 @@ decode (`features.observation_to_row`) against training's vectorized one
 
 ## License
 
-GPL-3.0-only - see [`LICENSE`](LICENSE). `azalea-bot/vendor/azalea-physics` is
-a vendored copy of [azalea](https://github.com/azalea-rs/azalea)'s physics
-crate and stays under its own MIT license (see the `LICENSE` file there).
+GPL-3.0-only - see [`LICENSE`](LICENSE). `azalea-bot/vendor/` holds
+vendored copies of [azalea](https://github.com/azalea-rs/azalea)'s physics and
+client crates, which stay under their own MIT license (see the `LICENSE` files
+there).

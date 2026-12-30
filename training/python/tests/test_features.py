@@ -242,3 +242,9 @@ def test_yaw_pitch_expand_to_unit_sin_cos_pairs():
     assert row[6] == pytest.approx(math.sin(-0.4))
     assert row[7] == pytest.approx(math.cos(-0.4))
     assert row[4] ** 2 + row[5] ** 2 == pytest.approx(1.0)
+
+
+def test_a_checkpoint_from_an_older_observation_version_is_refused():
+    features.require_current_obs({"wire_version": features.WIRE_VERSION}, "new.pt")
+    with pytest.raises(ValueError, match="retrained"):
+        features.require_current_obs({"obs_dim": features.OBS_DIM}, "old.pt")

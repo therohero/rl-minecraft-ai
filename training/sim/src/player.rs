@@ -104,6 +104,9 @@ pub struct Player {
     pub time_since_last_attack: f32,
     pub time_since_damage: f32,
     pub sprinting: bool,
+    /// The server no longer counts this player as sprinting, see
+    /// [`Player::sprint_hit_ready`].
+    pub(crate) sprint_spent: bool,
     pub sneaking: bool,
     /// `jump` held this tick - `integrate` reads it for swim-up.
     jump_held: bool,
@@ -189,6 +192,7 @@ impl Player {
             time_since_last_attack: FULLY_CHARGED,
             time_since_damage: FULLY_CHARGED,
             sprinting: false,
+            sprint_spent: false,
             sneaking: false,
             jump_held: false,
             shield_time: 0.0,
@@ -222,6 +226,14 @@ impl Player {
         }
     }
 
+    /// Whether a hit now counts as a sprint hit. A sprint hit ends the sprint on
+    /// the server, but a client that keeps holding W restarts it before it
+    /// reports the change, so the server is never told. It counts again only
+    /// after the sprint really stopped for a tick: the W-tap or S-tap.
+    pub(crate) fn sprint_hit_ready(&self) -> bool {
+        self.sprinting && !self.sprint_spent
+    }
+
     /// Reset every per-match field: drop the player at `pos` facing `yaw`
     /// with a full HP bar and the kit `l`.
     pub(crate) fn respawn(&mut self, pos: Vec3, yaw: f32, l: &Loadout) {
@@ -235,6 +247,7 @@ impl Player {
         self.time_since_last_attack = FULLY_CHARGED;
         self.time_since_damage = FULLY_CHARGED;
         self.sprinting = false;
+        self.sprint_spent = false;
         self.sneaking = false;
         self.jump_held = false;
         self.food = MAX_FOOD;
@@ -673,6 +686,10 @@ pub(crate) fn apply_input(p: &mut Player, action: &Action) {
 
     let mut move_x = clamp(action.move_x, -1.0, 1.0);
     let mut move_z = clamp(action.move_z, -1.0, 1.0);
+    if cfg().movement_keys {
+        move_x = key(move_x);
+        move_z = key(move_z);
+    }
     let input_len = (move_x * move_x + move_z * move_z).sqrt();
     if input_len > 1.0 {
         move_x /= input_len;
@@ -685,6 +702,7 @@ pub(crate) fn apply_input(p: &mut Player, action: &Action) {
         && !busy
         && move_z > cfg().sprint_forward_threshold
         && p.food > c.min_food_to_sprint;
+    p.sprint_spent &= p.sprinting;
 
     let mut accel = if p.on_ground {
         if p.sprinting {
@@ -721,6 +739,14 @@ pub(crate) fn apply_input(p: &mut Player, action: &Action) {
     }
 
     p.time_since_last_attack += DT;
+}
+
+/// Movement input below this presses no key (both live clients' dead zone).
+pub(crate) const MOVE_DEAD_ZONE: f32 = 0.25;
+
+/// An analog movement input as a key press: -1, 0 or 1.
+pub(crate) fn key(input: f32) -> f32 {
+    if input.abs() > MOVE_DEAD_ZONE { input.signum() } else { 0.0 }
 }
 
 /// The held-slot action: `0..HOTBAR_SLOTS` selects a physical slot;

@@ -84,7 +84,12 @@ import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
-import torch
+
+# The policy is tiny and answers one observation at a time, so more threads only
+# burn CPU. This has to be set before torch loads: torch.set_num_threads counts for
+# the calling thread only, and every connection is answered by a new one.
+os.environ["OMP_NUM_THREADS"] = "1"
+import torch  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "training", "python"))
 import features  # noqa: E402
@@ -122,6 +127,9 @@ def _load_policy_and_spec(model_dir: str, device: torch.device):
     policy.eval()
     with open(spec_path) as f:
         spec = json.load(f)
+    if spec.get("wire_version", 9) < 10:
+        log.warning("this model predates the enemy-direction fix (observation v10): the current "
+                    "azalea_bot / mod feed it observations it wasn't trained on - retrain and re-export")
     return policy, spec, os.path.getmtime(policy_path)
 
 
@@ -415,10 +423,6 @@ def main():
         "(default 1.0 = the exact trained distribution)",
     )
     args = parser.parse_args()
-
-    # This policy trunk is tiny and served one observation at a time; extra
-    # intra-op threads only add scheduling overhead per request.
-    torch.set_num_threads(1)
 
     PolicyHandler.sample = args.sample
     PolicyHandler.temperature = args.temperature

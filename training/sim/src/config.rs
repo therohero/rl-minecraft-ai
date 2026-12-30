@@ -1,12 +1,10 @@
 //! Runtime-tunable simulation parameters.
 //!
-//! Everything here used to be a compile-time `const` scattered across
-//! `arena.rs`, `combat.rs`, and `terrain.rs`. Pulling the knobs an RL
-//! experiment actually wants to sweep (arena size, match length, terrain
-//! roughness, reward weights, a few combat numbers) into one struct means
-//! they can be changed from a JSON file or a CLI flag with no rebuild, and
-//! the exact config a run used is echoed in the `Hello` handshake so the
-//! Python side never has to hand-copy these values again.
+//! The knobs an RL experiment wants to sweep (arena size, match length,
+//! terrain roughness, reward weights, combat numbers) live in one struct, so
+//! they can be changed from a JSON file or a CLI flag with no rebuild. The
+//! exact config a run used is echoed in the `Hello` handshake, so the Python
+//! side never hand-copies these values.
 //!
 //! Deliberately *not* configurable: `MAX_HP`, the vanilla per-tick physics
 //! constants (gravity/drag/accel in `physics.rs`), and the armor-reduction
@@ -58,13 +56,8 @@ pub struct CombatConfig {
     /// to collapse the two steps into one (pre-latency behaviour).
     pub server_interact_range: f32,
     /// How much each target's hitbox is inflated before the attack raycast
-    /// is tested against it (vanilla inflates entity boxes slightly when
-    /// picking an entity to interact with). 0.0 = exact hitbox.
+    /// (vanilla `AttackRange` hitbox margin: 0 for every normal weapon).
     pub hitbox_expansion: f32,
-    /// Retained for backwards compatibility with older config files; the
-    /// raycast hit model no longer uses an aim cone, so this is ignored.
-    #[serde(default)]
-    pub aim_cos_threshold: f32,
     /// Seconds a target is hurt-invulnerable after taking damage (vanilla's
     /// 20-tick `invulnerableTime`, 1.0 s). Only during the window's *first
     /// half* does a further hit land solely if it exceeds the hit that
@@ -73,24 +66,18 @@ pub struct CombatConfig {
     /// resets the window. This is why focus-firing a single target has
     /// sharply diminishing returns in real PvP.
     pub hurt_invulnerability_seconds: f32,
-    /// Minimum attack-charge strength (0..1) required for a falling hit to
-    /// crit instead of falling back to a plain sweep (vanilla `> 0.9`).
-    pub crit_strength_threshold: f32,
+    /// Attack charge (0..1) a swing must exceed to crit, sweep or deal sprint
+    /// knockback - vanilla uses the same `> 0.9` for all three.
+    pub charged_hit_threshold: f32,
     /// Damage multiplier applied to a critical hit.
     pub crit_damage_multiplier: f32,
     /// Base knockback impulse (blocks/tick).
     pub base_knockback: f32,
-    /// Extra push a sprint ("lunge") hit adds on top of `base_knockback`.
-    /// Vanilla applies this as a separate, unhalved impulse in the
-    /// *attacker's own facing direction* rather than toward/away from the
-    /// target, which is what makes "knockback displacement" (aiming away
-    /// from the target right before a sprint-hit) a real vanilla PvP
-    /// mechanic.
+    /// Extra push of a charged sprint hit: a second knockback in the
+    /// *attacker's own facing direction* rather than away from them, which is
+    /// what makes "knockback displacement" (aiming away from the target right
+    /// before a sprint-hit) a real vanilla PvP mechanic.
     pub sprint_knockback_bonus: f32,
-    /// Vertical component of the sprint-hit bonus push above. Added
-    /// unconditionally (grounded or airborne) and uncapped, unlike
-    /// `knockback_vertical_cap` below which only applies to the base hop.
-    pub sprint_knockback_vertical_bonus: f32,
     /// Cap on the vertical "hop" knockback imparts to a grounded target.
     pub knockback_vertical_cap: f32,
 
@@ -105,9 +92,6 @@ pub struct CombatConfig {
     pub sweep_range: f32,
     /// Knockback impulse applied to each secondary sweep victim.
     pub sweep_knockback: f32,
-    /// Minimum attack charge (0..1) for a hit to sweep - vanilla requires a
-    /// nearly full swing (`> 0.9`) for the sweep to trigger.
-    pub sweep_strength_threshold: f32,
 
     // --- shield ---
     /// Seconds the `use_item` input must be held continuously before the
@@ -163,7 +147,7 @@ pub struct CombatConfig {
     /// for level >= 1).
     pub sharpness_per_level: f32,
 
-    // --- bow / crossbow (projectiles - see `arena.rs`) ---
+    // --- bow / crossbow (projectiles - see `projectile.rs`) ---
     /// Seconds to a full bow draw.
     pub bow_max_draw_seconds: f32,
     /// Minimum bow *charge* (0..1, vanilla `(t^2 + 2t)/3`) for the arrow to
@@ -263,7 +247,7 @@ pub struct CombatConfig {
     /// Upward impulse per tick when `jump` is held while submerged (swim up).
     pub swim_up_impulse: f32,
 
-    // --- placeable blocks + flowing fluids (UHC - see `arena.rs`'s block grid) ---
+    // --- placeable blocks + flowing fluids (UHC - see `blocks.rs`) ---
     /// Seconds between one player's placements (any placeable).
     pub place_cooldown_seconds: f32,
     /// Reach (blocks) of the eye raycast that picks where a placeable lands -
@@ -368,19 +352,16 @@ impl Default for CombatConfig {
             attack_reach: 3.0,
             attack_recharge_seconds: 0.625,
             server_interact_range: 6.0,
-            hitbox_expansion: 0.1,
-            aim_cos_threshold: 0.906,
+            hitbox_expansion: 0.0,
             hurt_invulnerability_seconds: 1.0,
-            crit_strength_threshold: 0.9,
+            charged_hit_threshold: 0.9,
             crit_damage_multiplier: 1.5,
             base_knockback: 0.4,
             sprint_knockback_bonus: 0.5,
-            sprint_knockback_vertical_bonus: 0.1,
             knockback_vertical_cap: 0.4,
             sweep_damage: 1.0,
             sweep_range: 1.0,
             sweep_knockback: 0.4,
-            sweep_strength_threshold: 0.9,
             shield_raise_seconds: 0.25,
             shield_damage_block: 1.0,
             shield_move_multiplier: 0.2,
@@ -586,6 +567,36 @@ pub struct RewardConfig {
     /// exactly equal team HP - in practice nobody landed a hit). Turns the
     /// "both sides idle" draw from a free outcome into a loss.
     pub draw_penalty: f32,
+    /// Human-likeness (default 0 = off): penalty per radian the crosshair
+    /// moves (|yaw| + |pitch|). Facing a target costs the same at any speed,
+    /// while spinning on the spot costs every tick.
+    pub turn_penalty: f32,
+    /// Human-likeness (default 0 = off): penalty per radian the turn rate
+    /// changes from one tick to the next - discourages shaky, snapping aim.
+    pub turn_jerk_penalty: f32,
+    /// Human-likeness (default 0 = off): per-tick penalty of
+    /// `aim_error_penalty * angle / pi`, with `angle` between the look ray
+    /// and the nearest living enemy's centre. Unlike `aim_bonus` this does
+    /// not telescope: looking away keeps costing.
+    pub aim_error_penalty: f32,
+    /// Human-likeness (default 0 = off): penalty per wasted swing - the full
+    /// amount for hitting nobody, `1 - attack charge` of it for a hit thrown
+    /// before the weapon recharged. Makes holding attack a bad deal.
+    pub swing_waste_penalty: f32,
+    /// Subtracted per press or release of jump, sneak or use and per strafe
+    /// direction change, plus a quarter of it per tick each of the three is held.
+    pub fidget_penalty: f32,
+    /// Subtracted per jump off the ground, so a jump has to pay for itself (a
+    /// critical hit, a gap closed) instead of being a habit.
+    pub jump_penalty: f32,
+    /// Human-likeness (default 0 = off): per-tick penalty times how one-sided
+    /// the last few seconds of strafing were (0 = balanced or none, 1 = only one
+    /// side). Always circling the same way is easy to read and looks like a bot.
+    pub strafe_bias_penalty: f32,
+    /// Extra reward for a combo: each melee hit after the first, landed without
+    /// being hit back, pays this times the hits already in the row (at most
+    /// [`crate::arena::MAX_COMBO_STEPS`]), and costs the victim the same.
+    pub combo_bonus: f32,
 }
 
 impl Default for RewardConfig {
@@ -600,6 +611,14 @@ impl Default for RewardConfig {
             approach_per_block: 0.0,
             aim_bonus: 0.0,
             draw_penalty: 0.0,
+            turn_penalty: 0.0,
+            turn_jerk_penalty: 0.0,
+            aim_error_penalty: 0.0,
+            swing_waste_penalty: 0.0,
+            fidget_penalty: 0.0,
+            jump_penalty: 0.0,
+            strafe_bias_penalty: 0.0,
+            combo_bonus: 0.0,
         }
     }
 }
@@ -678,12 +697,24 @@ pub struct SimConfig {
     ///
     /// Vanilla has **no** per-tick limit on how far the crosshair moves - a
     /// mouse flick can snap 180 deg in one tick. This cap is a deliberate,
-    /// non-vanilla regularizer: ~3.0 rad/tick (~170 deg) still allows flick
-    /// shots and hard turns, but not the instant teleport-aim a policy would
-    /// otherwise learn and no human could reproduce against a live server.
+    /// non-vanilla regularizer, and the default (0.2 rad/tick, ~11 deg) is
+    /// tight on purpose: at the old 3.0 rad/tick (~170 deg) a policy learned
+    /// to spin at full speed and spam attack, sweeping the crosshair over
+    /// the enemy - it beat the scripted bot in the sim but, live, the legality
+    /// guard (rightly) dropped nearly every swing. A human-reproducible turn
+    /// rate forces real tracking instead.
     /// Changing it rescales the yaw/pitch action head, so a checkpoint
     /// trained at one value does not transfer to another.
     pub max_look_delta: f32,
+    /// Move like a keyboard: any input past the dead zone is a fully pressed
+    /// key, anything below is none. Both live clients can only do this, so a
+    /// policy trained on analog speeds plays differently live.
+    pub movement_keys: bool,
+    /// Chance (0..1) that a player starts a match looking in a random direction
+    /// instead of at the enemy, and that a match starts at a random distance (from
+    /// 2 blocks) instead of far apart. Live, an enemy can appear behind the bot (a
+    /// respawn, a teleport), and a policy that never sees that forgets how to turn.
+    pub random_start_view: f32,
     /// How much forward input counts as "pressing W" for sprint eligibility.
     pub sprint_forward_threshold: f32,
     /// How far ahead (blocks) terrain slope is sampled for the observation.
@@ -741,7 +772,9 @@ impl Default for SimConfig {
             match_time_seconds: 90.0,
             terrain_max_amplitude: 3.0,
             terrain_flat_only: false,
-            max_look_delta: 3.0,
+            max_look_delta: 0.2,
+            movement_keys: true,
+            random_start_view: 0.5,
             sprint_forward_threshold: 0.5,
             slope_sample_distance: 1.0,
             min_ping_ms: 5.0,

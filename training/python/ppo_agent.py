@@ -7,11 +7,12 @@ or league needed.
 Action head layout:
   - 4 continuous dims (move_x, move_z, yaw_delta, pitch_delta): Gaussian
     with state-independent learned log-std, squashed through tanh to [-1, 1].
-  - 4 binary dims (jump, attack, sprint, use_item): independent Bernoulli
-    via sigmoid logits.
-  - 1 categorical dim (physical hotbar slot, `HOTBAR_SLOTS` classes): a
-    softmax over `kit::Item`. Selecting a different valid item on the same
-    tick as `attack` triggers the vanilla attribute-swap bug.
+  - 5 binary dims (jump, attack, sprint, use_item, sneak): independent
+    Bernoulli via sigmoid logits.
+  - 1 categorical dim (`HOTBAR_ACTION_DIM` classes): select one of the 9
+    hotbar slots, or hotkey a `kit::Item` into the selected slot. Changing the
+    held item on the same tick as `attack` triggers the vanilla attribute-swap
+    bug.
 """
 
 import math
@@ -22,6 +23,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Bernoulli, Categorical, Distribution, Normal
 
+import features
 from features import OBS_DIM, CONTINUOUS_ACTION_DIM, BINARY_ACTION_DIM, HOTBAR_ACTION_DIM
 
 # Every distribution here is fed values we constructed ourselves (a fresh
@@ -284,6 +286,44 @@ class RolloutBuffer:
         return advantages, returns
 
 
+def mirror_loss(model: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
+    """How differently the policy acts in a situation and in its mirror image.
+    Self-play has no reason to treat left and right alike, so it settles on
+    always circling the same way; this removes that habit.
+
+    Situations with the nearest enemy behind are left out: straight behind is its
+    own mirror image, where the only symmetric answer is not to turn at all, and a
+    policy held to that never turns around."""
+    enemy = features.OBS_SELF_FLOATS + 2 + features.OBS_INVENTORY_FLOATS + features.OBS_HOTBAR_FLOATS
+    in_front = (obs[:, enemy + 4] >= 0).float()  # rel_z, 0 without an enemy
+    index, sign = features.mirror_obs_map()
+    frames = obs.shape[-1] // len(index)  # frame stacking repeats the layout
+    index = np.concatenate([index + k * len(index) for k in range(frames)])
+    index = torch.as_tensor(index, device=obs.device)
+    sign = torch.as_tensor(np.tile(sign, frames), device=obs.device)
+    flip = torch.tensor(features.MIRROR_CONTINUOUS, device=obs.device)
+    mean, _, buttons, *_ = model(obs)
+    m_mean, _, m_buttons, *_ = model(obs[:, index] * sign)
+    moves = (torch.tanh(mean) - torch.tanh(m_mean) * flip).pow(2).sum(-1)
+    presses = (torch.sigmoid(buttons) - torch.sigmoid(m_buttons)).pow(2).sum(-1)
+    return ((moves + presses) * in_front).mean()
+
+
+def style_loss(model: ActorCritic, style: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
+    """How far the policy's movement, turns and buttons are from those of the
+    frozen policy `style` (KL divergence). Lets a copy of a person (see
+    `clone_player.py`) get better at fighting while it keeps fighting like them."""
+    mean, log_std, buttons, *_ = model(obs)
+    with torch.no_grad():
+        s_mean, s_log_std, s_buttons, *_ = style(obs)
+        # A copy is surer of itself than a few minutes of fights justify.
+        s_log_std, s_buttons = s_log_std.clamp_min(math.log(0.3)), s_buttons.clamp(-5.0, 5.0)
+    gauss = s_log_std - log_std + ((2 * log_std).exp() + (mean - s_mean) ** 2) / (2 * (2 * s_log_std).exp()) - 0.5
+    p = torch.sigmoid(buttons)
+    press = p * (F.logsigmoid(buttons) - F.logsigmoid(s_buttons)) + (1 - p) * (F.logsigmoid(-buttons) - F.logsigmoid(-s_buttons))
+    return (gauss.sum(-1) + press.sum(-1)).mean()
+
+
 def ppo_update(
     model: ActorCritic,
     optimizer: torch.optim.Optimizer,
@@ -297,13 +337,22 @@ def ppo_update(
     entropy_coef: float = 0.01,
     max_grad_norm: float = 0.5,
     sample_mask: torch.Tensor | None = None,
+    mirror_coef: float = 0.0,
+    style: ActorCritic | None = None,
+    style_coef: float = 0.0,
 ):
-    """`sample_mask`: optional bool `[num_slots]` - when given, only slots
+    """`mirror_coef`: weight of `mirror_loss` (MLP policy only).
+    `style`, `style_coef`: the policy to stay close to and the weight of
+    `style_loss` (MLP policy only).
+
+    `sample_mask`: optional bool `[num_slots]` - when given, only slots
     marked `True` (the learner-controlled ones) contribute to the update.
     Opponent-controlled slots are still collected into the buffer (their
     transitions drive the sim) but must not train the policy toward imitating
     a frozen snapshot or the scripted bot."""
     if getattr(buffer, "lstm_hidden", 0) > 0:
+        if mirror_coef or style is not None:
+            raise ValueError("mirror_coef and style are not supported with an LSTM policy")
         return _ppo_update_recurrent(
             model, optimizer, buffer, advantages, returns,
             epochs=epochs, minibatch_size=minibatch_size, clip_ratio=clip_ratio,
@@ -358,6 +407,10 @@ def ppo_update(
             entropy_bonus = entropy.mean()
 
             loss = policy_loss + value_coef * value_loss - entropy_coef * entropy_bonus
+            if mirror_coef:
+                loss = loss + mirror_coef * mirror_loss(model, obs[idx])
+            if style is not None:
+                loss = loss + style_coef * style_loss(model, style, obs[idx])
 
             optimizer.zero_grad()
             loss.backward()

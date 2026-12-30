@@ -20,6 +20,7 @@ This script:
   2. installs torch from the matching index if it's missing, OR reinstalls
      it if the installed build is the wrong kind for this machine (a
      CPU-only wheel on a CUDA box, or a CUDA wheel on a box with no GPU).
+     An NVIDIA card too old for the default wheel gets the CUDA 12.6 build.
      Going to CPU also purges the now-orphaned ``nvidia-*`` / ``triton``
      packages so the disk space actually comes back.
   3. makes sure ``numpy`` and ``pytest`` are present.
@@ -38,7 +39,11 @@ import subprocess
 import sys
 
 CPU_INDEX = "https://download.pytorch.org/whl/cpu"
-TORCH_SPEC = "torch>=2.1"
+# The default PyPI wheel is built for a CUDA that dropped Maxwell / Pascal /
+# Volta cards (compute capability < 7.5, e.g. a GTX 1060); cu126 still has them.
+OLD_GPU_INDEX = "https://download.pytorch.org/whl/cu126"
+MIN_DEFAULT_COMPUTE_CAP = 7.5
+TORCH_SPEC = "torch>=2.1,<2.16"  # 2.16 removed torch.jit.trace (export_model.py)
 OTHER_SPECS = ["numpy>=1.24", "pytest>=8.0"]
 
 
@@ -68,6 +73,46 @@ def nvidia_gpu_present() -> bool:
             pass
     # Driver loaded but nvidia-smi missing (some container images).
     return os.path.exists("/proc/driver/nvidia/version")
+
+
+def is_old_gpu(compute_caps: str) -> bool:
+    """Whether any GPU in `nvidia-smi --query-gpu=compute_cap` output is too old
+    for the default wheel. Unreadable lines (`[N/A]`) are ignored."""
+    for line in compute_caps.splitlines():
+        try:
+            if float(line) < MIN_DEFAULT_COMPUTE_CAP:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _old_gpu_present() -> bool:
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
+            capture_output=True, text=True, check=True, timeout=10,
+        ).stdout
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return is_old_gpu(out)
+
+
+def has_kernels(capability: tuple[int, int], arch_list: list[str]) -> bool:
+    """Kernels run on any card of the same major capability with an equal or
+    higher minor (an sm_60 build covers a 6.1 GTX 1060)."""
+    major, minor = capability
+    archs = [int(a[3:]) for a in arch_list if a.startswith("sm_") and a[3:].isdigit()]
+    return any(a // 10 == major and a % 10 <= minor for a in archs)
+
+
+def _torch_supports_gpu() -> bool:
+    """Whether the installed CUDA build has kernels for this machine's GPU."""
+    import torch  # noqa: PLC0415
+
+    if not torch.cuda.is_available():
+        return True  # can't tell (driver problem) - reinstalling won't help
+    return has_kernels(torch.cuda.get_device_capability(), torch.cuda.get_arch_list())
 
 
 def wanted_backend() -> str:
@@ -128,6 +173,10 @@ def sync(dry: bool = False) -> None:
             print("[ensure_deps] installed torch carries the CUDA stack but this "
                   "machine has no NVIDIA GPU - reinstalling the slim CPU wheel")
             need_torch = True
+        elif want == "cuda" and _old_gpu_present() and not _torch_supports_gpu():
+            print("[ensure_deps] installed torch has no kernels for this older GPU - "
+                  "reinstalling the CUDA 12.6 wheel")
+            need_torch = True
 
     if need_torch:
         _run(_pip("install", "--quiet", "--upgrade", "pip"), dry)
@@ -142,6 +191,8 @@ def sync(dry: bool = False) -> None:
         cmd = _pip("install", "--quiet", TORCH_SPEC)
         if going_cpu:
             cmd += ["--index-url", CPU_INDEX]
+        elif want == "cuda" and _old_gpu_present():
+            cmd += ["--index-url", OLD_GPU_INDEX]
         _run(cmd, dry)
         if going_cpu and not dry:
             subprocess.run(_pip("cache", "purge"), stdout=subprocess.DEVNULL,

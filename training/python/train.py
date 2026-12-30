@@ -40,11 +40,11 @@ import torch
 
 import features
 from device import resolve_device
-from env import DEFAULT_SIM_BINARY, SelfPlayArenaEnv
+from env import CHECKPOINT_DIR, DEFAULT_SIM_BINARY, SelfPlayArenaEnv
 from frame_stack import FrameStacker
 from logging_setup import get_logger, paint
 from metrics import MetricsWriter
-from opponents import OpponentPool, benchmark_slot_mask, opponent_slot_mask
+from opponents import MatchOpponents, OpponentPool, opponent_slot_mask
 from ppo_agent import ActorCritic, RolloutBuffer, ppo_update
 
 log = get_logger(__name__)
@@ -113,6 +113,7 @@ _SIM_CONFIG_OVERRIDES = {
     "terrain_max_amplitude": (None, "terrain_max_amplitude"),
     "terrain_flat_only": (None, "terrain_flat_only"),
     "max_look_delta": (None, "max_look_delta"),
+    "attack_reach": ("combat", "attack_reach"),
     "reward_per_hp_dealt": ("reward", "per_hp_dealt"),
     "reward_per_hp_taken": ("reward", "per_hp_taken"),
     "reward_win": ("reward", "win"),
@@ -122,6 +123,14 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_approach_per_block": ("reward", "approach_per_block"),
     "reward_aim_bonus": ("reward", "aim_bonus"),
     "reward_draw_penalty": ("reward", "draw_penalty"),
+    "reward_turn_penalty": ("reward", "turn_penalty"),
+    "reward_turn_jerk_penalty": ("reward", "turn_jerk_penalty"),
+    "reward_aim_error_penalty": ("reward", "aim_error_penalty"),
+    "reward_swing_waste_penalty": ("reward", "swing_waste_penalty"),
+    "reward_fidget_penalty": ("reward", "fidget_penalty"),
+    "reward_jump_penalty": ("reward", "jump_penalty"),
+    "reward_strafe_bias_penalty": ("reward", "strafe_bias_penalty"),
+    "reward_combo_bonus": ("reward", "combo_bonus"),
 }
 
 # Default `--num-arenas` is derived from the detected CPU count rather than
@@ -329,7 +338,7 @@ def build_actions(act_out: dict, num_slots: int) -> np.ndarray:
     rows[:, 3] = squashed[:, 3] * max_look_delta  # pitch_delta
     b = features.BINARY_ACTION_DIM
     rows[:, 4 : 4 + b] = binary  # jump, attack, sprint, use_item, sneak (0.0/1.0 samples)
-    rows[:, 4 + b] = slot  # held-slot action: 0..8 select, 9..20 hotkey item id (a-9)
+    rows[:, 4 + b] = slot  # held-slot action: 0..8 select, 9..25 hotkey item id (a-9)
     return rows  # ndarray [num_slots, ACTION_FLOATS_PER_SLOT]; env.step consumes it without a copy
 
 
@@ -437,7 +446,7 @@ def main():
         type=int,
         default=256,
         help="trunk width (default 256) - a balanced default: enough capacity for nuanced combat "
-        "behaviour from the 24-dim observation, still tiny enough that CPU rollout collection stays "
+        "behaviour, still tiny enough that CPU rollout collection stays "
         "latency-bound. Changing this makes existing checkpoints unresumable (pass --fresh).",
     )
     net.add_argument(
@@ -455,9 +464,8 @@ def main():
         "--frame-stack's fixed window, the LSTM carries unbounded state across ticks (truncated "
         "at the rollout boundary for BPTT), which suits the latency-delayed, occlusion-limited "
         "POMDP view of other players. The PPO update replays each slot's rollout as a sequence. "
-        "Changing this makes existing checkpoints unresumable (pass --fresh). NOTE: the live "
-        "inference bridges keep no recurrent state yet, so an --lstm checkpoint can't be exported "
-        "for live play.",
+        "Changing this makes existing checkpoints unresumable (pass --fresh). Playable live "
+        "with both azalea_bot and the mod.",
     )
     net.add_argument(
         "--lstm-hidden",
@@ -472,8 +480,8 @@ def main():
         help="observations fed to the policy = the last N frames concatenated (default 1 = the "
         "memoryless MLP). N>1 gives the same trunk a short history for the latency-delayed, "
         "occlusion-limited view of other players, at N x the input width. Changing it makes existing "
-        "checkpoints unresumable (pass --fresh). NOTE: the live inference bridges (azalea-bot, mod) "
-        "don't stack frames yet, so an N>1 checkpoint can't be exported for live play.",
+        "checkpoints unresumable (pass --fresh). NOTE: live, only azalea_bot stacks frames; "
+        "the mod doesn't yet, so train with 1 if you want to use /fight.",
     )
 
     sim = parser.add_argument_group(
@@ -610,6 +618,84 @@ def main():
         help="reward subtracted when a match ends with no winner (equal team HP - nobody landed a "
         "hit). Makes idle stand-offs cost something (sim default 0 = off; try ~2-5).",
     )
+    sim.add_argument(
+        "--reward-turn-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): penalty per radian the crosshair moves. Turning to "
+        "face someone costs the same at any speed; spinning on the spot costs every tick.",
+    )
+    sim.add_argument(
+        "--reward-turn-jerk-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): penalty per radian the turn rate changes between "
+        "ticks - discourages shaky, snapping aim.",
+    )
+    sim.add_argument(
+        "--reward-aim-error-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): per-tick penalty x (angle to the nearest enemy / pi). "
+        "Unlike --reward-aim-bonus it doesn't telescope, so looking away keeps costing.",
+    )
+    sim.add_argument(
+        "--reward-swing-waste-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): penalty per swing that hits nobody, and the uncharged "
+        "share of it for a hit thrown before the weapon recharged. Makes holding attack a bad deal.",
+    )
+    sim.add_argument(
+        "--reward-fidget-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): penalty per press or release of jump, sneak or use "
+        "and per strafe or hotbar-slot change, plus a quarter of it per tick each button is held.",
+    )
+    sim.add_argument(
+        "--reward-jump-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): penalty per jump off the ground, so jumping has to pay "
+        "for itself. Like --reward-fidget-penalty, add it once the policy can fight: from a random "
+        "start it teaches standing still.",
+    )
+    sim.add_argument(
+        "--reward-strafe-bias-penalty",
+        type=float,
+        default=None,
+        help="human-likeness (sim default 0 = off): per-tick penalty x how one-sided the last ~2 s of "
+        "strafing were. Use it with --mirror-coef against always circling the same way.",
+    )
+    sim.add_argument(
+        "--attack-reach",
+        type=float,
+        default=None,
+        help="melee reach in blocks (sim default 3.0, like the live bot). If you set AZALEA_GUARD_REACH_MARGIN "
+        "live, train with 3.0 minus that, or the policy hovers where its swings are blocked.",
+    )
+    sim.add_argument(
+        "--reward-combo-bonus",
+        type=float,
+        default=None,
+        help="(sim default 0 = off) extra reward for the 2nd, 3rd, ... melee hit in a row without being "
+        "hit back: this times the hits already in the row (at most 3); the victim loses the same.",
+    )
+    parser.add_argument(
+        "--mirror-coef",
+        type=float,
+        default=0.0,
+        help="weight of a loss that makes the policy act the same with left and right swapped "
+        "(default 0 = off; not with --lstm).",
+    )
+    parser.add_argument(
+        "--style-checkpoint",
+        default=None,
+        help="keep playing like this checkpoint while training, e.g. a copy of a person made by "
+        "clone_player.py (not with --lstm). --style-coef sets how strictly.",
+    )
+    parser.add_argument("--style-coef", type=float, default=0.05, help="weight of --style-checkpoint (default 0.05)")
     parser.add_argument(
         "--ent-coef",
         "--entropy-coef-start",
@@ -672,6 +758,13 @@ def main():
         default=25,
         help="PPO updates between freezing the current policy into the opponent pool.",
     )
+    league.add_argument(
+        "--pinned-opponents",
+        default=None,
+        metavar="DIR",
+        help="directory of checkpoints that stay in the opponent pool for good, drawn more often the more "
+        "they beat the learner (league.py puts its exploiters there).",
+    )
     parser.add_argument(
         "--obs-noise",
         type=float,
@@ -681,7 +774,7 @@ def main():
         "consistent - it just trains against a noisier POMDP). A small value (~0.01) is cheap "
         "sim-to-real robustness against the live bot's imperfect state estimation; large values hurt.",
     )
-    parser.add_argument("--checkpoint-dir", type=str, default="../checkpoints")
+    parser.add_argument("--checkpoint-dir", type=str, default=CHECKPOINT_DIR)
     parser.add_argument(
         "--log-every",
         type=int,
@@ -924,6 +1017,7 @@ def main():
                     f"for {frame_stack}; pass --frame-stack {ckpt_frame_stack} to resume, or --fresh to "
                     "start over"
                 )
+            features.require_current_obs(ckpt, "checkpoint")
             ckpt_obs_dim = ckpt.get("obs_dim")
             if ckpt_obs_dim is not None and ckpt_obs_dim != obs_dim:
                 raise SystemExit(
@@ -941,6 +1035,13 @@ def main():
             log.info("resumed from %s at update=%d", latest_path, start_update)
         else:
             log.info("no checkpoint found at %s - starting fresh", latest_path)
+
+        style = None
+        if args.style_checkpoint:
+            style_ckpt = torch.load(args.style_checkpoint, map_location=device, weights_only=False)
+            features.require_current_obs(style_ckpt, "--style-checkpoint")
+            style = make_policy().to(device).eval()
+            style.load_state_dict(style_ckpt["model_state_dict"])
 
         # Rollout collection (model.act on one tiny batch per env step) runs
         # on its own CPU copy of the policy, kept in sync with the real
@@ -991,13 +1092,12 @@ def main():
             make_model=make_policy,
             capacity=args.opponent_pool_size,
             snapshot_dir=os.path.join(args.checkpoint_dir, "league"),
+            pinned_dir=args.pinned_opponents,
         )
         if not args.fresh:
             pool.load()
         learner_slots = opponent_slot_mask(num_slots // env.players_per_arena, env.players_per_arena, args.opponent_fraction)
-        bench_slots = benchmark_slot_mask(num_slots // env.players_per_arena, env.players_per_arena, args.opponent_fraction)
         opp_idx = np.nonzero(~learner_slots)[0]
-        learner_mask_t = torch.as_tensor(learner_slots)
         n_opp_arenas = int(round((num_slots // env.players_per_arena) * args.opponent_fraction))
         if opp_idx.size:
             log.info(
@@ -1008,6 +1108,10 @@ def main():
             )
         else:
             log.info("opponent league disabled (--opponent-fraction 0) - pure self-play")
+        team_size = env.players_per_arena // 2
+        opponents = MatchOpponents(
+            pool, opp_rng, args.scripted_opponent_prob, n_opp_arenas, team_size, collect_model.zero_hidden, build_actions
+        )
         scripted_wins = 0
         scripted_matches = 0
 
@@ -1075,20 +1179,14 @@ def main():
                     obs = torch.as_tensor(stacker.reset(cur_obs_np) if stacker else cur_obs_np)
                     hidden = collect_model.zero_hidden(num_slots)
                     episode_return[:] = 0.0
+                    opponents.restart()
 
-            # Pick this iteration's opponent (shared by every opponent arena).
-            if opp_idx.size:
-                opp_kind, opp_net = pool.choose(opp_rng, args.scripted_opponent_prob)
-            else:
-                opp_kind, opp_net = "none", None
-            iter_learner = learner_slots if opp_kind != "none" else np.ones(num_slots, dtype=bool)
-            iter_mask_t = learner_mask_t if opp_kind != "none" else None
+            # Slots the live policy plays for the whole rollout; only these train.
+            trained_slots = np.ones(num_slots, dtype=bool)
 
             # The LSTM state entering this rollout is what truncated BPTT
-            # replays from; the opponent net carries its own state, freshly
-            # zeroed since a new opponent is drawn every iteration.
+            # replays from.
             buf.set_init_hidden(hidden)
-            opp_hidden = opp_net.zero_hidden(opp_idx.size) if opp_kind == "net" else None
 
             episode_returns: list = []
             wins = matches = scripted_w = scripted_m = env_steps = 0
@@ -1101,18 +1199,17 @@ def main():
                     act_out = collect_model.act(obs, hidden)
                 actions = build_actions(act_out, num_slots)
 
-                if opp_kind == "scripted":
-                    actions[opp_idx] = pool.scripted.actions(cur_obs_np[opp_idx])
-                elif opp_kind == "net":
-                    with torch.no_grad():
-                        opp_out = opp_net.act(obs[opp_idx], opp_hidden)
-                    actions[opp_idx] = build_actions(opp_out, opp_idx.size)
+                live_slots = np.ones(num_slots, dtype=bool)
+                if opp_idx.size:
+                    opp_actions = actions[opp_idx]
+                    opponents.act(obs[opp_idx], cur_obs_np[opp_idx], opp_actions)
+                    actions[opp_idx] = opp_actions
+                    live_slots[opp_idx] = ~opponents.controlled()
+                    trained_slots &= live_slots
 
                 next_obs_np, rewards, dones, info = env.step(actions)
                 env_steps += num_slots
                 hidden = _reset_hidden(act_out["hidden"], dones)
-                if opp_kind == "net":
-                    opp_hidden = _reset_hidden(opp_out["hidden"], dones[opp_idx])
 
                 buf.add(
                     obs=obs,
@@ -1128,15 +1225,19 @@ def main():
                 episode_return += rewards
                 if dones.any():
                     finished = np.nonzero(dones)[0]
-                    learner_finished = finished[iter_learner[finished]]
+                    learner_finished = finished[live_slots[finished]]
                     episode_returns.extend(episode_return[learner_finished].tolist())
                     episode_return[finished] = 0.0
                     matches += learner_finished.size
                     wins += int(np.count_nonzero(info["won"][learner_finished]))
-                    if opp_kind == "scripted":
-                        bench_finished = finished[bench_slots[finished]]
-                        scripted_m += bench_finished.size
-                        scripted_w += int(np.count_nonzero(info["won"][bench_finished]))
+                    # The learner's first slot in every opponent arena that just finished.
+                    ended = np.nonzero(dones[: n_opp_arenas * env.players_per_arena : env.players_per_arena])[0]
+                    if ended.size:
+                        won = np.asarray(info["won"])[ended * env.players_per_arena].astype(bool)
+                        vs_scripted = opponents.scripted_arenas()[ended]
+                        scripted_m += int(vs_scripted.sum())
+                        scripted_w += int(won[vs_scripted].sum())
+                        opponents.finish(ended, won)
 
                 if args.obs_noise > 0.0:
                     next_obs_np = next_obs_np + opp_rng.normal(
@@ -1150,7 +1251,7 @@ def main():
 
             return {
                 "last_value": last_value,
-                "iter_mask_t": iter_mask_t,
+                "iter_mask_t": None if trained_slots.all() else torch.as_tensor(trained_slots),
                 "curr_amp": curr_amp,
                 "episode_returns": episode_returns,
                 "wins": wins,
@@ -1242,8 +1343,7 @@ def main():
             device_buffer = buf.to(device)
             last_value = last_value.to(device)
 
-            # The rollout above is latency-bound and runs on `rollout_threads`
-            # (1 by default). The GAE + PPO update is a big batched matmul the
+            # The rollout above is latency-bound and runs on `rollout_threads`. The GAE + PPO update is a big batched matmul the
             # sim sits idle through, so give it most of the cores, then switch
             # back for the next rollout. (No-op on GPU.)
             if cpu_threaded_update:
@@ -1263,6 +1363,9 @@ def main():
                     value_coef=args.value_coef,
                     max_grad_norm=args.max_grad_norm,
                     sample_mask=iter_mask_t,
+                    mirror_coef=args.mirror_coef,
+                    style=style,
+                    style_coef=args.style_coef,
                 )
             finally:
                 if cpu_threaded_update:
@@ -1280,6 +1383,9 @@ def main():
             if args.opponent_snapshot_every > 0 and update % args.opponent_snapshot_every == 0:
                 pool.add_snapshot(model)
                 log.info("added policy snapshot to opponent pool (update=%d, pool size=%d)", update, len(pool))
+                if pool.pinned_loss:
+                    rates = ", ".join(f"{n} {100 * (1 - r):.0f}%" for n, r in pool.pinned_loss.items())
+                    log.info("win rate against each pinned opponent: %s", rates)
 
             if not np.isfinite(stats["policy_loss"]) or not np.isfinite(stats["value_loss"]):
                 log.error(
@@ -1457,6 +1563,7 @@ def _save_checkpoint(
         "optimizer_state_dict": optimizer.state_dict(),
         "update": update,
         "obs_dim": policy_obs_dim,
+        "wire_version": features.WIRE_VERSION,
         "frame_stack": frame_stack,
         # Enough to rebuild the exact policy for export/inference without
         # re-deriving anything: trunk shape, and the sim-side normalization

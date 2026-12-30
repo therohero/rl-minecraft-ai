@@ -97,15 +97,16 @@ pub(crate) struct GuardConfig {
     pub aim_settle_deg: f64,
     /// Melee reach, eye to hitbox surface (blocks). Vanilla survival: 3.0.
     pub reach: f64,
-    /// Safety margin (blocks) subtracted from `reach` before swinging. The
-    /// client's view of a moving target lags the server's by a tick or two
-    /// (~0.2-0.4 blocks when sprinting), so an attack that is exactly at
-    /// `reach` here can be past 3.0 there and flag GrimAC's Reach.
+    /// Safety margin (blocks) subtracted from `reach` before swinging. Off by
+    /// default: the bot hits from vanilla's full 3.0 like a real player, which
+    /// is also what policies train with. The client's view of a moving target
+    /// lags the server's by a tick or two (~0.2-0.4 blocks when sprinting), so
+    /// if GrimAC's Reach check flags, set 0.35.
     pub reach_margin: f64,
-    /// Allow diagonal walk directions (`ForwardLeft`, ...). Off by default:
-    /// in testing a constant diagonal input made GrimAC's Simulation check
-    /// flag continuously while constant forward input never did, so the
-    /// guard collapses a diagonal to its dominant axis. See
+    /// Allow diagonal walk directions (`ForwardLeft`, ...). On by default:
+    /// policies are trained with them and fight much worse without. Constant
+    /// diagonal input makes GrimAC's Simulation check flag, so turn this off
+    /// there; the guard then collapses a diagonal to its dominant axis. See
     /// [`cardinal_walk`].
     pub allow_diagonal: bool,
     /// Block-interaction reach for mining a placed block (`uhc` kit) and for
@@ -113,8 +114,8 @@ pub(crate) struct GuardConfig {
     /// `place_reach` (vanilla survival default 4.5) - the sim's mine/place
     /// range, distinct from melee `reach`.
     pub mine_reach: f64,
-    /// Hitbox inflation for the crosshair test (blocks) - vanilla inflates
-    /// the attack pick AABB by 0.1.
+    /// Hitbox inflation for the crosshair test (blocks) - 0 like vanilla
+    /// 1.21.11 (`AttackRange` hitbox margin of a normal weapon).
     pub hitbox_expansion: f64,
     /// Require an unobstructed line of sight to the target before attacking.
     pub require_line_of_sight: bool,
@@ -142,10 +143,10 @@ impl Default for GuardConfig {
             aim_jitter_deg: 0.4,
             aim_settle_deg: 50.0,
             reach: 3.0,
-            reach_margin: 0.35,
-            allow_diagonal: false,
+            reach_margin: 0.0,
+            allow_diagonal: true,
             mine_reach: 4.5,
-            hitbox_expansion: 0.1,
+            hitbox_expansion: 0.0,
             require_line_of_sight: true,
             max_cps: 12.0,
             click_jitter_ms: 25.0,

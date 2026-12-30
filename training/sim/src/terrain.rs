@@ -73,12 +73,14 @@ impl Terrain {
     /// more than `MAX_COLUMN_STEP` between neighbours, whatever the
     /// configured amplitude.
     pub fn random(rng: &mut impl Rng) -> Self {
-        let kind = match rng.gen_range(0..5) {
-            0 => TerrainKind::Flat,
-            1 => TerrainKind::Slope,
-            2 => TerrainKind::Bowl,
-            3 => TerrainKind::Bumpy,
-            _ => TerrainKind::Steps,
+        // Half the matches are flat: that is where most real fights happen, and
+        // a habit that only fails on flat ground has to show up in training.
+        let kind = match rng.gen_range(0..8) {
+            0 => TerrainKind::Slope,
+            1 => TerrainKind::Bowl,
+            2 => TerrainKind::Bumpy,
+            3 => TerrainKind::Steps,
+            _ => TerrainKind::Flat,
         };
         let max_amplitude = cfg().terrain_max_amplitude.max(1.0);
         let amplitude = rng.gen_range(1.0..=max_amplitude);

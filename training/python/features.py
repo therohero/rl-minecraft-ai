@@ -36,7 +36,7 @@ HOTBAR_ACTION_DIM = HOTBAR_SLOTS + ITEM_COUNT
 # One action row on the wire: 4 continuous + 5 binary + 1 held-slot index.
 ACTION_FLOATS_PER_SLOT = 10
 
-# --- wire observation layout (must match sim/src/protocol.rs, WIRE_VERSION 9) ---
+# --- wire observation layout (must match sim/src/protocol.rs, WIRE_VERSION) ---
 # v9 adds the `self_effects` block (one float per effects.rs::Effect,
 # amplifier + 1 while active, else 0) right after self_mining, and widens the
 # `inventory` block by the 5 new splash-potion items. v8 added self_mining.
@@ -66,7 +66,7 @@ class SimConstants:
     match_time_seconds: float = 90.0
     arena_radius: float = 12.0
     terrain_max_amplitude: float = 3.0
-    max_look_delta: float = 3.0
+    max_look_delta: float = 0.2
     max_ping_ms: float = 100.0
     max_observed_enemies: int = 3
     max_observed_teammates: int = 2
@@ -113,6 +113,40 @@ def obs_dim() -> int:
     )
 
 
+def require_current_obs(ckpt: dict, name: str) -> None:
+    """Refuse a checkpoint whose observations meant something else. v10 changed
+    the meaning of fields without changing their count, so `obs_dim` alone
+    can't catch it - an old policy would load fine and play blind."""
+    version = ckpt.get("wire_version", 9)
+    if version != WIRE_VERSION:
+        raise ValueError(
+            f"{name} was trained on observation version {version}, but this code uses {WIRE_VERSION} "
+            "(v10 fixed the enemy direction, see sim/src/protocol.rs) - it has to be retrained (--fresh)"
+        )
+
+
+def mirror_obs_map() -> tuple[np.ndarray, np.ndarray]:
+    """`(index, sign)` so that `obs[:, index] * sign` is the same situation seen
+    in a mirror (left and right swapped), for one frame of processed features."""
+    index, sign = np.arange(obs_dim()), np.ones(obs_dim(), dtype=np.float32)
+    sign[[1, 4, 15]] = -1.0  # own sideways speed, sin(yaw), slope to the right
+    w = OBS_SELF_FLOATS + 2 + OBS_INVENTORY_FLOATS + OBS_HOTBAR_FLOATS
+    for _ in range(_n_other()):
+        sign[[w + 2, w + 5]] = -1.0  # rel_x, vel_x
+        w += OBS_OTHER_FLOATS
+    for _ in range(_ACTIVE.max_observed_projectiles):
+        sign[[w + 1, w + 4]] = -1.0
+        w += OBS_PROJ_FLOATS
+    size, f = _ACTIVE.block_view_size, OBS_BLOCKCOL_FLOATS
+    cells = index[w : w + size * size * f].reshape(size, size, f)
+    index[w : w + size * size * f] = cells[:, ::-1].ravel()
+    return index, sign
+
+
+# The same for a continuous action row: move_x and yaw_delta flip.
+MIRROR_CONTINUOUS = (-1.0, 1.0, -1.0, 1.0)
+
+
 def _events_base() -> int:
     return (
         OBS_SELF_FLOATS
@@ -124,6 +158,9 @@ def _events_base() -> int:
         + OBS_GLOBAL_FLOATS
     )
 
+
+# Mirrors sim/src/protocol.rs::WIRE_VERSION; also stamped into checkpoints.
+WIRE_VERSION = 10
 
 WIRE_FLOATS_PER_SLOT = wire_floats_per_slot()
 OBS_DIM = obs_dim()

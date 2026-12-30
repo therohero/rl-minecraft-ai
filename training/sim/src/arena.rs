@@ -31,6 +31,36 @@ pub struct Arena {
     /// Reused collision-candidate buffer for `player::integrate` - cleared
     /// and refilled each call, never reallocated after warm-up.
     collision_scratch: Vec<Aabb>,
+    /// Each slot's (yaw, pitch) turn last tick, for `turn_jerk_penalty`.
+    prev_turn: Vec<(f32, f32)>,
+    /// Each slot's [`buttons`] last tick, for `fidget_penalty`.
+    prev_buttons: Vec<[i8; 5]>,
+    /// Each slot's running average strafe key (-1 left .. 1 right), for
+    /// `strafe_bias_penalty`.
+    strafe_avg: Vec<f32>,
+    /// Melee hits each slot has landed in a row without being hit back.
+    combo: Vec<u32>,
+}
+
+/// The combo bonus stops growing after this many hits in a row.
+pub(crate) const MAX_COMBO_STEPS: u32 = 3;
+
+/// How fast the average strafe key follows the current one, per tick (~2 s).
+const STRAFE_AVG_RATE: f32 = 1.0 / 40.0;
+
+/// Share of a press's `fidget` cost charged for each tick a button stays down.
+const HELD_BUTTON_COST: f32 = 0.25;
+/// Jump, sneak, use, the strafe key (-1 left, 0 none, 1 right) and hotbar key.
+fn buttons(a: &Action) -> [i8; 5] {
+    [a.jump as i8, a.sneak as i8, a.use_item as i8, player::key(a.move_x) as i8, a.slot as i8]
+}
+
+/// How fidgety this tick's buttons are: 1 per press, release, strafe or slot change,
+/// plus [`HELD_BUTTON_COST`] for each of jump, sneak and use that is down.
+fn fidget(prev: [i8; 5], now: [i8; 5]) -> f32 {
+    let changes = prev.iter().zip(&now).filter(|(a, b)| a != b).count();
+    let held: i8 = now[..3].iter().sum();
+    changes as f32 + HELD_BUTTON_COST * held as f32
 }
 
 /// Per-agent-slot outcome of one `step`: the raw damage / event flags that
@@ -47,6 +77,25 @@ pub(crate) struct StepEvents {
     /// Change in the approach / aim shaping potential over this tick
     /// (already weighted by the reward config; 0 with shaping off).
     pub shaping: f32,
+    /// Radians the crosshair moved this tick (|yaw| + |pitch|).
+    pub turn: f32,
+    /// Radians the turn rate changed since last tick (|yaw| + |pitch|).
+    pub turn_jerk: f32,
+    /// Angle to the nearest living enemy / pi (0 = dead on, 1 = behind).
+    /// Only computed while `aim_error_penalty` is on.
+    pub aim_error: f32,
+    /// 1 for a swing that hit nobody, `1 - charge` for one that connected.
+    pub swing_waste: f32,
+    /// Button churn this tick, see [`fidget`].
+    pub fidget: f32,
+    /// How one-sided recent strafing was, 0..1.
+    pub strafe_bias: f32,
+    /// Jumped off the ground this tick.
+    pub jumped: bool,
+    /// Slot this player's melee swing hit for full damage (a new hurt window).
+    pub full_hit_on: Option<usize>,
+    /// Combo steps scored (positive) or suffered (negative) this tick.
+    pub combo: f32,
 }
 
 impl StepEvents {
@@ -60,6 +109,14 @@ impl StepEvents {
         let mut reward = self.damage_dealt * r.per_hp_dealt - self.damage_taken * r.per_hp_taken;
         reward -= self.friendly_damage * r.friendly_fire_penalty;
         reward += self.shaping;
+        reward += self.combo * r.combo_bonus;
+        reward -= self.turn * r.turn_penalty
+            + self.turn_jerk * r.turn_jerk_penalty
+            + self.aim_error * r.aim_error_penalty
+            + self.swing_waste * r.swing_waste_penalty
+            + self.fidget * r.fidget_penalty
+            + self.strafe_bias * r.strafe_bias_penalty
+            + self.jumped as u8 as f32 * r.jump_penalty;
         if self.swept {
             reward -= r.sweep_penalty;
         }
@@ -83,14 +140,23 @@ fn horizontal_dist(a: &Player, b: &Player) -> f32 {
 /// `-approach_per_block * dist + aim_bonus * cos(aim error)` of `me` against
 /// `enemy` (eye -> enemy centre; `feet-to-feet + (half height - eye height)`).
 fn potential(r: &crate::config::RewardConfig, me: &Player, enemy: &Player) -> f32 {
-    let d = Vec3::new(enemy.pos.x - me.pos.x, enemy.pos.y - me.pos.y, enemy.pos.z - me.pos.z);
-    let mut phi = -r.approach_per_block * d.horizontal_length();
+    let mut phi = -r.approach_per_block * horizontal_dist(me, enemy);
     if r.aim_bonus != 0.0 {
-        let to = Vec3::new(d.x, d.y + PLAYER_HEIGHT * 0.5 - EYE_HEIGHT, d.z);
-        let look = look_direction(me.yaw, me.pitch);
-        phi += r.aim_bonus * (look.x * to.x + look.y * to.y + look.z * to.z) / to.length().max(1e-3);
+        phi += r.aim_bonus * aim_cos(me, enemy);
     }
     phi
+}
+
+/// Cosine of the angle between `me`'s look ray and the direction from its eye
+/// to `enemy`'s centre.
+fn aim_cos(me: &Player, enemy: &Player) -> f32 {
+    let to = Vec3::new(
+        enemy.pos.x - me.pos.x,
+        enemy.pos.y - me.pos.y + PLAYER_HEIGHT * 0.5 - EYE_HEIGHT,
+        enemy.pos.z - me.pos.z,
+    );
+    let look = look_direction(me.yaw, me.pitch);
+    (look.x * to.x + look.y * to.y + look.z * to.z) / to.length().max(1e-3)
 }
 
 impl Arena {
@@ -110,6 +176,10 @@ impl Arena {
             team_size,
             rng,
             collision_scratch: Vec::new(),
+            prev_turn: vec![(0.0, 0.0); 2 * team_size],
+            prev_buttons: vec![[0; 5]; 2 * team_size],
+            strafe_avg: vec![0.0; 2 * team_size],
+            combo: vec![0; 2 * team_size],
         };
         arena.randomize_spawns();
         arena
@@ -128,13 +198,15 @@ impl Arena {
     /// there is none (the terminal convention). Uses true (un-lagged)
     /// positions. Callers skip it entirely when both weights are 0.
     fn shaping_potential(&self, i: usize) -> f32 {
+        self.nearest_enemy(i).map_or(0.0, |enemy| potential(&cfg().reward, &self.players[i], enemy))
+    }
+
+    fn nearest_enemy(&self, i: usize) -> Option<&Player> {
         let me = &self.players[i];
-        let nearest = self
-            .players
+        self.players
             .iter()
             .filter(|p| p.team != me.team && p.alive())
-            .min_by(|a, b| horizontal_dist(me, a).total_cmp(&horizontal_dist(me, b)));
-        nearest.map_or(0.0, |enemy| potential(&cfg().reward, me, enemy))
+            .min_by(|a, b| horizontal_dist(me, a).total_cmp(&horizontal_dist(me, b)))
     }
 
     fn team_alive(&self, team: u8) -> bool {
@@ -150,7 +222,11 @@ impl Arena {
         self.world.clear();
 
         let angle: f32 = self.rng.gen_range(0.0..std::f32::consts::TAU);
-        let dist = cfg().arena_radius * 0.6;
+        // Half the gap between the two lines: normally wide apart, sometimes close.
+        let mut dist = cfg().arena_radius * 0.6;
+        if self.rng.gen::<f32>() < cfg().random_start_view {
+            dist = self.rng.gen_range(1.0..dist.max(1.1));
+        }
         let u = Vec3::new(angle.cos(), 0.0, angle.sin());
         let tangent = Vec3::new(-angle.sin(), 0.0, angle.cos());
         let spacing = 1.5_f32;
@@ -174,6 +250,10 @@ impl Arena {
                 let pos = Vec3::new(x, self.terrain.surface_y(x, z), z);
                 let yaw = yaw_towards(Vec3::new(x, 0.0, z), enemy_centroid);
                 self.players[idx].respawn(pos, yaw, &l);
+                if self.rng.gen::<f32>() < cfg().random_start_view {
+                    self.players[idx].yaw = self.rng.gen_range(-std::f32::consts::PI..std::f32::consts::PI);
+                    self.players[idx].pitch = self.rng.gen_range(-1.4..1.4);
+                }
                 // A real connection's latency is roughly stable over a match,
                 // not white noise - roll the baseline once here.
                 let ping = self.rng.gen_range(cfg().min_ping_ms..=cfg().max_ping_ms);
@@ -182,6 +262,10 @@ impl Arena {
             }
         }
         self.time_left = cfg().match_time_seconds;
+        self.prev_turn.fill((0.0, 0.0));
+        self.prev_buttons.fill([0; 5]);
+        self.strafe_avg.fill(0.0);
+        self.combo.fill(0);
     }
 
     #[allow(clippy::needless_range_loop)]
@@ -221,7 +305,18 @@ impl Arena {
             if !self.players[i].alive() {
                 continue;
             }
+            let (yaw, pitch) = (self.players[i].yaw, self.players[i].pitch);
+            let grounded = self.players[i].on_ground;
             player::apply_input(&mut self.players[i], &eff[i]);
+            ev[i].jumped = grounded && !self.players[i].on_ground;
+            let turn = (self.players[i].yaw - yaw, self.players[i].pitch - pitch);
+            let prev = std::mem::replace(&mut self.prev_turn[i], turn);
+            ev[i].turn = turn.0.abs() + turn.1.abs();
+            let now = buttons(&actions[i]);
+            ev[i].fidget = fidget(std::mem::replace(&mut self.prev_buttons[i], now), now);
+            self.strafe_avg[i] += (now[3] as f32 - self.strafe_avg[i]) * STRAFE_AVG_RATE;
+            ev[i].strafe_bias = self.strafe_avg[i].abs();
+            ev[i].turn_jerk = (turn.0 - prev.0).abs() + (turn.1 - prev.1).abs();
 
             if let Some(shot) = self.players[i].pending_shot.take() {
                 projectile::spawn(&mut self.projectiles, &mut self.players[i], i, shot, &mut self.rng);
@@ -230,7 +325,7 @@ impl Arena {
                 self.place_from_item(i, item);
             }
             if let Some(item) = self.players[i].pending_throw.take() {
-                projectile::spawn_splash(&mut self.projectiles, &mut self.players[i], i, item, &mut self.rng);
+                projectile::spawn_splash(&mut self.projectiles, &mut self.players[i], i, item);
             }
 
             let pre_contact = self.world.player_contact(self.players[i].pos);
@@ -293,6 +388,8 @@ impl Arena {
             combat::resolve_melee(i, &mut self.players, &self.world, &self.terrain, &mut ev);
         }
 
+        self.score_combos(&mut ev);
+
         projectile::step_all(
             &mut self.projectiles,
             &mut self.players,
@@ -314,6 +411,15 @@ impl Arena {
             }
         }
 
+        if cfg_.reward.aim_error_penalty != 0.0 {
+            for i in 0..n {
+                if self.players[i].alive() {
+                    let cos = self.nearest_enemy(i).map_or(1.0, |e| aim_cos(&self.players[i], e));
+                    ev[i].aim_error = cos.clamp(-1.0, 1.0).acos() / std::f32::consts::PI;
+                }
+            }
+        }
+
         // Record this tick's public state for laggy observers to read back.
         for p in &mut self.players {
             p.push_snapshot();
@@ -328,6 +434,31 @@ impl Arena {
             self.randomize_spawns();
         }
         obs
+    }
+
+    /// Update every slot's hits-in-a-row from this tick's full melee hits and
+    /// score the steps. A trade (both hit on the same tick) ends both combos.
+    fn score_combos(&mut self, ev: &mut [StepEvents]) {
+        let mut hit = vec![false; ev.len()];
+        for e in ev.iter() {
+            if let Some(v) = e.full_hit_on {
+                hit[v] = true;
+            }
+        }
+        for i in 0..ev.len() {
+            let Some(v) = ev[i].full_hit_on else { continue };
+            if !hit[i] && self.players[i].team != self.players[v].team {
+                let steps = self.combo[i].min(MAX_COMBO_STEPS) as f32;
+                ev[i].combo += steps;
+                ev[v].combo -= steps;
+                self.combo[i] += 1;
+            }
+        }
+        for (combo, hit) in self.combo.iter_mut().zip(hit) {
+            if hit {
+                *combo = 0;
+            }
+        }
     }
 
     /// A whole team down, or a timeout on total team HP + absorption: mark
@@ -554,6 +685,10 @@ mod tests {
             team_size: 1,
             rng: StdRng::seed_from_u64(42),
             collision_scratch: Vec::new(),
+            prev_turn: vec![(0.0, 0.0); 2],
+            prev_buttons: vec![[0; 5]; 2],
+            strafe_avg: vec![0.0; 2],
+            combo: vec![0; 2],
         }
     }
 
@@ -1162,6 +1297,54 @@ mod tests {
     }
 
     #[test]
+    fn a_second_sprint_hit_needs_a_w_tap() {
+        let mut arena = duel(combat::MAX_HP, combat::MAX_HP);
+        let run = Action { move_z: 1.0, sprint: true, ..Action::NOOP };
+        step_now(&mut arena, run, noop());
+        assert!(arena.players[0].sprint_hit_ready());
+        arena.players[0].time_since_last_attack = FULLY_CHARGED;
+        step_now(&mut arena, Action { attack: true, ..run }, noop());
+        assert!(arena.players[1].hp < combat::MAX_HP, "the hit landed");
+        for _ in 0..20 {
+            step_now(&mut arena, run, noop());
+            assert!(arena.players[0].sprinting && !arena.players[0].sprint_hit_ready(), "still holding W");
+        }
+        step_now(&mut arena, noop(), noop());
+        step_now(&mut arena, run, noop());
+        assert!(arena.players[0].sprint_hit_ready(), "W was let go for a tick");
+    }
+
+    #[test]
+    fn some_matches_start_looking_away_or_close() {
+        let mut a = Arena::new(7);
+        let (mut away, mut close) = (0, 0);
+        for _ in 0..500 {
+            a.randomize_spawns();
+            close += (horizontal_dist(&a.players[0], &a.players[1]) < 13.0) as u32;
+            away += a.players.iter().any(|p| p.pitch != 0.0) as u32;
+        }
+        // Either of two players, each with the default chance of 0.5.
+        assert!((310..=440).contains(&away), "{away} of 500 (expected about 375)");
+        assert!((160..=300).contains(&close), "{close} of 500 (expected about 230)");
+    }
+
+    #[test]
+    fn strafing_one_way_costs_more_than_switching() {
+        let cost = |flip_every: usize| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            for t in 0..200 {
+                let side = if (t / flip_every) % 2 == 0 { 1.0 } else { -1.0 };
+                a.step(&[Action { move_x: side, ..noop() }, noop()]);
+            }
+            assert_eq!(a.strafe_avg[1], 0.0, "no strafing is free");
+            a.strafe_avg[0].abs()
+        };
+        assert!(cost(1000) > 0.95 && cost(10) < 0.2, "{} {}", cost(1000), cost(10));
+        let r = crate::config::RewardConfig { strafe_bias_penalty: 0.5, ..Default::default() };
+        assert_eq!(StepEvents { strafe_bias: 1.0, ..Default::default() }.reward_with(&r), -0.5);
+    }
+
+    #[test]
     fn crouching_slows_you_down() {
         let travel = |sneak: bool| {
             let mut arena = duel(combat::MAX_HP, combat::MAX_HP);
@@ -1425,5 +1608,131 @@ mod tests {
         let mid = StepEvents { shaping: 0.25, ..Default::default() };
         assert_eq!(mid.reward_with(&r), 0.25, "no draw penalty mid-match");
         assert_eq!(StepEvents { done: true, ..Default::default() }.reward_with(&Default::default()), 0.0);
+    }
+
+    #[test]
+    fn human_likeness_penalties_charge_spinning_shaking_and_wasted_swings() {
+        let r = crate::config::RewardConfig {
+            turn_penalty: 0.5,
+            turn_jerk_penalty: 0.25,
+            aim_error_penalty: 2.0,
+            swing_waste_penalty: 1.0,
+            ..Default::default()
+        };
+        let ev = StepEvents { turn: 0.2, turn_jerk: 0.4, aim_error: 0.5, swing_waste: 1.0, ..Default::default() };
+        assert!((ev.reward_with(&r) + 0.1 + 0.1 + 1.0 + 1.0).abs() < 1e-6);
+        assert_eq!(ev.reward_with(&Default::default()), 0.0, "off by default");
+    }
+
+    #[test]
+    fn fidgeting_counts_presses_releases_and_held_buttons() {
+        let still = buttons(&noop());
+        let strafe = |x: f32| buttons(&Action { move_x: x, ..noop() });
+        let jump = buttons(&Action { jump: true, ..noop() });
+        assert_eq!(fidget(still, still), 0.0);
+        assert_eq!(fidget(still, jump), 1.25, "a press");
+        assert_eq!(fidget(jump, jump), 0.25, "holding");
+        assert_eq!(fidget(jump, still), 1.0, "a release");
+        assert_eq!(fidget(strafe(1.0), strafe(-1.0)), 1.0, "a strafe reversal");
+        assert_eq!(fidget(strafe(1.0), strafe(0.5)), 0.0, "steady strafing is free");
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        a.step(&[Action { jump: true, ..noop() }, noop()]);
+        assert_eq!(a.prev_buttons, vec![jump, still]);
+    }
+
+    #[test]
+    fn a_combo_pays_more_per_hit_until_the_victim_hits_back() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        let mut tick = |hits: [Option<usize>; 2]| {
+            let mut ev = vec![StepEvents::default(); 2];
+            ev[0].full_hit_on = hits[0];
+            ev[1].full_hit_on = hits[1];
+            a.score_combos(&mut ev);
+            (ev[0].combo, ev[1].combo)
+        };
+        let hit = [Some(1), None];
+        assert_eq!([tick(hit), tick(hit), tick(hit)], [(0.0, 0.0), (1.0, -1.0), (2.0, -2.0)]);
+        assert_eq!([tick(hit), tick(hit)], [(3.0, -3.0), (3.0, -3.0)], "capped");
+        assert_eq!(tick([None, Some(0)]), (0.0, 0.0), "hit back");
+        assert_eq!(tick(hit), (0.0, 0.0), "starts over");
+        assert_eq!(tick([Some(1), Some(0)]), (0.0, 0.0), "a trade");
+        assert_eq!(tick(hit), (0.0, 0.0), "a trade ends the combo");
+        let r = crate::config::RewardConfig { combo_bonus: 0.5, ..Default::default() };
+        assert_eq!(StepEvents { combo: 2.0, ..Default::default() }.reward_with(&r), 1.0);
+    }
+
+    #[test]
+    fn a_jump_costs_once_per_leap() {
+        let r = crate::config::RewardConfig { jump_penalty: 0.5, ..Default::default() };
+        assert_eq!(StepEvents { jumped: true, ..Default::default() }.reward_with(&r), -0.5);
+        let mut p = duel(combat::MAX_HP, combat::MAX_HP).players.remove(0);
+        let jump = Action { jump: true, ..noop() };
+        p.on_ground = true;
+        player::apply_input(&mut p, &jump);
+        assert!(!p.on_ground, "jumping leaves the ground in the same tick, which is what `jumped` checks");
+    }
+
+    #[test]
+    fn movement_works_like_keys() {
+        let speed = |x: f32| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            let before = a.players[0].pos;
+            for _ in 0..5 {
+                a.step(&[Action { move_z: x, ..noop() }, noop()]);
+            }
+            let now = a.players[0].pos;
+            (now.x - before.x).hypot(now.z - before.z)
+        };
+        assert_eq!(speed(0.2), 0.0, "below the dead zone");
+        assert!(speed(0.3) > 0.3);
+        assert_eq!(speed(0.3), speed(1.0), "a key is on or off");
+    }
+
+    #[test]
+    fn a_swing_is_wasted_when_it_misses_or_is_uncharged() {
+        let swing = |yaw: f32, charge: f32| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[0].yaw = yaw;
+            a.players[0].time_since_last_attack = charge;
+            let mut ev = vec![StepEvents::default(); 2];
+            combat::resolve_melee(0, &mut a.players, &a.world, &a.terrain, &mut ev);
+            ev[0].swing_waste
+        };
+        assert_eq!(swing(std::f32::consts::PI, 10.0), 1.0, "facing away hits nobody");
+        assert_eq!(swing(0.0, 10.0), 0.0, "a charged hit wastes nothing");
+        assert!(swing(0.0, 0.05) > 0.5, "a spam click is mostly wasted");
+    }
+
+    #[test]
+    fn a_steady_turn_has_no_jerk_but_a_reversal_does() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        let turn = |d: f32| Action { yaw_delta: d, ..noop() };
+        a.step(&[turn(0.1), noop()]);
+        assert!((a.prev_turn[0].0 - 0.1).abs() < 1e-5);
+        a.step(&[turn(-0.1), noop()]);
+        assert!((a.prev_turn[0].0 + 0.1).abs() < 1e-5);
+        assert!(aim_cos(&a.players[0], &a.players[1]) > 0.8, "still facing the enemy");
+    }
+
+    #[test]
+    fn an_enemy_dead_ahead_is_observed_straight_ahead_at_every_yaw() {
+        for i in 0..16 {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            let yaw = i as f32 * std::f32::consts::PI / 8.0;
+            a.players[0].yaw = yaw;
+            let (fwd, right) = (a.players[0].forward(), a.players[0].right());
+            a.players[1].pos = Vec3::new(fwd.x * 4.0, 0.0, fwd.z * 4.0);
+            a.players[1].vel = Vec3::new(right.x, 0.0, right.z);
+            a.players[0].vel = Vec3::new(fwd.x, 0.0, fwd.z);
+            for p in &mut a.players {
+                p.push_snapshot();
+            }
+            a.players[0].ping_ms = 0.0;
+            let obs = observation::build(&a, 0, StepEvents::default());
+            let e = &obs.enemies[0];
+            assert!(e.rel_x.abs() < 1e-4 && (e.rel_z - 4.0).abs() < 1e-4, "yaw {yaw}: ({}, {})", e.rel_x, e.rel_z);
+            assert!((e.vel_x - 1.0).abs() < 1e-4 && e.vel_z.abs() < 1e-4, "strafing right");
+            assert!((obs.self_vel_z - 1.0).abs() < 1e-4 && obs.self_vel_x.abs() < 1e-4, "running forward");
+        }
     }
 }

@@ -84,11 +84,19 @@ def probe(model, sample: bool = False) -> list[dict]:
     return out
 
 
+MIN_TURN_BEHIND = 0.08  # rad/tick, turns around in about 2 s
+
+
 def summarize(results: list[dict]) -> dict:
     off_axis = [r for r in results if abs(r["needed_yaw"]) >= MIN_REQUIRED_TURN]
     right = [r for r in off_axis if r["yaw_delta"] * r["needed_yaw"] > 0]
     ahead_close = [r for r in results if r["bearing"] == 0 and r["dist"] == min(DISTANCES)]
+    # Turning toward an enemy at the back, in rad/tick (negative = the wrong way).
+    # Straight behind (180) either way is right.
+    behind = [r["yaw_delta"] * math.copysign(1, r["needed_yaw"]) if abs(r["bearing"]) < 180 else abs(r["yaw_delta"])
+              for r in results if abs(r["bearing"]) >= 135]
     return {
+        "turn_behind": sum(behind) / max(len(behind), 1),
         "turn_correct": len(right),
         "turn_cases": len(off_axis),
         "attacks_ahead_close": all(r["attack"] > 0.5 for r in ahead_close),
@@ -126,6 +134,9 @@ def main() -> int:
     print()
     print(f"turns toward the enemy: {s['turn_correct']}/{s['turn_cases']} off-axis cases "
           f"({100 * s['turn_correct'] / max(s['turn_cases'], 1):.0f}%; chance is ~50%, a real tracker is ~100%)")
+    ok = s["turn_behind"] >= MIN_TURN_BEHIND
+    print(f"turns to an enemy behind it at {s['turn_behind']:+.3f} rad/tick: "
+          f"{'PASS' if ok else 'FAIL'} (>= {MIN_TURN_BEHIND}; a policy that strafes against a slower turn never faces it)")
     print(f"attacks with the enemy dead ahead inside reach: {'yes' if s['attacks_ahead_close'] else 'NO'}")
     print(f"mean yaw over all bearings: {s['mean_yaw']:+.3f} rad/tick (far from 0 = a constant spin/circle)")
     return 0

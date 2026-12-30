@@ -7,6 +7,9 @@
 #   ./run_bot.sh play.example.com 25565 TrainedBot "" 1.21.4   # via ViaProxy
 #
 # Environment:
+#   MODEL_DIR    folder of an exported model to play (policy.pt + spec.json).
+#                Default: azalea-bot/model/, kept up to date with
+#                training/checkpoints/latest.pt.
 #   MC_VERSION   server's Minecraft version - when set (or given as the 5th
 #                arg) the bot connects through a local ViaProxy that
 #                translates between it and the version `azalea` speaks. Needs
@@ -115,28 +118,33 @@ if [ "$PY" != "python3" ]; then
     "$PY" "$PYTHON_DIR/ensure_deps.py" || die "Python dependency check failed"
 fi
 
-# 1. Ensure a model is exported
-if [ ! -f "$BRIDGE_DIR/model/policy.pt" ]; then
-    log "Model policy.pt not found. Attempting to export from latest checkpoint..."
-    CHECKPOINT="$SCRIPT_DIR/training/checkpoints/latest.pt"
-    if [ ! -f "$CHECKPOINT" ]; then
-        die "No training checkpoint found at $CHECKPOINT. Please run training first to generate a model."
-    fi
-    log "Exporting checkpoint $CHECKPOINT..."
-    ( cd "$PYTHON_DIR" && "$PY" export_model.py --checkpoint "$CHECKPOINT" --out-dir "$BRIDGE_DIR/model" ) \
-        || die "Failed to export model checkpoint."
-fi
-
-# 2. Check if inference server is already running on port 8800
+# 1. Reuse an inference server that is already running on port 8800
 INFERENCE_PORT=8800
 port_open() { local p="${1:-$INFERENCE_PORT}"; "$PY" -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1', $p))==0 else 1)"; }
 log "Checking if inference server is already running on port $INFERENCE_PORT..."
 if port_open "$INFERENCE_PORT"; then
     log "Inference server is already running on port $INFERENCE_PORT. Reusing it."
+    [ -z "${MODEL_DIR:-}" ] || log "MODEL_DIR is ignored: that server keeps the model it was started with."
     SERVER_PID=""
 else
+    # 2. Pick the model: MODEL_DIR as it is, or the latest training checkpoint,
+    #    exported if there is no model yet or training has saved a newer one.
+    if [ -n "${MODEL_DIR:-}" ]; then
+        [ -f "$MODEL_DIR/policy.pt" ] || die "MODEL_DIR has no policy.pt: $MODEL_DIR"
+    else
+        MODEL_DIR="$BRIDGE_DIR/model"
+        CHECKPOINT="$SCRIPT_DIR/training/checkpoints/latest.pt"
+        if [ ! -f "$MODEL_DIR/policy.pt" ] || [ "$CHECKPOINT" -nt "$MODEL_DIR/policy.pt" ]; then
+            if [ ! -f "$CHECKPOINT" ]; then
+                die "No training checkpoint found at $CHECKPOINT. Please run training first to generate a model."
+            fi
+            log "Exporting checkpoint $CHECKPOINT..."
+            ( cd "$PYTHON_DIR" && "$PY" export_model.py --checkpoint "$CHECKPOINT" --out-dir "$MODEL_DIR" ) \
+                || die "Failed to export model checkpoint."
+        fi
+    fi
     log "Starting inference server in the background..."
-    "$PY" "$BRIDGE_DIR/inference_server.py" --model-dir "$BRIDGE_DIR/model" --port $INFERENCE_PORT > "$BRIDGE_DIR/inference_server.log" 2>&1 &
+    "$PY" "$BRIDGE_DIR/inference_server.py" --model-dir "$MODEL_DIR" --port $INFERENCE_PORT > "$BRIDGE_DIR/inference_server.log" 2>&1 &
     SERVER_PID=$!
 
     # Clean up the background process if this script is terminated or exits

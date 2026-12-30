@@ -45,3 +45,11 @@ def test_summarize_counts_only_clear_off_axis_turns():
     s = probe_aim.summarize(rows)
     assert (s["turn_correct"], s["turn_cases"]) == (1, 2)
     assert s["attacks_ahead_close"] is True
+
+
+def test_turning_to_an_enemy_behind():
+    def row(bearing, yaw):
+        return {"dist": 2.0, "bearing": bearing, "needed_yaw": -math.radians(bearing), "yaw_delta": yaw, "attack": 0.0}
+
+    s = probe_aim.summarize([row(90, 0.2), row(135, -0.2), row(-135, -0.1), row(180, 0.2)])
+    assert math.isclose(s["turn_behind"], (0.2 - 0.1 + 0.2) / 3)  # right way, wrong way, either way

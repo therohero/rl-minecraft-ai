@@ -1,8 +1,8 @@
 # TODO
 
 Features and improvements to build. Derived from gaps and `// not implemented`
-notes in the code — prune / reprioritise freely. One branch per item (see
-`CLAUDE.md`), checked off only after the user has verified it.
+notes in the code — prune / reprioritise freely. An item leaves this list in the
+commit that finishes it.
 
 ## Training (`training/`)
 
@@ -13,7 +13,46 @@ notes in the code — prune / reprioritise freely. One branch per item (see
   vs the scripted bot is empirical - tune the weights from the first few
   thousand updates (the unshaped run stalled with entropy flat ~12, returns ~0).
 
+- [ ] **Finish and try the human-like model (`fix/look-delta-default`).**
+  Every model up to wire version 9 saw enemy positions rotated the wrong way,
+  so it could not learn to aim and learned to spin and spam attack. With that
+  fixed, a 2400-update run faced its enemy and beat the scripted bot, but the
+  user's live try (2026-12-29) showed it circling, jumping all the time and never
+  comboing. Key-press movement, `--reward-combo-bonus` and new scripted styles
+  fixed the combos. The next live try (same day, user about LT4 in sword, won
+  10-4) showed it always circling to the right and never tapping W or S. Causes: nothing
+  punished one-sided strafing, the sim gave the sprint back for free after a
+  sprint hit, and the guard only allowed 2.65 of the 3.0 reach. The live
+  bot also never sprinted on a diagonal (an azalea bug, now patched), so none of its
+  hits had sprint knockback and it was easy to punish-crit. A run
+  with all of this fixed follows. With the sprint fix alone the same model beat the
+  user 7-1, but strafing the same way as it and punish-critting still works, so
+  `league.py` now trains exploiters against it. The user wants it as strong as possible,
+  against every playstyle. The strafing is
+  fixed (update 2852, the user couldn't beat it once), but it looked at the sky when an
+  enemy that doesn't fight ended up behind it. Three league rounds and a run just for that
+  only got it to turn around in 0 to 3 of 7 live tries, so `azalea_bot` now does it with a
+  reflex (`turnaround.rs`). Still needed before merging: the user's OK live.
+- [ ] **Train against a copy of the user's playstyle.** `clone_player.py` makes the copy from
+  the test server's recordings, `--style-checkpoint` lets it practise. Needs more recorded
+  fights in varied styles (5 minutes so far), then a league run with it as a pinned opponent.
+- [ ] **Turn-around reflex in the mod.** `/fight` plays the same policies, so it gets stuck the
+  same way; port `turnaround.rs`.
+- [ ] **Find why GrimAC flags azalea's diagonal walking.** Maybe the missing
+  diagonal sprint, patched on 2026-12-29: test it again. Diagonals are on by
+  default again, so a GrimAC server needs `AZALEA_GUARD_ALLOW_DIAGONAL=0`, which
+  makes the bot fight clearly worse.
+- [ ] **Replace the TorchScript export.** torch 2.16 removed `torch.jit.trace`, so
+  torch is capped below 2.16. Export the plain weights plus the network shape
+  instead, and let `inference_server.py` rebuild the model with `ppo_agent.py`
+  (it already imports `features.py`); then lift the cap in `requirements.txt`,
+  `ensure_deps.py`, `Dockerfile` and `ci.yml`.
+- [ ] **Mirror the wasted-swing, fidget, jump and strafe penalties and the combo
+  bonus in `train_from_episodes.py`.** The other three human-likeness penalties are
+  mirrored; these are sim-only.
+
 ## Live bridge (`azalea-bot/`)
+
 
 - [ ] **`azalea_bot` live features need a real-server check.** LSTM inference,
   frame stacking, splash potions, `uhc` mining, and the ViaProxy Microsoft-auth
@@ -35,7 +74,8 @@ notes in the code — prune / reprioritise freely. One branch per item (see
 - [ ] **Confirm the GrimAC fixes on a real server, and the leftovers.** Against
   `mod/test-server` (Paper 1.21.11 + GrimAC 2.3.74) the guard now holds still /
   releases the bow during item use (NoSlow), keeps the previous rotation on
-  item-use ticks (BadPacketsJ), swings only within `reach - 0.35` (Reach), sends a
+  item-use ticks (BadPacketsJ), swings only within `reach - 0.35` (Reach; off by default since
+  2026-12-29, `AZALEA_GUARD_REACH_MARGIN=0.35` brings it back), sends a
   bare `UseItem` when the crosshair is on an entity (InvalidInteractCursor),
   throttles `UseItem` to vanilla's 4-tick repeat (Post) and drops diagonal walking
   (Simulation: 0 flags in 40 s with the real policy, was a flag every few

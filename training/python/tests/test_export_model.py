@@ -28,6 +28,7 @@ def _write_checkpoint(path, sim_config):
             "optimizer_state_dict": {},
             "update": 1,
             "obs_dim": features.OBS_DIM,
+            "wire_version": features.WIRE_VERSION,
             "arch": {"hidden_size": 16, "num_layers": 1, "slot_dim": model.slot_dim},
             "sim_constants": features.active_constants().__dict__,
             "sim_config": sim_config,

@@ -1,10 +1,13 @@
 """Tests for `ppo_agent.py`: the shared actor-critic's tensor shapes and
 the GAE recurrence in `RolloutBuffer.compute_gae`."""
 
+import numpy as np
 import torch
 
+import features
 from features import BINARY_ACTION_DIM, CONTINUOUS_ACTION_DIM, HOTBAR_ACTION_DIM
-from ppo_agent import ActorCritic, RolloutBuffer
+from opponents import enemy0_offset
+from ppo_agent import ActorCritic, RolloutBuffer, mirror_loss, style_loss
 
 
 CPU = torch.device("cpu")
@@ -201,3 +204,64 @@ def test_ppo_update_recurrent_sample_mask_freezes_weights_at_lr0():
     mask = torch.tensor([True, True, False, False, True, False])
     stats = ppo_update(model, opt, buf, adv, ret, epochs=1, minibatch_size=1024, sample_mask=mask)
     assert all(np.isfinite(v) for v in stats.values())
+
+
+def test_mirror_obs_map_is_the_mirrored_scene():
+    def scene(side):
+        size = features.active_constants().block_view_size
+        cols = [[float(r * size + (c if side > 0 else size - 1 - c)), 0, 0, 0] for r in range(size) for c in range(size)]
+        return features.observation_to_vector({
+            "self_hp": 20, "self_vel_x": 0.1 * side, "self_vel_y": 0, "self_vel_z": 0.2, "self_yaw": 0.5 * side,
+            "self_pitch": 0.1, "self_on_ground": True, "self_attack_cooldown": 0.5, "self_dist_from_center": 0.3,
+            "self_slope_right": 0.4 * side, "time_left": 50.0, "block_view": cols,
+            "enemies": [{"hp": 9, "rel_x": 1.5 * side, "rel_z": 2.0, "vel_x": -0.2 * side, "vel_z": 0.1}],
+            "projectiles": [{"rel_x": 3.0 * side, "rel_z": 1.0, "vel_x": 0.4 * side}],
+        })
+    index, sign = features.mirror_obs_map()
+    np.testing.assert_allclose(scene(1)[index] * sign, scene(-1), atol=1e-6)
+
+
+def test_mirror_loss_drives_the_policy_to_symmetry():
+    torch.manual_seed(0)
+    model = ActorCritic(obs_dim=features.OBS_DIM)
+    obs = torch.randn(256, features.OBS_DIM)
+    opt = torch.optim.Adam(model.parameters(), lr=1e-2)
+    with torch.no_grad():
+        model.continuous_mean.bias[0] = 2.0  # always strafes right
+    first = mirror_loss(model, obs).item()
+    for _ in range(100):
+        opt.zero_grad()
+        loss = mirror_loss(model, obs)
+        loss.backward()
+        opt.step()
+    assert loss.item() < 0.05 * first
+
+
+def test_mirror_loss_lets_the_policy_pick_a_side_when_the_enemy_is_behind():
+    torch.manual_seed(0)
+    model = ActorCritic(obs_dim=features.OBS_DIM)
+    obs = torch.randn(64, features.OBS_DIM)
+    rel_z = enemy0_offset() + 4
+    obs[:, rel_z] = -obs[:, rel_z].abs()
+    assert mirror_loss(model, obs).item() == 0.0
+    obs[:, rel_z] *= -1
+    assert mirror_loss(model, obs).item() > 0.0
+
+
+def test_style_loss_pulls_the_policy_toward_the_style():
+    model, style = _model(), _model()
+    with torch.no_grad():
+        for m in (model, style):
+            m.continuous_log_std.fill_(-0.5)
+        style.continuous_mean.bias[1] = 1.0  # walks forward
+        style.binary_logits.bias[0] = 2.0  # jumps a lot
+    obs = torch.randn(128, 24)
+    assert style_loss(style, style, obs).item() == 0.0
+    first = style_loss(model, style, obs).item()
+    opt = torch.optim.Adam(model.parameters(), lr=1e-2)
+    for _ in range(150):
+        opt.zero_grad()
+        loss = style_loss(model, style, obs)
+        loss.backward()
+        opt.step()
+    assert first > 0.5 and loss.item() < 0.05 * first

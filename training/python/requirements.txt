@@ -7,7 +7,7 @@
 # ~3.5 GB default). Override with `RL_TORCH_BACKEND=cpu|cuda`. This file is
 # the manual fallback and the source of the version pins.
 
-torch>=2.1
+torch>=2.1,<2.16  # 2.16 removed torch.jit.trace, which export_model.py needs
 numpy>=1.24
 
 # Test runner (see python/tests/).

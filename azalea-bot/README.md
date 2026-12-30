@@ -69,8 +69,8 @@ an accelerator (see `training/python/device.py`).
 ## The one-command path
 
 `./run_bot.sh` (bash) or `.\run_bot.ps1` (native Windows PowerShell) does
-the whole sequence for you: export `training/checkpoints/latest.pt` if no
-`model/policy.pt` exists yet, start `inference_server.py` in the background
+the whole sequence for you: export `training/checkpoints/latest.pt` if it is
+newer than `model/policy.pt` (or there is none yet), start `inference_server.py` in the background
 (reusing one already on port 8800), then build and run `azalea_bot`
 against the server, stopping the background server again on exit. All args
 are optional:
@@ -84,6 +84,11 @@ else.)
 .\run_bot.ps1 [ip] [port] [username] [inference_url] [mc_version] [auth]
 # defaults: localhost 25565 TrainedBot http://127.0.0.1:8800/act
 ```
+
+To play another exported model, set `MODEL_DIR` to its folder; nothing is
+exported then: `MODEL_DIR=../my-model ./run_bot.sh` (PowerShell:
+`$env:MODEL_DIR = "..\my-model"` first). A server already on port 8800 keeps
+its own model.
 
 Both scripts use the repo-local `.venv/` Python (the torch the model was
 exported with) if `run.sh`/`run.ps1` has created it, else a system Python.
@@ -100,9 +105,8 @@ speaks exactly the protocol `azalea` is pinned to (see `Cargo.toml`'s
 server's version - the scripts then download [ViaProxy](https://github.com/ViaVersion/ViaProxy)
 once into `azalea-bot/viaproxy/`, run it locally (needs a JRE 17+ on PATH),
 and point the bot at it. ViaProxy translates between the two versions;
-`azalea-bot/viaproxy/viaproxy.yml` is written with `auth-method: NONE`
-(offline upstream) - edit it for an online-mode target (see ViaProxy's
-docs / account manager).
+`azalea-bot/viaproxy/viaproxy.yml` is rewritten on every run; set
+`AUTH=microsoft` for an online-mode server (see "ViaProxy online-mode" below).
 
 **Troubleshooting:**
 - `disconnected by the server: <reason> - auto-reconnecting in ~5s` on a
@@ -144,15 +148,20 @@ layers sit between the policy and the server:
   a logged loop rather than a silently frozen bot.
 
 `build_observation` maps live Minecraft items onto the training kit's 17
-`Item` ids (`Item::from_kind` - diamond/netherite sword → `Sword`,
+`Item` ids (`Item::from_kind` - any sword → `Sword`,
 enchanted golden apple → `GoldenHead`, …), scans the loaded world for the
 block-top heights and the yaw-rotated `block_view` grid
 (`block_column_view`, a port of `sim/src/blocks.rs::column_view`), reads
 its own tab-list latency for `self_ping_ms`, fills `self_effects` from the
 `ActiveEffects` component, and asks `mod tracker` for the four
-reconstructed timers. `self_mining` is always 0 (this bot doesn't mine) -
-the field just keeps the wire row the right width. Splash potions are not
-yet distinguished by contents or thrown (see `TODO.md`).
+reconstructed timers.
+
+Some sim fields need converting on a real server: `self_dist_from_center` is a
+fixed 0.5 (there is no arena centre), heights are relative to the ground under
+the bot (`self_ground_height` is 0), other players' velocity is measured from
+their last positions (`Tracker::movement_of` - servers only send velocity on
+knockback) with the sim's friction applied, and `self_vel_y` is shifted by the
+one gravity step the sim applies earlier than vanilla.
 
 The observation constants (`max_hp`, `arena_radius`, the combat-timing
 numbers the tracker needs, `input_order`, …) are fetched once from
@@ -184,7 +193,19 @@ or read.
 
 **Debug trace:** `AZALEA_TRACE=1` logs one `azalea_trace` line per tick (position, velocity, on-ground, every input sent, server "using item" flag, yaw/pitch) so a GrimAC flag's timestamp can be matched to what the bot was doing. Off by default.
 
+**Who it fights:** the nearest living player on another team. Players in creative or
+spectator mode are ignored, because they can't be hurt; with nobody to fight the bot
+stands still and looks level instead of asking the policy, which always had an enemy
+in training.
+
+**Turning around:** a policy can get stuck with a passive enemy behind it, strafing one
+way while turning slowly the other way. After half a second of that, `turnaround.rs`
+turns the bot toward the enemy at the policy's own top turn rate and then hands control
+back. Training on the situation did not cure it.
+
 **Vendored azalea patch:** `vendor/azalea-physics` is upstream `azalea-physics` 0.15.1 (MIT) plus vanilla's cobweb slowdown in `collision::move_colliding` (upstream leaves `stuckSpeedMultiplier` as a TODO, so the client moved and took knockback at full speed inside a web while the server slowed it - GrimAC Simulation / AntiKB). It is wired in with `[patch.crates-io]` in `azalea_bot/Cargo.toml`; drop it once upstream has this.
+
+**Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` 0.15.1 (MIT) with two sprint fixes, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit.
 
 ### Client-side legality guard (`azalea_bot/src/guard.rs`)
 
@@ -198,7 +219,7 @@ it to stay inside legit-client bounds:
 |---|---|---|
 | rotation rate | clamps yaw/pitch change per tick, with a low-pass so the aim is never a perfectly linear ramp | 80 deg/tick yaw, 60 deg/tick pitch, smoothing 0.7 |
 | rotation realism | adds a sub-degree per-tick gaussian "hand tremor" so no two deltas are identical, then snaps the absolute rotation to the **vanilla 0.15 deg mouse-sensitivity grid** - the "GCD" every rotation-analysis check locks onto (`azalea` snaps to the same grid; the guard mirrors it so its aim math and the wire never drift) | tremor sigma 0.4 deg |
-| attack target | only swings when a **player hitbox is genuinely under the crosshair**, within reach, with a clear line of sight (voxel raycast against the loaded world) - and attacks *that* entity, not just the nearest one | reach 3.0, hitbox +0.1, LOS on |
+| attack target | only swings when a **player hitbox is genuinely under the crosshair**, within reach, with a clear line of sight (voxel raycast against the loaded world) - and attacks *that* entity, not just the nearest one | reach 3.0, exact hitbox, LOS on |
 | aim settle | holds fire for one tick right after a big turn (no "spun 50+ deg and hit on the same tick") | 50 deg |
 | click cadence | enforces a **randomised** minimum gap between clicks (jittered so the inter-click series isn't a metronome) plus a hard 1 s-window ceiling | 12 CPS avg, 25 ms jitter |
 | jump | dropped unless the client is actually on the ground (a mid-air jump is a textbook Fly / NoFall signature) | - |
@@ -208,8 +229,8 @@ it to stay inside legit-client bounds:
 | movement while using an item | sends no walk/sprint input while the server has an item in use, or on a tick that starts a *held* use (bow, crossbow, golden apple/head - instant items like splash potions, blocks and an empty hand do not slow you). azalea 0.15 doesn't apply vanilla's 0.2x use-item slowdown, so full-speed input is what GrimAC's NoSlow / Simulation checks flag; standing still is the legal choice | - |
 | rotation on item use | holds the previous rotation on any tick that starts an item use. 1.21+ `UseItem` packets embed yaw/pitch and GrimAC's BadPacketsJ requires them to match the rotation the server last received; azalea writes the use packet before the new rotation reaches the server | - |
 | entity right-click | when the crosshair is on another entity, a `use_item` sends a bare `UseItem` packet instead of azalea's entity-interact (which puts the hit location in world coordinates where vanilla sends it entity-relative - GrimAC InvalidInteractCursor) | - |
-| reach margin | attacks only fire within `reach - 0.35`: the client's view of a moving target lags the server's by a tick or two, so exactly-3.0 here can be 3.3 there (GrimAC Reach) | reach 3.0, margin 0.35 |
-| diagonal walking | collapses `ForwardLeft`/`BackwardRight`/... to the axis the policy pushed harder (`AZALEA_GUARD_ALLOW_DIAGONAL=1` restores diagonals). Measured on the local GrimAC server: constant forward input never flagged Simulation, constant diagonal input flagged it continuously, and the real policy went from a flag every few seconds to none in 40 s once diagonals were dropped. Root cause not found (azalea's diagonal input scaling reads identically to vanilla's), so this is a workaround | - |
+| reach margin | off by default, so attacks fire from vanilla's full 3.0 like a real player's. The client's view of a moving target lags the server's by a tick or two, so exactly-3.0 here can be 3.3 there: if GrimAC flags Reach, set `AZALEA_GUARD_REACH_MARGIN=0.35` | reach 3.0, margin 0 |
+| diagonal walking | allowed by default, because policies are trained with it: without diagonals a trained model went from winning every sim match to 64 % and circled its enemy. On a GrimAC server set `AZALEA_GUARD_ALLOW_DIAGONAL=0`, which collapses `ForwardLeft`/`BackwardRight`/... to the axis the policy pushed harder. Measured on the local GrimAC server: constant forward input never flagged Simulation, constant diagonal input flagged it continuously, and the real policy went from a flag every few seconds to none in 40 s once diagonals were dropped. Root cause not found (azalea's diagonal input scaling reads identically to vanilla's), so this is a workaround | diagonals on |
 | use-item repeat | a `UseItem` is sent at most every 4 ticks (vanilla's held-right-click repeat) and never while the server already has the item in use; a policy asking every tick otherwise sends one per tick (GrimAC `Post`) | 4 ticks |
 | bow release | sends one `ReleaseUseItem` when the policy stops holding a drawn bow (azalea only ever *starts* using; without it the bow stays "in use" server-side and the arrow never fires) | - |
 
@@ -223,7 +244,7 @@ AZALEA_GUARD_SMOOTHING        rotation low-pass factor 0.05..1.0 (1.0 = off)
 AZALEA_GUARD_AIM_JITTER_DEG   per-tick rotation tremor sigma (degrees; 0 = off)
 AZALEA_GUARD_AIM_SETTLE_DEG   turn size above which the attack waits a tick
 AZALEA_GUARD_REACH           melee reach in blocks
-AZALEA_GUARD_REACH_MARGIN    blocks subtracted from the reach before swinging (default 0.35)
+AZALEA_GUARD_REACH_MARGIN    blocks subtracted from the reach before swinging (default 0; 0.35 if GrimAC flags Reach)
 AZALEA_GUARD_HITBOX_EXPANSION crosshair hitbox inflation in blocks
 AZALEA_GUARD_MAX_CPS         average attacks/second (min click gap = 1000/this ms)
 AZALEA_GUARD_CLICK_JITTER_MS  sigma of the random jitter on that gap
@@ -232,11 +253,6 @@ AZALEA_GUARD_MIN_SNEAK_HOLD_TICKS  minimum ticks a crouch state is held
 AZALEA_GUARD_LOS=0/1       require line of sight to attack
 AZALEA_GUARD_DISABLE=1     pass the raw policy action straight through
 ```
-
-No client-side guard makes a bot undetectable against a well-tuned modern
-anticheat - a policy that plays visibly better than any human still stands
-out. This keeps an *honest* policy from being kicked for mechanically
-impossible inputs on servers you are authorized to run.
 
 This keeps an honest RL policy from *looking* like a cheat on servers you
 are authorized to run (your own test servers, research, CTF events). It is
@@ -280,8 +296,7 @@ headless `azalea` client only exposes an absolute set-rotation.
      the `self_*` scalars (HP/vel/look/`self_held`/`self_absorption`/
      `self_eating`/`self_bow_draw`/`self_burning`/`self_shield_disabled`/
      `self_arrows`/`self_slot`/`self_swap_lockout`/`self_food` (0-20)/
-     `self_sneaking`/`self_mining` (0-1 block-break progress, `uhc` pickaxe;
-     `azalea_bot` doesn't mine, so it reports 0)/`self_effects` (9 floats,
+     `self_sneaking`/`self_mining` (0-1 block-break progress)/`self_effects` (9 floats,
      `amplifier + 1` per status effect) ...), an `inventory` list
      (per-item counts, order = `spec.json`'s `inventory_items`), a `hotbar`
      list (the `kit::Item` id in each of the 9 physical slots - see
@@ -292,11 +307,14 @@ headless `azalea` client only exposes an absolute set-rotation.
      `block_view_size` x `block_view_size` grid around the bot. An
      other-player block is `{present, hp, rel_x, rel_y, rel_z, vel_x,
      vel_y, vel_z, ground_height, blocking, eating, held_ranged, sneaking}`;
-     `rel_x/y/z` are relative to the bot, rotated into its own yaw frame
-     (see `training/sim/src/observation.rs`). `ground_height` and `top_rel` are the
-     **y of the topmost full-collision block** under that column (integer),
-     matching the sim's voxel terrain - `azalea_bot` reads them from the
-     loaded world; report 0 only if you have no world data. (The sim's
+     `rel_x/y/z` are relative to the bot, rotated into its own yaw frame -
+     `rel_x` toward its right, `rel_z` straight ahead - and so are `vel_x/z`
+     and `self_vel_x/z` (see `training/sim/src/observation.rs`). A model
+     exported before `wire_version` 10 expects the old, mirrored frame and
+     must be retrained; the server warns when it loads one. `ground_height` is
+     the top of the highest full block under that player minus the one under the
+     bot, and `top_rel` the same per column minus the bot's own y, divided by
+     `terrain_max_amplitude`; report 0 only if you have no world data. (The sim's
      `uhc` kit also rings the arena rim with a 3-block wall, which surfaces
      through exactly these `block_view` / `ground_height` fields - a live
      bridge just reports whatever real geometry the server has, no special
@@ -310,7 +328,7 @@ headless `azalea` client only exposes an absolute set-rotation.
    - Apply the returned `move_x`/`move_z` as strafe/forward input,
      `yaw_delta`/`pitch_delta` as look-direction changes, trigger
      jump/attack when `jump`/`attack` are `true`, act on `held_slot`
-     (`0-8` = press that number key; `9-20` = a vanilla number-key
+     (`0-8` = press that number key; `9-25` = a vanilla number-key
      **hotkey** - drop `spec.json`'s `item_ids[held_slot - 9]` into the
      selected slot; `azalea_bot` just selects the slot if the item is
      already on the hotbar, and otherwise opens the inventory screen, sends
@@ -321,9 +339,8 @@ headless `azalea` client only exposes an absolute set-rotation.
      movement) when `sprint` is `true` - vanilla's sprint-attack knockback
      bonus and crit-cancelling only kick in when the client is really
      flagged as sprinting, and a landed sprint-hit clears the flag.
-4. Re-export periodically as training improves, and restart
-   `inference_server.py` to pick up the new weights (or extend it to
-   hot-reload - not implemented here to keep the seam simple).
+4. Re-export periodically as training improves; `inference_server.py` picks up
+   the new files on its own (see "Inference server hot-reload").
 
 ## A minimal example request/response
 
@@ -403,8 +420,7 @@ erroring.
 The `azalea_bot` reference client fills all of this from live game state -
 real inventory / hotbar / arrow counts, real nearby arrows, a real block
 view scanned from the loaded world, the real block-top height under and
-around the bot's feet (`self_ground_height` / `self_slope_forward` /
-`self_slope_right`), real `self_food` (hunger bar) and `self_sneaking`
+around the bot's feet (`self_slope_forward` / `self_slope_right`), real `self_food` (hunger bar) and `self_sneaking`
 (crouch state), best-effort enemy HP, each nearby player's `sneaking` bit
 and (from `SetEquipment`) their main-hand item, so `blocking` / `eating` /
 `held_ranged` are real rather than a bare "hand active" bit. The
@@ -434,16 +450,13 @@ human opponent to read. Pass `--sample` to instead draw every action from
 the trained distribution (`tanh(mean + std·noise)`, a Bernoulli per binary
 head, a categorical held-slot), which "uses the training more"; `--temperature`
 (default `1.0`) widens (`>1`) or sharpens (`<1`) that sampling. The
-exported `policy.pt` now returns `(cont_mean, cont_std, binary_probs,
-slot_probs)` so both paths work from one artifact - re-export any older
-model.
+exported `policy.pt` returns `(cont_mean, cont_std, binary_probs,
+slot_probs)` so both paths work from one artifact.
 
 ### Live frame stacking and recurrent (`--lstm`) inference
 
-`export_model.py` used to refuse a `--frame-stack N>1` or `--lstm`
-checkpoint - the live bridges built one memoryless frame and kept no state
-between ticks. Both now export and run live; `inference_server.py` stays
-otherwise stateless (no bot identity, no session), so the **client** carries
+`--frame-stack N>1` and `--lstm` checkpoints both export and run live (the mod
+supports only `--lstm` so far). `inference_server.py` stays stateless (no bot identity, no session), so the **client** carries
 whatever history the policy needs and sends it along each request:
 
 - **frame stacking** (`spec.json`'s `frame_stack > 1`): add a `prev_frames`

@@ -40,5 +40,9 @@ opt-level = 2
 # slows it and GrimAC flags Simulation / AntiKB. This vendored copy (MIT, see
 # vendor/azalea-physics/LICENSE) only adds that one thing in
 # `collision::move_colliding`; drop the patch once upstream has it.
+# The azalea-client copy makes sprinting work like vanilla: it also starts on a
+# diagonal (`movement.rs`), and a sprint hit needs a W-tap before the next one
+# (`attack.rs`).
 [patch.crates-io]
 azalea-physics = { path = "../vendor/azalea-physics" }
+azalea-client = { path = "../vendor/azalea-client" }

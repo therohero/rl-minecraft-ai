@@ -4,12 +4,7 @@
 //!   mc_pvp_sim [OPTIONS] [port] [num_arenas] [seed]
 //!
 //! Options:
-//!   -p, --port <PORT>        UDP port to listen on            (default 9999)
-//!   -n, --arenas <N>         parallel arenas                  (default 64)
-//!   -s, --seed <SEED>        base RNG seed                     (default: random)
-//!   -c, --config <FILE>      JSON file of SimConfig overrides  (default: built-in)
-//!       --dump-config        print the resolved config as JSON and exit
-//!   -h, --help               show this message
+//!   see `HELP` below (`mc_pvp_sim --help`).
 //!
 //! The three bare positional args are still accepted for backwards
 //! compatibility (`mc_pvp_sim 9999 64 123`), but the flags take precedence.
@@ -67,8 +62,8 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut port: u16 = 9999;
-    let mut num_arenas: usize = 64;
+    let mut port: Option<u16> = None;
+    let mut num_arenas: Option<usize> = None;
     let mut seed: Option<u64> = None;
     let mut team_size: Option<usize> = None;
     let mut kit: Option<Kit> = None;
@@ -86,9 +81,9 @@ fn parse_args() -> Result<Args, String> {
                 println!("{HELP}");
                 std::process::exit(0);
             }
-            "-p" | "--port" => port = take("--port")?.parse().map_err(|e| format!("bad --port: {e}"))?,
+            "-p" | "--port" => port = Some(take("--port")?.parse().map_err(|e| format!("bad --port: {e}"))?),
             "-n" | "--arenas" | "--num-arenas" => {
-                num_arenas = take("--arenas")?.parse().map_err(|e| format!("bad --arenas: {e}"))?
+                num_arenas = Some(take("--arenas")?.parse().map_err(|e| format!("bad --arenas: {e}"))?)
             }
             "-s" | "--seed" => {
                 seed = Some(take("--seed")?.parse().map_err(|e| format!("bad --seed: {e}"))?)
@@ -114,17 +109,17 @@ fn parse_args() -> Result<Args, String> {
 
     // Legacy positional form: port, num_arenas, seed - only used to fill a
     // value a flag didn't already set.
-    if let Some(v) = positionals.first() {
-        port = v.parse().map_err(|e| format!("bad positional port: {e}"))?;
+    if let (None, Some(v)) = (port, positionals.first()) {
+        port = Some( v.parse().map_err(|e| format!("bad positional port: {e}"))?);
     }
-    if let Some(v) = positionals.get(1) {
-        num_arenas = v.parse().map_err(|e| format!("bad positional num_arenas: {e}"))?;
+    if let (None, Some(v)) = (num_arenas, positionals.get(1)) {
+        num_arenas = Some( v.parse().map_err(|e| format!("bad positional num_arenas: {e}"))?);
     }
-    if let Some(v) = positionals.get(2) {
+    if let (None, Some(v)) = (seed, positionals.get(2)) {
         seed = Some(v.parse().map_err(|e| format!("bad positional seed: {e}"))?);
     }
 
-    Ok(Args { port, num_arenas, seed, team_size, kit, config_path, dump_config })
+    Ok(Args { port: port.unwrap_or(9999), num_arenas: num_arenas.unwrap_or(64), seed, team_size, kit, config_path, dump_config })
 }
 
 fn main() -> std::io::Result<()> {

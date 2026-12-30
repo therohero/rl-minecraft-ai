@@ -147,7 +147,6 @@ pub(crate) fn spawn_splash(
     thrower: &mut Player,
     owner: usize,
     item: Item,
-    _rng: &mut StdRng,
 ) {
     let Some((effect, amplifier)) = Effect::from_splash_item(item) else {
         return;
@@ -232,11 +231,10 @@ fn apply_splash(
                     let applied = players[j].take_damage(mag);
                     if applied > 0.0 {
                         ev[j].damage_taken += applied;
-                        if is_self {
-                        } else if same_team {
-                            ev[owner].friendly_damage += applied;
-                        } else {
+                        if !same_team {
                             ev[owner].damage_dealt += applied;
+                        } else if !is_self {
+                            ev[owner].friendly_damage += applied;
                         }
                     }
                 }
@@ -457,13 +455,12 @@ mod tests {
 
     #[test]
     fn a_thrown_splash_poison_poisons_and_chips_a_nearby_target() {
-        let mut rng = StdRng::seed_from_u64(5);
         let mut thrower = shooter();
         thrower.counts[Item::SplashPoison.index()] = 2;
         let mut target = Player::new(1);
         target.pos = Vec3::new(0.0, 0.0, 3.0); // straight ahead, inside the cloud
         let mut ps = Vec::new();
-        spawn_splash(&mut ps, &mut thrower, 0, Item::SplashPoison, &mut rng);
+        spawn_splash(&mut ps, &mut thrower, 0, Item::SplashPoison);
         assert_eq!(thrower.counts[Item::SplashPoison.index()], 1, "one potion consumed");
         assert_eq!(ps.len(), 1);
 
@@ -495,12 +492,11 @@ mod tests {
 
     #[test]
     fn a_splash_speed_on_yourself_speeds_you_up() {
-        let mut rng = StdRng::seed_from_u64(9);
         let mut p = shooter();
         p.counts[Item::SplashSpeed.index()] = 1;
         p.pitch = 1.4; // look almost straight down so it lands at our feet
         let mut ps = Vec::new();
-        spawn_splash(&mut ps, &mut p, 0, Item::SplashSpeed, &mut rng);
+        spawn_splash(&mut ps, &mut p, 0, Item::SplashSpeed);
         let mut players = [p];
         let terrain = Terrain::flat();
         let world = BlockWorld::default();
