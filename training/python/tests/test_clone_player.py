@@ -38,8 +38,8 @@ def test_an_action_is_what_the_player_did_next(tmp_path):
     lines += ["S,2,Me", "S,3,Bot", "H,1,Bot,Me,0.8,0,ENTITY_ATTACK"]
     obs, actions = cp.samples(_write(tmp_path, lines), "Me")
     # move_x, move_z, yaw, pitch, jump, attack, sprint, use, sneak; the turn wraps around 180 degrees
-    np.testing.assert_allclose(actions[0], [-1, -1, math.radians(7), 0, 1, 1, 0, 0, 1], atol=1e-5)
-    np.testing.assert_allclose(actions[1], [1, 0, 0, 0, 0, 0, 1, 0, 0], atol=1e-5)
+    np.testing.assert_allclose(actions[0], [1, -1, math.radians(7), 0, 1, 1, 0, 0, 1], atol=1e-5)
+    np.testing.assert_allclose(actions[1], [-1, 0, 0, 0, 0, 0, 1, 0, 0], atol=1e-5)
     np.testing.assert_allclose(obs[:, 16], [1.0, 0.95])  # hurt since tick 1
 
 

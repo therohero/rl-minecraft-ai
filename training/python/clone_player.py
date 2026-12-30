@@ -112,7 +112,7 @@ def samples(path: str, player: str) -> tuple[np.ndarray, np.ndarray]:
             continue
         sin, cos = math.sin(me["yaw"]), math.cos(me["yaw"])
 
-        def rot(v):  # world -> yaw frame: x to the right, z ahead
+        def rot(v):  # world -> yaw frame: x to the left, z ahead
             return v[0] * cos + v[2] * sin, v[2] * cos - v[0] * sin
 
         rel, vel, enemy_vel = enemy["pos"] - me["pos"], _velocity(me, before[player]), _velocity(enemy, before[others[0]])
@@ -129,7 +129,8 @@ def samples(path: str, player: str) -> tuple[np.ndarray, np.ndarray]:
         }))
         keys = after[player]["keys"]
         actions.append([
-            ("D" in keys) - ("A" in keys), ("W" in keys) - ("S" in keys),
+            # The sim's +x is (cos yaw, sin yaw), which is the player's left.
+            ("A" in keys) - ("D" in keys), ("W" in keys) - ("S" in keys),
             _turn(me["yaw"], after[player]["yaw"]), after[player]["pitch"] - me["pitch"],
             "j" in keys, t + 1 in swings[player], "r" in keys, 0.0, "n" in keys,
         ])
