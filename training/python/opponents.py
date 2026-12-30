@@ -224,7 +224,9 @@ class OpponentPool:
             name = os.path.basename(path)[: -len(".pt")]
             self._pinned[name] = torch.load(path, map_location="cpu", weights_only=False)["model_state_dict"]
             self.pinned_loss[name] = 0.5
-        self.scripted = ScriptedOpponent(SCRIPTED_STYLES, STRAFE_HABITS)
+        # "idle" twice: only against somebody standing still can a policy circle
+        # an enemy behind it without ever facing it.
+        self.scripted = ScriptedOpponent((*SCRIPTED_STYLES, "idle"), STRAFE_HABITS)
 
     def __len__(self) -> int:
         return len(self._snapshots)

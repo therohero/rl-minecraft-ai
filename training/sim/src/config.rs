@@ -575,8 +575,8 @@ pub struct RewardConfig {
     /// changes from one tick to the next - discourages shaky, snapping aim.
     pub turn_jerk_penalty: f32,
     /// Human-likeness (default 0 = off): per-tick penalty of
-    /// `aim_error_penalty * angle / pi`, with `angle` between the look ray
-    /// and the nearest living enemy's centre. Unlike `aim_bonus` this does
+    /// `aim_error_penalty * angle / pi`, with `angle` the sideways and up/down
+    /// error to the nearest living enemy's centre together. Unlike `aim_bonus` this does
     /// not telescope: looking away keeps costing.
     pub aim_error_penalty: f32,
     /// Human-likeness (default 0 = off): penalty per wasted swing - the full

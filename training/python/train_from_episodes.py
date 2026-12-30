@@ -91,6 +91,14 @@ def _aim_cos(o: dict, e0) -> float:
     return (-math.sin(pitch) * ty + math.cos(pitch) * rz) / norm
 
 
+def _aim_error(o: dict, e0) -> float:
+    """Mirror of the sim's `arena.rs::aim_error`: sideways and up/down error, 0..1."""
+    rx, ry, rz = (float(e0.get(k, 0.0)) for k in ("rel_x", "rel_y", "rel_z"))
+    dist = math.hypot(rx, rz)
+    pitch = math.atan2(-(ry + _CENTRE_MINUS_EYE), dist) - float(o.get("self_pitch", 0.0))
+    return min(math.hypot(math.atan2(rx, rz) * min(dist, 1.0), pitch), math.pi) / math.pi
+
+
 def _human_penalty(prev2: dict | None, prev: dict, cur: dict, e0, present: bool) -> float:
     """Mirror of the sim's turn / turn-jerk / aim-error penalties (`arena.rs::
     StepEvents::reward_with`), rebuilt from consecutive logged look angles.
@@ -110,7 +118,7 @@ def _human_penalty(prev2: dict | None, prev: dict, cur: dict, e0, present: bool)
         py, pp = turn(prev2, prev)
         cost += ARGS.turn_jerk_penalty * (abs(dy - py) + abs(dp - pp))
     if present and ARGS.aim_error_penalty:
-        cost += ARGS.aim_error_penalty * math.acos(max(-1.0, min(1.0, _aim_cos(cur, e0)))) / math.pi
+        cost += ARGS.aim_error_penalty * _aim_error(cur, e0)
     return cost
 
 

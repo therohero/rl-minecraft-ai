@@ -164,6 +164,20 @@ fn aim_cos(me: &Player, enemy: &Player) -> f32 {
     (look.x * to.x + look.y * to.y + look.z * to.z) / to.length().max(1e-3)
 }
 
+/// How far `me` aims past `enemy`'s centre: sideways and up/down error together,
+/// 0..1 (1 = half a turn). Not the angle between the two directions: with the enemy
+/// behind, looking at the sky would halve that without turning at all. Sideways
+/// counts less within a block, where it says little.
+fn aim_error(me: &Player, enemy: &Player) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let (dx, dz) = (enemy.pos.x - me.pos.x, enemy.pos.z - me.pos.z);
+    let dy = enemy.pos.y - me.pos.y + PLAYER_HEIGHT * 0.5 - EYE_HEIGHT;
+    let dist = dx.hypot(dz);
+    let yaw = ((-dx).atan2(dz) - me.yaw + PI).rem_euclid(TAU) - PI;
+    let pitch = (-dy).atan2(dist) - me.pitch;
+    (yaw * dist.min(1.0)).hypot(pitch).min(PI) / PI
+}
+
 impl Arena {
     pub fn new(seed: u64) -> Self {
         let team_size = cfg().team_size.max(1);
@@ -431,8 +445,7 @@ impl Arena {
         if cfg_.reward.aim_error_penalty != 0.0 {
             for i in 0..n {
                 if self.players[i].alive() {
-                    let cos = self.nearest_enemy(i).map_or(1.0, |e| aim_cos(&self.players[i], e));
-                    ev[i].aim_error = cos.clamp(-1.0, 1.0).acos() / std::f32::consts::PI;
+                    ev[i].aim_error = self.nearest_enemy(i).map_or(0.0, |e| aim_error(&self.players[i], e));
                 }
             }
         }
@@ -1353,6 +1366,20 @@ mod tests {
         // Either of two players, each with the default chance of 0.5.
         assert!((310..=440).contains(&away), "{away} of 500 (expected about 375)");
         assert!((160..=300).contains(&close), "{close} of 500 (expected about 230)");
+    }
+
+    #[test]
+    fn looking_at_the_sky_does_not_help_with_an_enemy_behind() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        let error = |a: &Arena| aim_error(&a.players[0], &a.players[1]);
+        let to_enemy = a.players[1].pos.z - a.players[0].pos.z;
+        a.players[0].yaw = if to_enemy > 0.0 { 0.0 } else { std::f32::consts::PI };
+        assert!(error(&a) < 0.2, "ahead: {}", error(&a));
+        a.players[0].yaw += std::f32::consts::PI;
+        let level = error(&a);
+        assert!(level > 0.95, "behind: {level}");
+        a.players[0].pitch = -1.4;
+        assert!(error(&a) >= level - 0.01, "looking up: {}", error(&a));
     }
 
     #[test]
