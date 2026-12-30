@@ -1,10 +1,10 @@
 package rl.minecraft.ai.client.combat;
 
-import net.minecraft.component.DataComponentTypes;
-import net.minecraft.component.type.PotionContentsComponent;
-import net.minecraft.entity.effect.StatusEffects;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.alchemy.PotionContents;
 
 /**
  * The item vocabulary the trained policy knows, mirroring
@@ -38,42 +38,42 @@ public enum KitItem {
     /** Maps a live Minecraft stack to the kit's item, or EMPTY for anything unmodelled. */
     public static KitItem of(ItemStack stack) {
         if (stack == null || stack.isEmpty()) return EMPTY;
-        if (stack.isOf(Items.DIAMOND_SWORD) || stack.isOf(Items.NETHERITE_SWORD)
-            || stack.isOf(Items.IRON_SWORD) || stack.isOf(Items.STONE_SWORD)
-            || stack.isOf(Items.GOLDEN_SWORD) || stack.isOf(Items.WOODEN_SWORD)) return SWORD;
-        if (stack.isOf(Items.DIAMOND_AXE) || stack.isOf(Items.NETHERITE_AXE)
-            || stack.isOf(Items.IRON_AXE) || stack.isOf(Items.STONE_AXE)
-            || stack.isOf(Items.GOLDEN_AXE) || stack.isOf(Items.WOODEN_AXE)) return AXE;
-        if (stack.isOf(Items.DIAMOND_PICKAXE) || stack.isOf(Items.NETHERITE_PICKAXE)
-            || stack.isOf(Items.IRON_PICKAXE) || stack.isOf(Items.STONE_PICKAXE)
-            || stack.isOf(Items.GOLDEN_PICKAXE) || stack.isOf(Items.WOODEN_PICKAXE)) return PICKAXE;
-        if (stack.isOf(Items.BOW)) return BOW;
-        if (stack.isOf(Items.CROSSBOW)) return CROSSBOW;
-        if (stack.isOf(Items.OAK_PLANKS) || stack.isOf(Items.SPRUCE_PLANKS)
-            || stack.isOf(Items.BIRCH_PLANKS) || stack.isOf(Items.JUNGLE_PLANKS)
-            || stack.isOf(Items.ACACIA_PLANKS) || stack.isOf(Items.DARK_OAK_PLANKS)
-            || stack.isOf(Items.MANGROVE_PLANKS) || stack.isOf(Items.CHERRY_PLANKS)
-            || stack.isOf(Items.CRIMSON_PLANKS) || stack.isOf(Items.WARPED_PLANKS)) return PLANKS;
-        if (stack.isOf(Items.COBWEB)) return COBWEB;
-        if (stack.isOf(Items.WATER_BUCKET)) return WATER_BUCKET;
-        if (stack.isOf(Items.LAVA_BUCKET)) return LAVA_BUCKET;
-        if (stack.isOf(Items.GOLDEN_APPLE)) return GOLDEN_APPLE;
-        if (stack.isOf(Items.ENCHANTED_GOLDEN_APPLE)) return GOLDEN_HEAD;
-        if (stack.isOf(Items.SPLASH_POTION)) return splashKind(stack);
+        if (stack.is(Items.DIAMOND_SWORD) || stack.is(Items.NETHERITE_SWORD)
+            || stack.is(Items.IRON_SWORD) || stack.is(Items.STONE_SWORD)
+            || stack.is(Items.GOLDEN_SWORD) || stack.is(Items.WOODEN_SWORD)) return SWORD;
+        if (stack.is(Items.DIAMOND_AXE) || stack.is(Items.NETHERITE_AXE)
+            || stack.is(Items.IRON_AXE) || stack.is(Items.STONE_AXE)
+            || stack.is(Items.GOLDEN_AXE) || stack.is(Items.WOODEN_AXE)) return AXE;
+        if (stack.is(Items.DIAMOND_PICKAXE) || stack.is(Items.NETHERITE_PICKAXE)
+            || stack.is(Items.IRON_PICKAXE) || stack.is(Items.STONE_PICKAXE)
+            || stack.is(Items.GOLDEN_PICKAXE) || stack.is(Items.WOODEN_PICKAXE)) return PICKAXE;
+        if (stack.is(Items.BOW)) return BOW;
+        if (stack.is(Items.CROSSBOW)) return CROSSBOW;
+        if (stack.is(Items.OAK_PLANKS) || stack.is(Items.SPRUCE_PLANKS)
+            || stack.is(Items.BIRCH_PLANKS) || stack.is(Items.JUNGLE_PLANKS)
+            || stack.is(Items.ACACIA_PLANKS) || stack.is(Items.DARK_OAK_PLANKS)
+            || stack.is(Items.MANGROVE_PLANKS) || stack.is(Items.CHERRY_PLANKS)
+            || stack.is(Items.CRIMSON_PLANKS) || stack.is(Items.WARPED_PLANKS)) return PLANKS;
+        if (stack.is(Items.COBWEB)) return COBWEB;
+        if (stack.is(Items.WATER_BUCKET)) return WATER_BUCKET;
+        if (stack.is(Items.LAVA_BUCKET)) return LAVA_BUCKET;
+        if (stack.is(Items.GOLDEN_APPLE)) return GOLDEN_APPLE;
+        if (stack.is(Items.ENCHANTED_GOLDEN_APPLE)) return GOLDEN_HEAD;
+        if (stack.is(Items.SPLASH_POTION)) return splashKind(stack);
         return EMPTY;
     }
 
     /** The splash potion this stack is, by its primary effect, or EMPTY. */
     private static KitItem splashKind(ItemStack stack) {
-        PotionContentsComponent contents = stack.get(DataComponentTypes.POTION_CONTENTS);
+        PotionContents contents = stack.get(DataComponents.POTION_CONTENTS);
         if (contents == null) return EMPTY;
-        for (var e : contents.getEffects()) {
-            var t = e.getEffectType();
-            if (t == StatusEffects.INSTANT_HEALTH) return SPLASH_HEALING;
-            if (t == StatusEffects.INSTANT_DAMAGE) return SPLASH_HARMING;
-            if (t == StatusEffects.POISON) return SPLASH_POISON;
-            if (t == StatusEffects.SPEED) return SPLASH_SPEED;
-            if (t == StatusEffects.STRENGTH) return SPLASH_STRENGTH;
+        for (var e : contents.getAllEffects()) {
+            var t = e.getEffect();
+            if (t == MobEffects.INSTANT_HEALTH) return SPLASH_HEALING;
+            if (t == MobEffects.INSTANT_DAMAGE) return SPLASH_HARMING;
+            if (t == MobEffects.POISON) return SPLASH_POISON;
+            if (t == MobEffects.SPEED) return SPLASH_SPEED;
+            if (t == MobEffects.STRENGTH) return SPLASH_STRENGTH;
         }
         return EMPTY;
     }
@@ -97,6 +97,6 @@ public enum KitItem {
     }
 
     public static boolean isArrow(ItemStack stack) {
-        return stack.isOf(Items.ARROW) || stack.isOf(Items.SPECTRAL_ARROW) || stack.isOf(Items.TIPPED_ARROW);
+        return stack.is(Items.ARROW) || stack.is(Items.SPECTRAL_ARROW) || stack.is(Items.TIPPED_ARROW);
     }
 }

@@ -3,39 +3,48 @@ mod events;
 use std::{collections::HashSet, sync::Arc};
 
 use azalea_core::{
+    entity_id::MinecraftEntityId,
     game_type::GameMode,
     position::{ChunkPos, Vec3},
 };
 use azalea_entity::{
-    ActiveEffects, Dead, EntityBundle, EntityKindComponent, HasClientLoaded, LoadedBy, LocalEntity,
-    LookDirection, Physics, PlayerAbilities, Position, RelativeEntityUpdate,
-    indexing::{EntityIdIndex, EntityUuidIndex},
+    Attributes, attributes::AttributeInstance,
+    Dead, EntityBundle, EntityKindComponent, HasClientLoaded, LoadedBy, LocalEntity, LookDirection,
+    Physics, PlayerAbilities, Position,
+    effect_events::{AddEffectEvent, RemoveEffectsEvent},
+    indexing::{EntityIdIndex, EntityUuidIndex, LoadedByQuery, unload_all_entities_for_client},
     inventory::Inventory,
     metadata::{Health, apply_metadata},
 };
-use azalea_protocol::{
-    common::movements::MoveFlags,
-    packets::{ConnectionProtocol, game::*},
+use azalea_protocol::packets::{
+    ConnectionProtocol,
+    game::{
+        c_move_entity_pos_rot::{CompactLookDirection, VecDelta},
+        *,
+    },
 };
 use azalea_registry::builtin::EntityKind;
-use azalea_world::{InstanceContainer, InstanceName, MinecraftEntityId, PartialInstance};
-use bevy_ecs::{prelude::*, system::SystemState};
+use azalea_world::{PartialWorld, WorldName, Worlds};
+use bevy_ecs::prelude::*;
 pub use events::*;
 use tracing::{debug, error, trace, warn};
 
 use crate::{
     ClientInformation,
     block_update::QueuedServerBlockUpdates,
-    chat::{ChatPacket, ChatReceivedEvent},
     chunks,
+    client_chat::{ChatPacket, ChatReceivedEvent},
+    client_inventory::{ClientsideCloseContainerEvent, MenuOpenedEvent, SetContainerContentEvent},
     connection::RawConnection,
     cookies::{RequestCookieEvent, StoreCookieEvent},
     disconnect::DisconnectEvent,
     interact::BlockStatePredictionHandler,
-    inventory::{ClientsideCloseContainerEvent, MenuOpenedEvent, SetContainerContentEvent},
-    local_player::{Hunger, InstanceHolder, LocalGameMode, TabList},
+    local_player::{Experience, Hunger, PreviousGameMode, TabList, TabListResource, WorldHolder},
     movement::{KnockbackData, KnockbackEvent},
-    packet::{as_system, declare_packet_handlers},
+    packet::{
+        as_system, declare_packet_handlers,
+        relative_updates::{EntityUpdateQuery, RelativeEntityUpdate, should_apply_entity_update},
+    },
     player::{GameProfileComponent, PlayerInfo},
     tick_counter::TicksConnected,
 };
@@ -43,7 +52,8 @@ use crate::{
 pub fn process_packet(ecs: &mut World, player: Entity, packet: &ClientboundGamePacket) {
     let mut handler = GamePacketHandler { player, ecs };
 
-    // the order of these doesn't matter, that's decided by the protocol library
+    // the order of these doesn't matter, packet ids are chosen by
+    // azalea-protocol
     declare_packet_handlers!(
         ClientboundGamePacket,
         packet,
@@ -115,6 +125,7 @@ pub fn process_packet(ecs: &mut World, player: Entity, packet: &ClientboundGameP
             custom_chat_completions,
             delete_chat,
             explode,
+            add_entity_motion,
             forget_level_chunk,
             mount_screen_open,
             map_item_data,
@@ -188,6 +199,11 @@ pub fn process_packet(ecs: &mut World, player: Entity, packet: &ClientboundGameP
             debug_entity_value,
             debug_event,
             game_test_highlight_pos,
+            low_disk_space_warning,
+            game_rule_values,
+            post_effects,
+            swing_animation,
+            add_transient_block,
         ]
     );
 }
@@ -206,131 +222,112 @@ impl GamePacketHandler<'_> {
                 (
                     &GameProfileComponent,
                     &ClientInformation,
-                    Option<&mut InstanceName>,
-                    Option<&mut LoadedBy>,
+                    Option<&mut WorldName>,
                     &mut EntityIdIndex,
-                    &mut InstanceHolder,
+                    &mut WorldHolder,
                 ),
                 With<LocalEntity>,
             >,
-            MessageWriter<InstanceLoadedEvent>,
-            ResMut<InstanceContainer>,
+            MessageWriter<WorldLoadedEvent>,
+            ResMut<Worlds>,
             ResMut<EntityUuidIndex>,
-            Query<&mut LoadedBy, Without<LocalEntity>>,
+            LoadedByQuery,
         )>(
             self.ecs,
             |(
                 mut commands,
                 mut query,
-                mut instance_loaded_events,
-                mut instance_container,
+                mut world_loaded_events,
+                mut worlds,
                 mut entity_uuid_index,
-                mut loaded_by_query,
+                loaded_by_query,
             )| {
                 let (
                     game_profile,
                     client_information,
-                    instance_name,
-                    loaded_by,
+                    world_name,
                     mut entity_id_index,
-                    mut instance_holder,
+                    mut world_holder,
                 ) = query.get_mut(self.player).unwrap();
 
-                let new_instance_name = p.common.dimension.clone();
+                let new_world_name = WorldName(p.common.dimension.clone());
 
-                if let Some(mut instance_name) = instance_name {
-                    **instance_name = new_instance_name.clone();
+                if let Some(mut world_name) = world_name {
+                    *world_name = new_world_name.clone();
                 } else {
-                    commands
-                        .entity(self.player)
-                        .insert(InstanceName(new_instance_name.clone()));
+                    commands.entity(self.player).insert(new_world_name.clone());
                 }
 
-                let weak_instance;
+                let weak_world;
                 {
-                    let client_registries = &instance_holder.instance.read().registries;
+                    let client_registries = &world_holder.shared.read().registries;
 
-                    let Some((_dimension_type, dimension_data)) =
-                        p.common.dimension_type(client_registries)
-                    else {
+                    let Some(dimension_data) = p.common.dimension_data(client_registries) else {
                         return;
                     };
 
-                    // add this world to the instance_container (or don't if it's already
+                    // add this world to the `worlds` (or don't, if it's already
                     // there)
-                    weak_instance = instance_container.get_or_insert(
-                        new_instance_name.clone(),
+                    weak_world = worlds.get_or_insert(
+                        new_world_name.clone(),
                         dimension_data.height,
                         dimension_data.min_y,
                         client_registries,
                     );
-                    instance_loaded_events.write(InstanceLoadedEvent {
+                    world_loaded_events.write(WorldLoadedEvent {
                         entity: self.player,
-                        name: new_instance_name.clone(),
-                        instance: Arc::downgrade(&weak_instance),
+                        name: new_world_name.clone(),
+                        world: Arc::downgrade(&weak_world),
                     });
                 }
 
-                // set the partial_world to an empty world
-                // (when we add chunks or entities those will be in the
-                // instance_container)
+                // set the partial world to an empty world (when we add chunks
+                // or entities those will be in the `worlds`)
 
-                *instance_holder.partial_instance.write() = PartialInstance::new(
-                    azalea_world::chunk_storage::calculate_chunk_storage_range(
+                *world_holder.partial.write() = PartialWorld::new(
+                    azalea_world::chunk::calculate_chunk_storage_range(
                         client_information.view_distance.into(),
                     ),
-                    // this argument makes it so other clients don't update this player entity
-                    // in a shared instance
+                    // this argument makes it so other clients don't update this
+                    // player entity in a shared world
                     Some(self.player),
                 );
                 {
-                    let client_registries = instance_holder.instance.read().registries.clone();
-                    let shared_registries = &mut weak_instance.write().registries;
-                    // add the registries from this instance to the weak instance
-                    shared_registries.extend(client_registries);
+                    let client_registries = world_holder.shared.read().registries.clone();
+                    let shared_registries = &mut weak_world.write().registries;
+                    // add the registries from this world to the weak world
+                    shared_registries
+                        .contents
+                        .extend(client_registries.contents);
                 }
-                instance_holder.instance = weak_instance;
+                world_holder.shared = weak_world;
 
                 let entity_bundle = EntityBundle::new(
                     game_profile.uuid,
+                    p.entity_id,
                     Vec3::ZERO,
                     EntityKind::Player,
-                    new_instance_name,
+                    new_world_name,
                 );
-                let entity_id = p.player_id;
                 // insert our components into the ecs :)
                 commands.entity(self.player).insert((
-                    entity_id,
-                    LocalGameMode {
-                        current: p.common.game_type,
-                        previous: p.common.previous_game_type.into(),
-                    },
                     entity_bundle,
+                    p.common.game_type,
+                    PreviousGameMode(p.common.previous_game_type.into()),
                     TicksConnected(0),
                 ));
 
                 azalea_entity::indexing::add_entity_to_indexes(
-                    entity_id,
+                    p.entity_id,
                     self.player,
                     Some(game_profile.uuid),
                     &mut entity_id_index,
                     &mut entity_uuid_index,
-                    &mut instance_holder.instance.write(),
+                    &mut world_holder.shared.write(),
                 );
 
                 // every entity is now unloaded by this player
-                for mut loaded_by in &mut loaded_by_query.iter_mut() {
-                    loaded_by.remove(&self.player);
-                }
-
-                // update or insert loaded_by
-                if let Some(mut loaded_by) = loaded_by {
-                    loaded_by.insert(self.player);
-                } else {
-                    commands
-                        .entity(self.player)
-                        .insert(LoadedBy(HashSet::from_iter(vec![self.player])));
-                }
+                unload_all_entities_for_client(&mut commands, &loaded_by_query, self.player);
             },
         );
     }
@@ -340,8 +337,8 @@ impl GamePacketHandler<'_> {
     }
 
     pub fn chunk_batch_start(&mut self, _p: &ClientboundChunkBatchStart) {
-        // the packet is empty, it's just a marker to tell us when the batch starts and
-        // ends
+        // the packet is empty, it's just a marker to tell us when the batch
+        // starts and ends
         debug!("Got chunk batch start");
 
         as_system::<MessageWriter<_>>(self.ecs, |mut events| {
@@ -388,8 +385,15 @@ impl GamePacketHandler<'_> {
         debug!("Got set cursor item packet {p:?}");
     }
 
-    pub fn update_tags(&mut self, _p: &ClientboundUpdateTags) {
+    pub fn update_tags(&mut self, p: &ClientboundUpdateTags) {
         debug!("Got update tags packet");
+        as_system::<Query<&WorldHolder>>(self.ecs, |mut query| {
+            let world_holder = query.get_mut(self.player).unwrap();
+            let mut world = world_holder.shared.write();
+            // vanilla does a thing where it calls .apply() on the new tags, but
+            // i don't think that's relevant for us?
+            world.registries.tags.extend(p.tags.clone())
+        });
     }
 
     pub fn disconnect(&mut self, p: &ClientboundDisconnect) {
@@ -430,16 +434,14 @@ impl GamePacketHandler<'_> {
             // send the relevant packets
             commands.trigger(SendGamePacketEvent::new(
                 self.player,
-                ServerboundAcceptTeleportation { id: p.id },
-            ));
-            commands.trigger(SendGamePacketEvent::new(
-                self.player,
-                ServerboundMovePlayerPosRot {
-                    pos: **position,
-                    look_direction: *direction,
-                    flags: MoveFlags::default(),
+                ServerboundAcceptTeleportation {
+                    id: p.id,
+                    position: **position,
+                    direction: *direction,
                 },
             ));
+
+            // TODO: stopDestroyBlock is called here
         });
     }
 
@@ -450,7 +452,7 @@ impl GamePacketHandler<'_> {
             Query<&mut TabList>,
             MessageWriter<AddPlayerEvent>,
             MessageWriter<UpdatePlayerEvent>,
-            ResMut<TabList>,
+            ResMut<TabListResource>,
         )>(
             self.ecs,
             |(
@@ -498,7 +500,7 @@ impl GamePacketHandler<'_> {
                     }
                 }
 
-                *tab_list_resource = tab_list.clone();
+                *tab_list_resource = tab_list.clone().into();
             },
         );
     }
@@ -509,7 +511,7 @@ impl GamePacketHandler<'_> {
         as_system::<(
             Query<&mut TabList>,
             MessageWriter<RemovePlayerEvent>,
-            ResMut<TabList>,
+            ResMut<TabListResource>,
         )>(
             self.ecs,
             |(mut query, mut remove_player_events, mut tab_list_resource)| {
@@ -531,9 +533,9 @@ impl GamePacketHandler<'_> {
     pub fn set_chunk_cache_center(&mut self, p: &ClientboundSetChunkCacheCenter) {
         debug!("Got chunk cache center packet {p:?}");
 
-        as_system::<Query<&InstanceHolder>>(self.ecs, |mut query| {
-            let instance_holder = query.get_mut(self.player).unwrap();
-            let mut partial_world = instance_holder.partial_instance.write();
+        as_system::<Query<&WorldHolder>>(self.ecs, |mut query| {
+            let world_holder = query.get_mut(self.player).unwrap();
+            let mut partial_world = world_holder.partial.write();
 
             partial_world
                 .chunks
@@ -563,53 +565,64 @@ impl GamePacketHandler<'_> {
 
         as_system::<(
             Commands,
-            Query<(&mut EntityIdIndex, Option<&InstanceName>, Option<&TabList>)>,
-            Query<&mut LoadedBy>,
+            Query<(&mut EntityIdIndex, Option<&WorldName>, Option<&TabList>)>,
+            Query<(), With<LocalEntity>>,
+            Query<&LoadedBy>,
             Query<Entity>,
-            Res<InstanceContainer>,
+            Res<Worlds>,
             ResMut<EntityUuidIndex>,
         )>(
             self.ecs,
             |(
                 mut commands,
                 mut query,
+                local_entity_query,
                 mut loaded_by_query,
                 entity_query,
-                instance_container,
+                worlds,
                 mut entity_uuid_index,
             )| {
-                let (mut entity_id_index, instance_name, tab_list) =
+                let (mut entity_id_index, world_name, tab_list) =
                     query.get_mut(self.player).unwrap();
 
                 let entity_id = p.id;
 
-                let Some(instance_name) = instance_name else {
+                let Some(world_name) = world_name else {
                     warn!("got add player packet but we haven't gotten a login packet yet");
                     return;
                 };
 
-                // check if the entity already exists, and if it does then only add to LoadedBy
-                let instance = instance_container.get(instance_name).unwrap();
-                if let Some(&ecs_entity) = instance.read().entity_by_id.get(&entity_id) {
+                // check if the entity already exists, and if it does then only
+                // add to LoadedBy
+                let world = worlds.get(world_name).unwrap();
+                if let Some(&ecs_entity) = world.read().entity_by_id.get(&entity_id) {
+                    let mut loaded_by = loaded_by_query
+                        .get_mut(ecs_entity)
+                        .cloned()
+                        .unwrap_or_default();
+
                     // entity already exists
-                    let Ok(mut loaded_by) = loaded_by_query.get_mut(ecs_entity) else {
-                        // LoadedBy for this entity isn't in the ecs! figure out what went wrong
-                        // and print an error
-
-                        let entity_in_ecs = entity_query.get(ecs_entity).is_ok();
-
-                        if entity_in_ecs {
-                            error!(
-                                "LoadedBy for entity {entity_id:?} ({ecs_entity:?}) isn't in the ecs, but the entity is in entity_by_id"
-                            );
-                        } else {
-                            error!(
-                                "Entity {entity_id:?} ({ecs_entity:?}) isn't in the ecs, but the entity is in entity_by_id"
-                            );
+                    if loaded_by.is_empty() {
+                        // LoadedBy for this entity isn't in the ecs! figure out
+                        // what went wrong and maybe log an error
+                        let is_local_entity = local_entity_query.get(ecs_entity).is_ok();
+                        if !is_local_entity {
+                            let entity_in_ecs = entity_query.get(ecs_entity).is_ok();
+                            if entity_in_ecs {
+                                error!(
+                                    "LoadedBy for entity {entity_id:?} ({ecs_entity:?}) isn't in the ecs, but the entity is in entity_by_id"
+                                );
+                            } else {
+                                error!(
+                                    "Entity {entity_id:?} ({ecs_entity:?}) isn't in the ecs, but the entity is in entity_by_id"
+                                );
+                            }
+                            return;
                         }
-                        return;
-                    };
+                    }
+
                     loaded_by.insert(self.player);
+                    commands.entity(ecs_entity).insert(loaded_by);
 
                     // per-client id index
                     entity_id_index.insert(entity_id, ecs_entity);
@@ -620,9 +633,8 @@ impl GamePacketHandler<'_> {
 
                 // entity doesn't exist in the global index!
 
-                let bundle = p.as_entity_bundle((**instance_name).clone());
-                let mut spawned =
-                    commands.spawn((entity_id, LoadedBy(HashSet::from([self.player])), bundle));
+                let bundle = p.as_entity_bundle(world_name.to_owned());
+                let mut spawned = commands.spawn((LoadedBy(HashSet::from([self.player])), bundle));
                 let ecs_entity: Entity = spawned.id();
                 debug!(
                     "spawned entity {ecs_entity:?} with id {entity_id:?} at {pos:?}",
@@ -635,21 +647,21 @@ impl GamePacketHandler<'_> {
                     Some(p.uuid),
                     &mut entity_id_index,
                     &mut entity_uuid_index,
-                    &mut instance.write(),
+                    &mut world.write(),
                 );
 
                 // add the GameProfileComponent if the uuid is in the tab list
                 if let Some(tab_list) = tab_list {
-                    // (technically this makes it possible for non-player entities to have
-                    // GameProfileComponents but the server would have to be doing something
-                    // really weird)
+                    // (technically this makes it possible for non-player
+                    // entities to have GameProfileComponents but the server
+                    // would have to be doing something really weird)
                     if let Some(player_info) = tab_list.get(&p.uuid) {
                         spawned.insert(GameProfileComponent(player_info.profile.clone()));
                     }
                 }
 
-                // the bundle doesn't include the default entity metadata so we add that
-                // separately
+                // the bundle doesn't include the default entity metadata so we
+                // add that separately
                 p.apply_metadata(&mut spawned);
             },
         );
@@ -658,12 +670,13 @@ impl GamePacketHandler<'_> {
     pub fn set_entity_data(&mut self, p: &ClientboundSetEntityData) {
         as_system::<(
             Commands,
-            Query<(&EntityIdIndex, &InstanceHolder)>,
-            // this is a separate query since it's applied on the entity id that's being updated
-            // instead of the player that received the packet
+            Query<(&EntityIdIndex, &WorldHolder)>,
+            // this is a separate query since it's applied on the entity id
+            // that's being updated instead of the player that received the
+            // packet
             Query<&EntityKindComponent>,
         )>(self.ecs, |(mut commands, query, entity_kind_query)| {
-            let (entity_id_index, instance_holder) = query.get(self.player).unwrap();
+            let (entity_id_index, world_holder) = query.get(self.player).unwrap();
 
             let entity = entity_id_index.get_by_minecraft_entity(p.id);
 
@@ -685,70 +698,97 @@ impl GamePacketHandler<'_> {
             };
             let entity_kind = **entity_kind;
 
-            debug!("Got set entity data packet {p:?} for entity of kind {entity_kind:?}");
+            trace!("Got set entity data packet {p:?} for entity {entity} of kind {entity_kind:?}");
 
             let packed_items = p.packed_items.clone().to_vec();
 
-            // we use RelativeEntityUpdate because it makes sure changes aren't made
-            // multiple times
+            // we use RelativeEntityUpdate because it makes sure changes aren't
+            // made multiple times
             commands.entity(entity).queue(RelativeEntityUpdate::new(
-                instance_holder.partial_instance.clone(),
+                world_holder.partial.clone(),
                 move |entity| {
                     let entity_id = entity.id();
                     entity.world_scope(|world| {
-                        let mut commands_system_state = SystemState::<Commands>::new(world);
-                        let mut commands = commands_system_state.get_mut(world);
+                        let mut commands = world.commands();
                         let mut entity_commands = commands.entity(entity_id);
                         if let Err(e) =
                             apply_metadata(&mut entity_commands, entity_kind, packed_items)
                         {
                             warn!("{e}");
                         }
-                        commands_system_state.apply(world);
+                        world.flush();
                     });
                 },
             ));
         });
     }
 
-    pub fn update_attributes(&mut self, _p: &ClientboundUpdateAttributes) {
-        // debug!("Got update attributes packet {p:?}");
+    // rl-minecraft-ai patch: upstream ignores this packet. The server takes the
+    // sprint bonus off the movement speed with it after a sprint hit, and a
+    // player is slower from then until the next W-tap.
+    pub fn update_attributes(&mut self, p: &ClientboundUpdateAttributes) {
+        as_system::<(Query<&EntityIdIndex>, Query<&mut Attributes>)>(
+            self.ecs,
+            |(index_query, mut attributes_query)| {
+                let Some(entity) = index_query
+                    .get(self.player)
+                    .ok()
+                    .and_then(|index| index.get_by_minecraft_entity(p.entity_id))
+                else {
+                    return;
+                };
+                let Ok(mut attributes) = attributes_query.get_mut(entity) else {
+                    return;
+                };
+                for snapshot in &p.values {
+                    let Some(instance) = attributes.get_mut(snapshot.attribute) else {
+                        continue;
+                    };
+                    *instance = AttributeInstance::new(snapshot.base);
+                    for modifier in &snapshot.modifiers {
+                        instance.insert(modifier.clone());
+                    }
+                }
+            },
+        );
     }
 
     pub fn set_entity_motion(&mut self, p: &ClientboundSetEntityMotion) {
-        // vanilla servers use this packet for knockback, but note that the Explode
-        // packet is also sometimes used by servers for knockback
+        // vanilla servers use this packet for knockback, but note that the
+        // Explode packet is also sometimes used by servers for knockback
 
-        as_system::<(Commands, Query<(&EntityIdIndex, &InstanceHolder)>)>(
-            self.ecs,
-            |(mut commands, query)| {
-                let (entity_id_index, instance_holder) = query.get(self.player).unwrap();
+        as_system::<(
+            Commands,
+            Query<(&EntityIdIndex, &WorldHolder)>,
+            EntityUpdateQuery,
+        )>(self.ecs, |(mut commands, query, entity_update_query)| {
+            let (entity_id_index, world_holder) = query.get(self.player).unwrap();
 
-                let Some(entity) = entity_id_index.get_by_minecraft_entity(p.id) else {
-                    // note that this log (and some other ones like the one in RemoveEntities)
-                    // sometimes happens when killing mobs. it seems to be a vanilla bug, which is
-                    // why it's a debug log instead of a warning
-                    debug!(
-                        "Got set entity motion packet for unknown entity id {}",
-                        p.id
-                    );
-                    return;
-                };
+            let Some(entity) = entity_id_index.get_by_minecraft_entity(p.id) else {
+                // note that this log (and some other ones like the one in
+                // RemoveEntities) sometimes happens when killing mobs. it seems
+                // to be a vanilla bug, which is why it's a debug log instead of
+                // a warning
+                debug!(
+                    "Got set entity motion packet for unknown entity id {}",
+                    p.id
+                );
+                return;
+            };
 
-                // this is to make sure the same entity velocity update doesn't get sent
-                // multiple times when in swarms
+            let data = KnockbackData::Set(p.delta.to_vec3());
 
-                let data = KnockbackData::Set(p.delta.to_vec3());
-
-                commands.entity(entity).queue(RelativeEntityUpdate::new(
-                    instance_holder.partial_instance.clone(),
-                    move |entity_mut| {
-                        entity_mut
-                            .world_scope(|world| world.trigger(KnockbackEvent { entity, data }));
-                    },
-                ));
-            },
-        );
+            // this is to make sure the same entity velocity update doesn't get
+            // sent multiple times when in swarms
+            if should_apply_entity_update(
+                &mut commands,
+                &mut world_holder.partial.write(),
+                entity,
+                entity_update_query,
+            ) {
+                commands.trigger(KnockbackEvent { entity, data });
+            }
+        });
     }
 
     pub fn set_entity_link(&mut self, p: &ClientboundSetEntityLink) {
@@ -784,15 +824,22 @@ impl GamePacketHandler<'_> {
 
     pub fn set_experience(&mut self, p: &ClientboundSetExperience) {
         debug!("Got set experience packet {p:?}");
+
+        as_system::<Query<&mut Experience>>(self.ecs, |mut query| {
+            let mut experience = query.get_mut(self.player).unwrap();
+            experience.progress = p.experience_progress;
+            experience.level = p.experience_level;
+            experience.total = p.total_experience;
+        });
     }
 
     pub fn teleport_entity(&mut self, p: &ClientboundTeleportEntity) {
         debug!("Got teleport entity packet {p:?}");
 
-        as_system::<(Commands, Query<(&EntityIdIndex, &InstanceHolder)>)>(
+        as_system::<(Commands, Query<(&EntityIdIndex, &WorldHolder)>)>(
             self.ecs,
-            |(mut commands, mut query)| {
-                let (entity_id_index, instance_holder) = query.get_mut(self.player).unwrap();
+            |(mut commands, query)| {
+                let (entity_id_index, world_holder) = query.get(self.player).unwrap();
 
                 let Some(entity) = entity_id_index.get_by_minecraft_entity(p.id) else {
                     warn!("Got teleport entity packet for unknown entity id {}", p.id);
@@ -803,7 +850,7 @@ impl GamePacketHandler<'_> {
                 let change = p.change.clone();
 
                 commands.entity(entity).queue(RelativeEntityUpdate::new(
-                    instance_holder.partial_instance.clone(),
+                    world_holder.partial.clone(),
                     move |entity| {
                         let entity_id = entity.id();
                         entity.world_scope(move |world| {
@@ -818,7 +865,8 @@ impl GamePacketHandler<'_> {
                                 &mut look_direction,
                                 &mut physics,
                             );
-                            // old_pos is set to the current position when we're teleported
+                            // old_pos is set to the current position when we're
+                            // teleported
                             physics.set_old_pos(old_position);
                         });
                     },
@@ -834,153 +882,102 @@ impl GamePacketHandler<'_> {
     pub fn rotate_head(&mut self, _p: &ClientboundRotateHead) {}
 
     pub fn move_entity_pos(&mut self, p: &ClientboundMoveEntityPos) {
-        as_system::<(Commands, Query<(&EntityIdIndex, &InstanceHolder)>)>(
+        as_system::<(
+            Commands,
+            Query<(&EntityIdIndex, &WorldHolder)>,
+            MoveEntityQuery,
+            EntityUpdateQuery,
+        )>(
             self.ecs,
-            |(mut commands, mut query)| {
-                let (entity_id_index, instance_holder) = query.get_mut(self.player).unwrap();
-
-                debug!("Got move entity pos packet {p:?}");
-
-                let entity_id = p.entity_id;
-                let Some(entity) = entity_id_index.get_by_minecraft_entity(entity_id) else {
-                    debug!("Got move entity pos packet for unknown entity id {entity_id}");
-                    return;
-                };
-
-                let new_delta = p.delta.clone();
-                let new_on_ground = p.on_ground;
-                commands.entity(entity).queue(RelativeEntityUpdate::new(
-                    instance_holder.partial_instance.clone(),
-                    move |entity_mut| {
-                        let mut physics = entity_mut.get_mut::<Physics>().unwrap();
-                        let new_pos = physics.vec_delta_codec.decode(&new_delta);
-                        physics.vec_delta_codec.set_base(new_pos);
-                        physics.set_on_ground(new_on_ground);
-
-                        let mut position = entity_mut.get_mut::<Position>().unwrap();
-                        if new_pos != **position {
-                            **position = new_pos;
-                        }
-
-                        trace!(
-                            "Applied movement update for {entity_id} / {entity}",
-                            entity = entity_mut.id()
-                        );
+            |(commands, player_query, entity_query, entity_update_query)| {
+                move_entity(
+                    self.player,
+                    commands,
+                    MoveEntity {
+                        entity_id: p.entity_id,
+                        delta: Some(p.delta.clone()),
+                        look_direction: None,
+                        on_ground: p.properties.on_ground(),
                     },
-                ));
-            },
-        );
-    }
-
-    pub fn move_entity_pos_rot(&mut self, p: &ClientboundMoveEntityPosRot) {
-        as_system::<(Commands, Query<(&EntityIdIndex, &InstanceHolder)>)>(
-            self.ecs,
-            |(mut commands, mut query)| {
-                let (entity_id_index, instance_holder) = query.get_mut(self.player).unwrap();
-
-                debug!("Got move entity pos rot packet {p:?}");
-
-                let entity = entity_id_index.get_by_minecraft_entity(p.entity_id);
-
-                let Some(entity) = entity else {
-                    // often triggered by hypixel :(
-                    debug!(
-                        "Got move entity pos rot packet for unknown entity id {}",
-                        p.entity_id
-                    );
-                    return;
-                };
-
-                let new_delta = p.delta.clone();
-                let new_look_direction = LookDirection::new(
-                    (p.y_rot as i32 * 360) as f32 / 256.,
-                    (p.x_rot as i32 * 360) as f32 / 256.,
+                    player_query,
+                    entity_query,
+                    entity_update_query,
                 );
-
-                let new_on_ground = p.on_ground;
-
-                commands.entity(entity).queue(RelativeEntityUpdate::new(
-                    instance_holder.partial_instance.clone(),
-                    move |entity_mut| {
-                        let mut physics = entity_mut.get_mut::<Physics>().unwrap();
-                        let new_position = physics.vec_delta_codec.decode(&new_delta);
-                        physics.vec_delta_codec.set_base(new_position);
-                        physics.set_on_ground(new_on_ground);
-
-                        let mut position = entity_mut.get_mut::<Position>().unwrap();
-                        if new_position != **position {
-                            **position = new_position;
-                        }
-
-                        let mut look_direction = entity_mut.get_mut::<LookDirection>().unwrap();
-                        if new_look_direction != *look_direction {
-                            *look_direction = new_look_direction;
-                        }
-                    },
-                ));
             },
         );
     }
-
-    pub fn move_entity_rot(&mut self, p: &ClientboundMoveEntityRot) {
-        as_system::<(Commands, Query<(&EntityIdIndex, &InstanceHolder)>)>(
+    pub fn move_entity_pos_rot(&mut self, p: &ClientboundMoveEntityPosRot) {
+        as_system::<(
+            Commands,
+            Query<(&EntityIdIndex, &WorldHolder)>,
+            MoveEntityQuery,
+            EntityUpdateQuery,
+        )>(
             self.ecs,
-            |(mut commands, mut query)| {
-                let (entity_id_index, instance_holder) = query.get_mut(self.player).unwrap();
-
-                let entity = entity_id_index.get_by_minecraft_entity(p.entity_id);
-                if let Some(entity) = entity {
-                    let new_look_direction = LookDirection::new(
-                        (p.y_rot as i32 * 360) as f32 / 256.,
-                        (p.x_rot as i32 * 360) as f32 / 256.,
-                    );
-                    let new_on_ground = p.on_ground;
-
-                    commands.entity(entity).queue(RelativeEntityUpdate::new(
-                        instance_holder.partial_instance.clone(),
-                        move |entity_mut| {
-                            let mut physics = entity_mut.get_mut::<Physics>().unwrap();
-                            physics.set_on_ground(new_on_ground);
-
-                            let mut look_direction = entity_mut.get_mut::<LookDirection>().unwrap();
-                            if new_look_direction != *look_direction {
-                                *look_direction = new_look_direction;
-                            }
-                        },
-                    ));
-                } else {
-                    warn!(
-                        "Got move entity rot packet for unknown entity id {}",
-                        p.entity_id
-                    );
-                }
+            |(commands, player_query, entity_query, entity_update_query)| {
+                move_entity(
+                    self.player,
+                    commands,
+                    MoveEntity {
+                        entity_id: p.entity_id,
+                        delta: Some(p.delta.clone()),
+                        look_direction: Some(p.look_direction),
+                        on_ground: p.properties.on_ground(),
+                    },
+                    player_query,
+                    entity_query,
+                    entity_update_query,
+                );
             },
         );
     }
+    pub fn move_entity_rot(&mut self, p: &ClientboundMoveEntityRot) {
+        as_system::<(
+            Commands,
+            Query<(&EntityIdIndex, &WorldHolder)>,
+            MoveEntityQuery,
+            EntityUpdateQuery,
+        )>(
+            self.ecs,
+            |(commands, player_query, entity_query, entity_update_query)| {
+                move_entity(
+                    self.player,
+                    commands,
+                    MoveEntity {
+                        entity_id: p.entity_id,
+                        delta: None,
+                        look_direction: Some(p.look_direction),
+                        on_ground: p.on_ground,
+                    },
+                    player_query,
+                    entity_query,
+                    entity_update_query,
+                );
+            },
+        );
+    }
+
     pub fn keep_alive(&mut self, p: &ClientboundKeepAlive) {
         debug!("Got keep alive packet {p:?} for {:?}", self.player);
 
-        as_system::<(MessageWriter<KeepAliveEvent>, Commands)>(
-            self.ecs,
-            |(mut keepalive_events, mut commands)| {
-                keepalive_events.write(KeepAliveEvent {
-                    entity: self.player,
-                    id: p.id,
-                });
-                commands.trigger(SendGamePacketEvent::new(
-                    self.player,
-                    ServerboundKeepAlive { id: p.id },
-                ));
-            },
-        );
+        as_system::<Commands>(self.ecs, |mut commands| {
+            commands.trigger(KeepAliveEvent {
+                entity: self.player,
+                id: p.id,
+            });
+            commands.trigger(SendGamePacketEvent::new(
+                self.player,
+                ServerboundKeepAlive { id: p.id },
+            ));
+        });
     }
 
     pub fn remove_entities(&mut self, p: &ClientboundRemoveEntities) {
         debug!("Got remove entities packet {p:?}");
 
-        as_system::<(Query<&mut EntityIdIndex>, Query<&mut LoadedBy>)>(
+        as_system::<(Commands, Query<&mut EntityIdIndex>, Query<&LoadedBy>)>(
             self.ecs,
-            |(mut query, mut entity_query)| {
+            |(mut commands, mut query, entity_query)| {
                 let Ok(mut entity_id_index) = query.get_mut(self.player) else {
                     warn!("our local player doesn't have EntityIdIndex");
                     return;
@@ -993,20 +990,25 @@ impl GamePacketHandler<'_> {
                         );
                         continue;
                     };
-                    let Ok(mut loaded_by) = entity_query.get_mut(entity) else {
+                    let Ok(loaded_by) = entity_query.get(entity) else {
                         warn!(
                             "tried to despawn entity {id} but it doesn't have a LoadedBy component",
                         );
                         continue;
                     };
 
-                    // the `remove_despawned_entities_from_indexes` system will despawn the entity
-                    // if it's not loaded by anything anymore
+                    // the `remove_despawned_entity_from_indexes` event will
+                    // despawn the entity if it's not loaded by anything anymore
 
-                    // also we can't just ecs.despawn because if we're in a swarm then the entity
-                    // might still be loaded by another client
+                    // also we can't just ecs.despawn because if we're in a
+                    // swarm then the entity might still be loaded by another
+                    // client
 
+                    // this is immutable because bevy only lets us have
+                    // observers on insert rather than mutate
+                    let mut loaded_by = loaded_by.clone();
                     loaded_by.remove(&self.player);
+                    commands.entity(entity).insert(loaded_by);
                 }
             },
         );
@@ -1083,11 +1085,9 @@ impl GamePacketHandler<'_> {
         #[allow(clippy::single_match)]
         match p.event {
             EventType::ChangeGameMode => {
-                as_system::<Query<&mut LocalGameMode>>(self.ecs, |mut query| {
-                    let mut local_game_mode = query.get_mut(self.player).unwrap();
-                    if let Some(new_game_mode) = GameMode::from_id(p.param as u8) {
-                        local_game_mode.current = new_game_mode;
-                    }
+                as_system::<Query<&mut GameMode>>(self.ecs, |mut query| {
+                    let mut game_mode = query.get_mut(self.player).unwrap();
+                    *game_mode = GameMode::from_id(p.param as i32);
                 });
             }
             _ => {}
@@ -1109,48 +1109,46 @@ impl GamePacketHandler<'_> {
     pub fn update_mob_effect(&mut self, p: &ClientboundUpdateMobEffect) {
         debug!("Got update mob effect packet {p:?}");
 
-        let mob_effect = p.mob_effect;
-        let effect_data = &p.data;
+        as_system::<(
+            Commands,
+            Query<(&EntityIdIndex, &WorldHolder)>,
+            EntityUpdateQuery,
+        )>(self.ecs, |(mut commands, query, entity_update_query)| {
+            let (entity_id_index, world_holder) = query.get(self.player).unwrap();
 
-        as_system::<(Commands, Query<(&EntityIdIndex, &InstanceHolder)>)>(
-            self.ecs,
-            |(mut commands, query)| {
-                let (entity_id_index, instance_holder) = query.get(self.player).unwrap();
+            let Some(entity) = entity_id_index.get_by_minecraft_entity(p.entity_id) else {
+                debug!(
+                    "Got update mob effect packet for unknown entity id {}",
+                    p.entity_id
+                );
+                return;
+            };
 
-                let Some(entity) = entity_id_index.get_by_minecraft_entity(p.entity_id) else {
-                    debug!(
-                        "Got update mob effect packet for unknown entity id {}",
-                        p.entity_id
-                    );
-                    return;
-                };
+            if !should_apply_entity_update(
+                &mut commands,
+                &mut world_holder.partial.write(),
+                entity,
+                entity_update_query,
+            ) {
+                return;
+            }
 
-                let partial_instance = instance_holder.partial_instance.clone();
-                let effect_data = effect_data.clone();
-                commands.entity(entity).queue(RelativeEntityUpdate::new(
-                    partial_instance,
-                    move |entity| {
-                        if let Some(mut active_effects) = entity.get_mut::<ActiveEffects>() {
-                            active_effects.insert(mob_effect, effect_data.clone());
-                        } else {
-                            let mut active_effects = ActiveEffects::default();
-                            active_effects.insert(mob_effect, effect_data.clone());
-                            entity.insert(active_effects);
-                        }
-                    },
-                ));
-            },
-        );
+            commands.trigger(AddEffectEvent {
+                entity,
+                id: p.mob_effect,
+                data: p.data.clone(),
+            });
+        });
     }
 
     pub fn award_stats(&mut self, _p: &ClientboundAwardStats) {}
 
     pub fn block_changed_ack(&mut self, p: &ClientboundBlockChangedAck) {
-        as_system::<Query<(&InstanceHolder, &mut BlockStatePredictionHandler)>>(
+        as_system::<Query<(&WorldHolder, &mut BlockStatePredictionHandler)>>(
             self.ecs,
             |mut query| {
                 let (local_player, mut prediction_handler) = query.get_mut(self.player).unwrap();
-                let world = local_player.instance.read();
+                let world = local_player.shared.read();
                 prediction_handler.end_prediction_up_to(p.seq, &world);
             },
         );
@@ -1215,24 +1213,26 @@ impl GamePacketHandler<'_> {
                 // -1 means carried item
                 inventory.carried = p.item_stack.clone();
             } else if p.container_id == -2 {
-                if let Some(slot) = inventory.inventory_menu.slot_mut(p.slot.into()) {
+                if let Some(slot) = inventory.inventory_menu.slot_mut(p.slot) {
                     *slot = p.item_stack.clone();
                 }
             } else {
                 let is_creative_mode_and_inventory_closed = false;
-                // technically minecraft has slightly different behavior here if you're in
-                // creative mode and have your inventory open
-                if p.container_id == 0 && azalea_inventory::Player::is_hotbar_slot(p.slot.into()) {
-                    // minecraft also sets a "pop time" here which is used for an animation
-                    // but that's not really necessary
-                    if let Some(slot) = inventory.inventory_menu.slot_mut(p.slot.into()) {
+                // technically minecraft has slightly different behavior here if
+                // you're in creative mode and have your inventory open
+                if p.container_id == 0 && azalea_inventory::Player::is_hotbar_slot(p.slot) {
+                    // minecraft also sets a "pop time" here which is used for
+                    // an animation but that's not really
+                    // necessary
+                    if let Some(slot) = inventory.inventory_menu.slot_mut(p.slot) {
                         *slot = p.item_stack.clone();
                     }
                 } else if p.container_id == inventory.id
                     && (p.container_id != 0 || !is_creative_mode_and_inventory_closed)
                 {
-                    // var2.containerMenu.setItem(var4, var1.getStateId(), var3);
-                    if let Some(slot) = inventory.menu_mut().slot_mut(p.slot.into()) {
+                    // var2.containerMenu.setItem(var4, var1.getStateId(),
+                    // var3);
+                    if let Some(slot) = inventory.menu_mut().slot_mut(p.slot) {
                         *slot = p.item_stack.clone();
                         inventory.state_id = p.state_id;
                     }
@@ -1242,8 +1242,8 @@ impl GamePacketHandler<'_> {
     }
 
     pub fn container_close(&mut self, p: &ClientboundContainerClose) {
-        // there's a container_id field in the packet, but minecraft doesn't actually
-        // check it
+        // there's a container_id field in the packet, but minecraft doesn't
+        // actually check it
 
         debug!("Got container close packet {p:?}");
 
@@ -1262,26 +1262,27 @@ impl GamePacketHandler<'_> {
 
     pub fn explode(&mut self, p: &ClientboundExplode) {
         debug!("Got explode packet {p:?}");
-
+    }
+    pub fn add_entity_motion(&mut self, p: &ClientboundAddEntityMotion) {
+        debug!("Got add entity motion packet {p:?}");
         as_system::<Commands>(self.ecs, |mut knockback_events| {
-            if let Some(knockback) = p.player_knockback {
-                knockback_events.trigger(KnockbackEvent {
-                    entity: self.player,
-                    data: KnockbackData::Add(knockback),
-                });
-            }
+            knockback_events.trigger(KnockbackEvent {
+                entity: self.player,
+                data: KnockbackData::Add(p.impulse.into()),
+            });
         });
     }
 
     pub fn forget_level_chunk(&mut self, p: &ClientboundForgetLevelChunk) {
         debug!("Got forget level chunk packet {p:?}");
 
-        as_system::<Query<&InstanceHolder>>(self.ecs, |mut query| {
+        as_system::<Query<&WorldHolder>>(self.ecs, |mut query| {
             let local_player = query.get_mut(self.player).unwrap();
 
-            let mut partial_instance = local_player.partial_instance.write();
+            let world = local_player.shared.read();
+            let mut partial_world = local_player.partial.write();
 
-            partial_instance.chunks.limited_set(&p.pos, None);
+            partial_world.chunks.forget(&p.pos, &world.chunks);
         });
     }
 
@@ -1352,32 +1353,35 @@ impl GamePacketHandler<'_> {
     pub fn remove_mob_effect(&mut self, p: &ClientboundRemoveMobEffect) {
         debug!("Got remove mob effect packet {p:?}");
 
-        let mob_effect = p.effect;
+        as_system::<(
+            Commands,
+            Query<(&EntityIdIndex, &WorldHolder)>,
+            EntityUpdateQuery,
+        )>(self.ecs, |(mut commands, query, entity_update_query)| {
+            let (entity_id_index, world_holder) = query.get(self.player).unwrap();
 
-        as_system::<(Commands, Query<(&EntityIdIndex, &InstanceHolder)>)>(
-            self.ecs,
-            |(mut commands, query)| {
-                let (entity_id_index, instance_holder) = query.get(self.player).unwrap();
+            let Some(entity) = entity_id_index.get_by_minecraft_entity(p.entity_id) else {
+                debug!(
+                    "Got remove mob effect packet for unknown entity id {}",
+                    p.entity_id
+                );
+                return;
+            };
 
-                let Some(entity) = entity_id_index.get_by_minecraft_entity(p.entity_id) else {
-                    debug!(
-                        "Got remove mob effect packet for unknown entity id {}",
-                        p.entity_id
-                    );
-                    return;
-                };
+            if !should_apply_entity_update(
+                &mut commands,
+                &mut world_holder.partial.write(),
+                entity,
+                entity_update_query,
+            ) {
+                return;
+            }
 
-                let partial_instance = instance_holder.partial_instance.clone();
-                commands.entity(entity).queue(RelativeEntityUpdate::new(
-                    partial_instance,
-                    move |entity| {
-                        if let Some(mut active_effects) = entity.get_mut::<ActiveEffects>() {
-                            active_effects.remove(mob_effect);
-                        }
-                    },
-                ));
-            },
-        );
+            commands.trigger(RemoveEffectsEvent {
+                entity,
+                effects: vec![p.effect],
+            });
+        });
     }
 
     pub fn resource_pack_push(&mut self, p: &ClientboundResourcePackPush) {
@@ -1404,90 +1408,88 @@ impl GamePacketHandler<'_> {
             Commands,
             Query<
                 (
-                    &mut InstanceHolder,
+                    &mut WorldHolder,
+                    &MinecraftEntityId,
                     &GameProfileComponent,
                     &ClientInformation,
-                    Option<&mut InstanceName>,
+                    Option<&mut WorldName>,
                 ),
                 With<LocalEntity>,
             >,
             MessageWriter<_>,
-            ResMut<InstanceContainer>,
-            Query<&mut LoadedBy, Without<LocalEntity>>,
+            ResMut<Worlds>,
+            LoadedByQuery,
         )>(
             self.ecs,
-            |(mut commands, mut query, mut events, mut instance_container, mut loaded_by_query)| {
-                let Ok((mut instance_holder, game_profile, client_information, instance_name)) =
-                    query.get_mut(self.player)
+            |(mut commands, mut query, mut events, mut worlds, loaded_by_query)| {
+                let Ok((
+                    mut world_holder,
+                    minecraft_entity_id,
+                    game_profile,
+                    client_information,
+                    world_name,
+                )) = query.get_mut(self.player)
                 else {
                     warn!("Got respawn packet but player doesn't have the required components");
                     return;
                 };
 
-                let new_instance_name = p.common.dimension.clone();
+                let new_world_name = WorldName(p.common.dimension.clone());
 
-                if let Some(mut instance_name) = instance_name {
-                    **instance_name = new_instance_name.clone();
+                if let Some(mut world_name) = world_name {
+                    *world_name = new_world_name.clone();
                 } else {
-                    commands
-                        .entity(self.player)
-                        .insert(InstanceName(new_instance_name.clone()));
+                    commands.entity(self.player).insert(new_world_name.clone());
                 }
 
-                let weak_instance;
+                let weak_world;
                 {
-                    let client_registries = &instance_holder.instance.read().registries;
-                    let Some((_dimension_type, dimension_data)) =
-                        p.common.dimension_type(client_registries)
-                    else {
+                    let client_registries = &world_holder.shared.read().registries;
+                    let Some(dimension_data) = p.common.dimension_data(client_registries) else {
                         return;
                     };
 
-                    // add this world to the instance_container (or don't if it's already
+                    // add this world to the `worlds` (or don't if it's already
                     // there)
-                    weak_instance = instance_container.get_or_insert(
-                        new_instance_name.clone(),
+                    weak_world = worlds.get_or_insert(
+                        new_world_name.clone(),
                         dimension_data.height,
                         dimension_data.min_y,
                         client_registries,
                     );
-                    events.write(InstanceLoadedEvent {
+                    events.write(WorldLoadedEvent {
                         entity: self.player,
-                        name: new_instance_name.clone(),
-                        instance: Arc::downgrade(&weak_instance),
+                        name: new_world_name.clone(),
+                        world: Arc::downgrade(&weak_world),
                     });
                 }
 
-                // set the partial_world to an empty world
-                // (when we add chunks or entities those will be in the
-                // instance_container)
+                // set the partial world to an empty world (when we add chunks
+                // or entities, those will be in the `worlds`)
 
-                *instance_holder.partial_instance.write() = PartialInstance::new(
-                    azalea_world::chunk_storage::calculate_chunk_storage_range(
+                *world_holder.partial.write() = PartialWorld::new(
+                    azalea_world::chunk::calculate_chunk_storage_range(
                         client_information.view_distance.into(),
                     ),
                     Some(self.player),
                 );
-                instance_holder.instance = weak_instance;
+                world_holder.shared = weak_world;
 
                 // every entity is now unloaded by this player
-                for mut loaded_by in &mut loaded_by_query.iter_mut() {
-                    loaded_by.remove(&self.player);
-                }
+                unload_all_entities_for_client(&mut commands, &loaded_by_query, self.player);
 
                 // this resets a bunch of our components like physics and stuff
                 let entity_bundle = EntityBundle::new(
                     game_profile.uuid,
+                    *minecraft_entity_id,
                     Vec3::ZERO,
                     EntityKind::Player,
-                    new_instance_name,
+                    new_world_name,
                 );
                 // update the local gamemode and metadata things
                 commands.entity(self.player).insert((
-                    LocalGameMode {
-                        current: p.common.game_type,
-                        previous: p.common.previous_game_type.into(),
-                    },
+                    p.common.game_type,
+                    PreviousGameMode(p.common.previous_game_type.into()),
                     entity_bundle,
                 ));
 
@@ -1501,11 +1503,10 @@ impl GamePacketHandler<'_> {
     pub fn start_configuration(&mut self, _p: &ClientboundStartConfiguration) {
         debug!("Got start configuration packet");
 
-        as_system::<(Commands, Query<(&mut RawConnection, &mut InstanceHolder)>)>(
+        as_system::<(Commands, Query<(&mut RawConnection, &mut WorldHolder)>)>(
             self.ecs,
             |(mut commands, mut query)| {
-                let Some((mut raw_conn, mut instance_holder)) = query.get_mut(self.player).ok()
-                else {
+                let Some((mut raw_conn, mut world_holder)) = query.get_mut(self.player).ok() else {
                     warn!("Got start configuration packet but player doesn't have a RawConnection");
                     return;
                 };
@@ -1522,48 +1523,68 @@ impl GamePacketHandler<'_> {
                     .remove::<crate::JoinedClientBundle>()
                     .remove::<EntityBundle>();
 
-                instance_holder.reset();
+                world_holder.reset();
             },
         );
     }
 
     pub fn entity_position_sync(&mut self, p: &ClientboundEntityPositionSync) {
-        as_system::<(Commands, Query<(&EntityIdIndex, &InstanceHolder)>)>(
+        as_system::<(
+            Commands,
+            Query<(&EntityIdIndex, &WorldHolder)>,
+            Query<(
+                &mut Physics,
+                &mut Position,
+                &mut LookDirection,
+                Option<&LocalEntity>,
+            )>,
+            EntityUpdateQuery,
+        )>(
             self.ecs,
-            |(mut commands, mut query)| {
-                let (entity_id_index, instance_holder) = query.get_mut(self.player).unwrap();
+            |(mut commands, mut query, mut entity_query, entity_update_query)| {
+                let (entity_id_index, world_holder) = query.get_mut(self.player).unwrap();
 
                 let Some(entity) = entity_id_index.get_by_minecraft_entity(p.id) else {
                     debug!("Got teleport entity packet for unknown entity id {}", p.id);
                     return;
                 };
 
-                let new_position = p.values.pos;
+                let new_position = p.position.end_position();
                 let new_on_ground = p.on_ground;
-                let new_look_direction = p.values.look_direction;
+                let new_look_direction = p.look_direction;
 
-                commands.entity(entity).queue(RelativeEntityUpdate::new(
-                    instance_holder.partial_instance.clone(),
-                    move |entity_mut| {
-                        let is_local_entity = entity_mut.get::<LocalEntity>().is_some();
-                        let mut physics = entity_mut.get_mut::<Physics>().unwrap();
+                if !should_apply_entity_update(
+                    &mut commands,
+                    &mut world_holder.partial.write(),
+                    entity,
+                    entity_update_query,
+                ) {
+                    return;
+                }
 
-                        physics.vec_delta_codec.set_base(new_position);
+                let Ok((mut physics, mut position, mut look_direction, local_entity)) =
+                    entity_query.get_mut(entity)
+                else {
+                    return;
+                };
 
-                        if is_local_entity {
-                            debug!("Ignoring entity position sync packet for local player");
-                            return;
-                        }
+                physics.vec_delta_codec.set_base(new_position);
 
-                        physics.set_on_ground(new_on_ground);
+                let is_client_authoritative = local_entity.is_some();
+                if is_client_authoritative {
+                    debug!("Ignoring entity position sync packet for local player");
+                    return;
+                }
 
-                        let mut position = entity_mut.get_mut::<Position>().unwrap();
-                        **position = new_position;
+                physics.set_on_ground(new_on_ground);
 
-                        let mut look_direction = entity_mut.get_mut::<LookDirection>().unwrap();
-                        *look_direction = new_look_direction;
-                    },
-                ));
+                if **position != new_position {
+                    **position = new_position;
+                }
+
+                if *look_direction != new_look_direction {
+                    *look_direction = new_look_direction;
+                }
             },
         );
     }
@@ -1637,9 +1658,14 @@ impl GamePacketHandler<'_> {
     pub fn custom_report_details(&mut self, _p: &ClientboundCustomReportDetails) {}
     pub fn server_links(&mut self, _p: &ClientboundServerLinks) {}
     pub fn player_rotation(&mut self, _p: &ClientboundPlayerRotation) {}
-    pub fn recipe_book_add(&mut self, _p: &ClientboundRecipeBookAdd) {}
-    pub fn recipe_book_remove(&mut self, _p: &ClientboundRecipeBookRemove) {}
+    pub fn recipe_book_add(&mut self, p: &ClientboundRecipeBookAdd) {
+        trace!("Got recipe book add {p:?}");
+    }
+    pub fn recipe_book_remove(&mut self, p: &ClientboundRecipeBookRemove) {
+        trace!("Got recipe book add {p:?}");
+    }
     pub fn recipe_book_settings(&mut self, _p: &ClientboundRecipeBookSettings) {}
+
     pub fn test_instance_block_status(&mut self, _p: &ClientboundTestInstanceBlockStatus) {}
     pub fn waypoint(&mut self, _p: &ClientboundWaypoint) {}
 
@@ -1666,4 +1692,84 @@ impl GamePacketHandler<'_> {
     pub fn game_test_highlight_pos(&mut self, p: &ClientboundGameTestHighlightPos) {
         debug!("Got game test highlight pos packet {p:?}");
     }
+
+    pub fn low_disk_space_warning(&mut self, p: &ClientboundLowDiskSpaceWarning) {
+        debug!("Got low disk space warning packet {p:?}");
+    }
+
+    pub fn game_rule_values(&mut self, p: &ClientboundGameRuleValues) {
+        debug!("Got game rule values packet {p:?}");
+    }
+
+    pub fn post_effects(&mut self, p: &ClientboundPostEffects) {
+        debug!("Got post effects packet {p:?}");
+    }
+    pub fn swing_animation(&mut self, p: &ClientboundSwingAnimation) {
+        debug!("Got swing animation packet {p:?}");
+    }
+    pub fn add_transient_block(&mut self, p: &ClientboundAddTransientBlock) {
+        debug!("Got add transient block packet {p:?}");
+    }
+}
+
+struct MoveEntity {
+    pub entity_id: MinecraftEntityId,
+    pub delta: Option<VecDelta>,
+    pub look_direction: Option<CompactLookDirection>,
+    pub on_ground: bool,
+}
+
+type MoveEntityQuery<'world, 'state, 'a> =
+    Query<'world, 'state, (&'a mut Physics, &'a mut Position, &'a mut LookDirection)>;
+
+fn move_entity(
+    player_entity: Entity,
+    mut commands: Commands,
+    p: MoveEntity,
+    player_query: Query<(&EntityIdIndex, &WorldHolder)>,
+    mut entity_query: MoveEntityQuery,
+    entity_update_query: EntityUpdateQuery,
+) {
+    let (entity_id_index, world_holder) = player_query.get(player_entity).unwrap();
+
+    let entity_id = p.entity_id;
+    let entity = entity_id_index.get_by_minecraft_entity(entity_id);
+
+    let Some(entity) = entity else {
+        // often triggered by hypixel :(
+        debug!("Got move entity packet for unknown entity id {entity_id}");
+        return;
+    };
+
+    let Ok((mut physics, mut position, mut look_direction)) = entity_query.get_mut(entity) else {
+        debug!("Got move entity packet for entity with missing components {entity_id}");
+        return;
+    };
+
+    if !should_apply_entity_update(
+        &mut commands,
+        &mut world_holder.partial.write(),
+        entity,
+        entity_update_query,
+    ) {
+        return;
+    }
+
+    if let Some(new_delta) = p.delta {
+        let new_position = new_delta.decode(&physics.vec_delta_codec).end_position();
+        physics.vec_delta_codec.set_base(new_position);
+
+        if new_position != **position {
+            **position = new_position;
+        }
+    }
+
+    if let Some(new_look_direction) = p.look_direction {
+        let new_look_direction = new_look_direction.into();
+        if new_look_direction != *look_direction {
+            *look_direction = new_look_direction;
+        }
+    }
+
+    physics.set_on_ground(p.on_ground);
 }

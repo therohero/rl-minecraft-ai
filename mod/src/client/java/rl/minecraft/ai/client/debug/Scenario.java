@@ -1,13 +1,12 @@
 package rl.minecraft.ai.client.debug;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.text.Text;
-
 import rl.minecraft.ai.client.combat.Kit;
 
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
 
 /**
  * Kit loadouts for the debug harness. Each list of {@code /give} commands
@@ -55,14 +54,14 @@ public final class Scenario {
     }
 
     /** Issue the /give commands for {@code kitId}. Returns false for an unknown kit. */
-    public static boolean give(MinecraftClient mc, String kitId, Consumer<Text> fb) {
+    public static boolean give(Minecraft mc, String kitId, Consumer<Component> fb) {
         List<String> cmds = giveCommands(kitId);
         if (cmds.isEmpty()) {
-            fb.accept(Text.literal("§cunknown kit '" + kitId + "' (sword|axe|uhc)"));
+            fb.accept(Component.literal("§cunknown kit '" + kitId + "' (sword|axe|uhc)"));
             return false;
         }
         ServerCmd.runAll(mc, cmds, fb);
-        fb.accept(Text.literal("§agave §e" + kitId + "§a loadout - /rldebug status to confirm the "
+        fb.accept(Component.literal("§agave §e" + kitId + "§a loadout - /rldebug status to confirm the "
             + "detected kit once the items land"));
         return true;
     }

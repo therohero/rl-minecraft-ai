@@ -7,22 +7,22 @@ use azalea_core::{
     position::{BlockPos, Vec3},
 };
 use azalea_entity::{HasClientLoaded, LocalEntity, Physics, Position};
-use azalea_registry::builtin::BlockKind;
-use azalea_world::{Instance, InstanceContainer, InstanceName};
+use azalea_registry::builtin::{BlockKind, EnvironmentAttribute};
+use azalea_world::{World, WorldName, Worlds};
 use bevy_ecs::prelude::*;
 
-use crate::collision::legacy_blocks_motion;
+use crate::collision_impl::legacy_blocks_motion;
 
 #[allow(clippy::type_complexity)]
 pub fn update_in_water_state_and_do_fluid_pushing(
     mut query: Query<
-        (&mut Physics, &Position, &InstanceName),
+        (&mut Physics, &Position, &WorldName),
         (With<LocalEntity>, With<HasClientLoaded>),
     >,
-    instance_container: Res<InstanceContainer>,
+    worlds: Res<Worlds>,
 ) {
-    for (mut physics, position, instance_name) in &mut query {
-        let Some(world_lock) = instance_container.get(instance_name) else {
+    for (mut physics, position, world_name) in &mut query {
+        let Some(world_lock) = worlds.get(world_name) else {
             continue;
         };
         let world = world_lock.read();
@@ -34,17 +34,24 @@ pub fn update_in_water_state_and_do_fluid_pushing(
 
         update_in_water_state_and_do_water_current_pushing(&mut physics, &world, *position);
 
-        // right now doing registries.dimension_type() clones the entire registry which
-        // is very inefficient, so for now we're doing this instead
+        // right now doing registries.dimension_type() clones the entire
+        // registry which is very inefficient, so for now we're doing
+        // this instead
 
-        let is_ultrawarm = world
+        let is_fast_lava = world
             .registries
+            .contents
             .dimension_type
             .map
-            .get(&**instance_name)
-            .and_then(|i| i.ultrawarm)
+            .get(&**world_name)
+            .map(|i| {
+                i.attributes
+                    .values
+                    .get(&EnvironmentAttribute::GameplayFastLava)
+                    .is_some()
+            })
             .unwrap_or_default();
-        let lava_push_factor = if is_ultrawarm {
+        let lava_push_factor = if is_fast_lava {
             0.007
         } else {
             0.0023333333333333335
@@ -60,7 +67,7 @@ pub fn update_in_water_state_and_do_fluid_pushing(
 }
 fn update_in_water_state_and_do_water_current_pushing(
     physics: &mut Physics,
-    world: &Instance,
+    world: &World,
     _position: Position,
 ) {
     // TODO: implement vehicles and boats
@@ -86,7 +93,7 @@ fn update_in_water_state_and_do_water_current_pushing(
 
 fn update_fluid_height_and_do_fluid_pushing(
     physics: &mut Physics,
-    world: &Instance,
+    world: &World,
     checking_fluid: FluidKind,
     fluid_push_factor: f64,
 ) -> bool {
@@ -120,7 +127,19 @@ fn update_fluid_height_and_do_fluid_pushing(
                 if fluid_at_cur_pos.kind != checking_fluid {
                     continue;
                 }
-                let fluid_max_y = (cur_y as f32 + fluid_at_cur_pos.height()) as f64;
+
+                let fluid_height = {
+                    if world
+                        .get_fluid_state(cur_pos.up(1))
+                        .is_some_and(|fluid| fluid.kind == checking_fluid)
+                    {
+                        1f32
+                    } else {
+                        fluid_at_cur_pos.height()
+                    }
+                };
+
+                let fluid_max_y = (cur_y as f32 + fluid_height) as f64;
                 if fluid_max_y < checking_liquids_aabb.min.y {
                     continue;
                 }
@@ -180,7 +199,7 @@ pub fn update_swimming() {
 }
 
 // FlowingFluid.getFlow
-pub fn get_fluid_flow(fluid: &FluidState, world: &Instance, pos: BlockPos) -> Vec3 {
+pub fn get_fluid_flow(fluid: &FluidState, world: &World, pos: BlockPos) -> Vec3 {
     let mut z_flow: f64 = 0.;
     let mut x_flow: f64 = 0.;
 
@@ -244,7 +263,7 @@ pub fn get_fluid_flow(fluid: &FluidState, world: &Instance, pos: BlockPos) -> Ve
 // i don't really get what this is for
 fn is_solid_face(
     fluid: &FluidState,
-    world: &Instance,
+    world: &World,
     adjacent_pos: BlockPos,
     direction: Direction,
 ) -> bool {
@@ -269,12 +288,12 @@ fn is_solid_face(
 
 fn is_face_sturdy(
     _block_state: BlockState,
-    _world: &Instance,
+    _world: &World,
     _pos: BlockPos,
     _direction: Direction,
 ) -> bool {
-    // TODO: this does a whole bunch of physics shape checks for waterlogged blocks
-    // that i honestly cannot be bothered to implement right now
+    // TODO: this does a whole bunch of physics shape checks for waterlogged
+    // blocks that i honestly cannot be bothered to implement right now
 
     // see BlockBehavior.isFaceSturdy in the decompiled minecraft source
 

@@ -2,49 +2,52 @@ use std::{any, collections::VecDeque, fmt::Debug, sync::Arc};
 
 use azalea_auth::game_profile::GameProfile;
 use azalea_block::BlockState;
-use azalea_buf::AzaleaWrite;
+use azalea_buf::AzBuf;
+use azalea_codec::Codec;
 use azalea_core::{
     delta::LpVec3,
+    entity_id::MinecraftEntityId,
     game_type::{GameMode, OptionalGameType},
+    identifier::Identifier,
     position::{BlockPos, ChunkPos, Vec3},
     tick::GameTick,
 };
-use azalea_entity::metadata::PlayerMetadataBundle;
+use azalea_entity::{indexing::EntityIdIndex, metadata::PlayerMetadataBundle};
 use azalea_protocol::{
-    common::client_information::ClientInformation,
+    common::{client_information::ClientInformation, player_spawn_info::CommonPlayerSpawnInfo},
     packets::{
         ConnectionProtocol, Packet, ProtocolPacket,
-        common::CommonPlayerSpawnInfo,
-        config::{ClientboundFinishConfiguration, ClientboundRegistryData},
+        config::{
+            ClientboundConfigPacket, ClientboundFinishConfiguration, ClientboundRegistryData,
+        },
         game::{
-            ClientboundAddEntity, ClientboundLevelChunkWithLight, ClientboundLogin,
-            ClientboundRespawn, ServerboundGamePacket,
+            ClientboundAddEntity, ClientboundGamePacket, ClientboundLevelChunkWithLight,
+            ClientboundLogin, ClientboundPing, ClientboundRespawn, ServerboundGamePacket,
             c_level_chunk_with_light::ClientboundLevelChunkPacketData,
             c_light_update::ClientboundLightUpdatePacketData,
         },
     },
 };
 use azalea_registry::{
-    DataRegistry,
     builtin::EntityKind,
-    data::{Biome, DimensionKind},
-    identifier::Identifier,
+    data::DimensionKind,
+    holder::{Registries, dimension_type::DimensionKindElement},
 };
-use azalea_world::{Chunk, Instance, MinecraftEntityId, Section, palette::PalettedContainer};
+use azalea_world::{Chunk, Section, World, biome_id::BiomeId, palette::PalettedContainer};
 use bevy_app::App;
 use bevy_ecs::{
     component::Mutable,
     prelude::*,
     query::{QueryData, QueryItem},
-    schedule::ExecutorKind,
+    schedule::SingleThreadedExecutor,
 };
 use parking_lot::{Mutex, RwLock};
-use simdnbt::owned::{NbtCompound, NbtTag};
+use simdnbt::owned::NbtCompound;
 use uuid::Uuid;
 
 use crate::{
     InConfigState, LocalPlayerBundle, connection::RawConnection, disconnect::DisconnectEvent,
-    local_player::InstanceHolder, packet::game::SendGamePacketEvent, player::GameProfileComponent,
+    local_player::WorldHolder, packet::game::SendGamePacketEvent, player::GameProfileComponent,
 };
 
 /// A way to simulate a client in a server, used for some internal tests.
@@ -57,8 +60,9 @@ pub struct Simulation {
 }
 
 impl Simulation {
-    pub fn new(initial_connection_protocol: ConnectionProtocol) -> Self {
+    pub fn new(conn_protocol: ConnectionProtocol) -> Self {
         let mut app = create_simulation_app();
+
         let mut entity = app.world_mut().spawn_empty();
         let (player, rt) =
             create_local_player_bundle(entity.id(), ConnectionProtocol::Configuration);
@@ -78,37 +82,38 @@ impl Simulation {
         let mut simulation = Self { app, entity, rt };
 
         #[allow(clippy::single_match)]
-        match initial_connection_protocol {
+        match conn_protocol {
             ConnectionProtocol::Configuration => {}
             ConnectionProtocol::Game => {
-                simulation.receive_packet(ClientboundRegistryData {
-                    registry_id: Identifier::new("minecraft:dimension_type"),
-                    entries: vec![(
-                        Identifier::new("minecraft:overworld"),
-                        Some(NbtCompound::from_values(vec![
-                            ("height".into(), NbtTag::Int(384)),
-                            ("min_y".into(), NbtTag::Int(-64)),
-                        ])),
-                    )]
-                    .into_iter()
-                    .collect(),
-                });
-
+                receive_default_registries(&mut simulation);
                 simulation.receive_packet(ClientboundFinishConfiguration);
                 simulation.tick();
             }
-            _ => unimplemented!("unsupported ConnectionProtocol {initial_connection_protocol:?}"),
+            _ => unimplemented!("unsupported ConnectionProtocol {conn_protocol:?}"),
         }
 
         simulation
     }
 
     pub fn receive_packet<P: ProtocolPacket + Debug>(&mut self, packet: impl Packet<P>) {
-        let buf = azalea_protocol::write::serialize_packet(&packet.into_variant()).unwrap();
+        let buf = self.with_registries(|registries| {
+            azalea_protocol::write::serialize_packet(registries.into(), &packet.into_variant())
+                .unwrap()
+        });
+        self.receive_packet_bytes(buf);
+    }
+    pub fn receive_packet_bytes(&mut self, buf: Box<[u8]>) {
         self.with_component_mut::<RawConnection>(|raw_conn| {
             raw_conn.injected_clientbound_packets.push(buf);
         });
     }
+    pub fn receive_game_ping_packet(&mut self, id: u32) {
+        self.receive_packet::<ClientboundGamePacket>(ClientboundPing { id });
+    }
+    pub fn receive_config_ping_packet(&mut self, id: u32) {
+        self.receive_packet::<ClientboundConfigPacket>(ClientboundPing { id });
+    }
+
     pub fn write_message(&mut self, message: impl Message) {
         self.app.world_mut().write_message(message);
     }
@@ -128,10 +133,10 @@ impl Simulation {
     }
 
     pub fn component<T: Component + Clone>(&self) -> T {
-        self.app.world().get::<T>(self.entity).unwrap().clone()
+        self.get_component().unwrap()
     }
     pub fn get_component<T: Component + Clone>(&self) -> Option<T> {
-        self.app.world().get::<T>(self.entity).cloned()
+        self.get_entity_component(self.entity)
     }
     pub fn has_component<T: Component>(&self) -> bool {
         self.app.world().get::<T>(self.entity).is_some()
@@ -139,6 +144,17 @@ impl Simulation {
     pub fn with_component<T: Component>(&self, f: impl FnOnce(&T)) {
         f(self.app.world().entity(self.entity).get::<T>().unwrap());
     }
+
+    pub fn entity_component<T: Component + Clone>(&self, entity: Entity) -> T {
+        self.get_entity_component(entity).unwrap()
+    }
+    pub fn get_entity_component<T: Component + Clone>(&self, entity: Entity) -> Option<T> {
+        self.app.world().get::<T>(entity).cloned()
+    }
+    pub fn entity_has_component<T: Component + Clone>(&self, entity: Entity) -> bool {
+        self.app.world().get::<T>(entity).is_some()
+    }
+
     pub fn query_self<D: QueryData, R>(&mut self, f: impl FnOnce(QueryItem<D>) -> R) -> R {
         let ecs = self.app.world_mut();
         let mut qs = ecs.query::<D>();
@@ -149,6 +165,12 @@ impl Simulation {
             )
         });
         f(res)
+    }
+
+    pub fn entity_id_by_minecraft_id(&mut self, id: MinecraftEntityId) -> Option<Entity> {
+        self.query_self::<&EntityIdIndex, _>(|entity_id_index| {
+            entity_id_index.get_by_minecraft_entity(id)
+        })
     }
 
     pub fn with_component_mut<T: Component<Mutability = Mutable>>(
@@ -168,22 +190,32 @@ impl Simulation {
     pub fn with_resource<T: Resource>(&self, f: impl FnOnce(&T)) {
         f(self.app.world().get_resource::<T>().unwrap());
     }
-    pub fn with_resource_mut<T: Resource>(&mut self, f: impl FnOnce(Mut<T>)) {
+    pub fn with_resource_mut<T: Resource<Mutability = Mutable>>(&mut self, f: impl FnOnce(Mut<T>)) {
         f(self.app.world_mut().get_resource_mut::<T>().unwrap());
     }
 
     pub fn chunk(&self, chunk_pos: ChunkPos) -> Option<Arc<RwLock<Chunk>>> {
-        self.component::<InstanceHolder>()
-            .instance
+        self.component::<WorldHolder>()
+            .shared
             .read()
             .chunks
             .get(&chunk_pos)
     }
     pub fn get_block_state(&self, pos: BlockPos) -> Option<BlockState> {
-        self.component::<InstanceHolder>()
-            .instance
+        self.component::<WorldHolder>()
+            .shared
             .read()
             .get_block_state(pos)
+    }
+
+    pub fn world(&self) -> Arc<RwLock<World>> {
+        let world_holder = self.component::<WorldHolder>();
+        world_holder.shared.clone()
+    }
+    pub fn with_registries<R>(&self, f: impl FnOnce(&Registries) -> R) -> R {
+        let world = self.world();
+        let registries = &world.read().registries;
+        f(registries)
     }
 
     pub fn disconnect(&mut self) {
@@ -285,12 +317,12 @@ fn create_local_player_bundle(
 
     let raw_connection = RawConnection::new_networkless(connection_protocol);
 
-    let instance = Instance::default();
-    let instance_holder = InstanceHolder::new(entity, Arc::new(RwLock::new(instance)));
+    let world = World::default();
+    let world_holder = WorldHolder::new(entity, Arc::new(RwLock::new(world)));
 
     let local_player_bundle = LocalPlayerBundle {
         raw_connection,
-        instance_holder,
+        world_holder,
         metadata: PlayerMetadataBundle::default(),
     };
 
@@ -300,14 +332,19 @@ fn create_local_player_bundle(
 fn create_simulation_app() -> App {
     let mut app = App::new();
 
+    let mut plugins = bevy_app::PluginGroup::build(crate::DefaultPlugins);
     #[cfg(feature = "log")]
-    app.add_plugins(
-        bevy_app::PluginGroup::build(crate::DefaultPlugins).disable::<bevy_log::LogPlugin>(),
-    );
+    {
+        use crate::logging::LogPlugin;
+
+        plugins = plugins.disable::<LogPlugin>();
+    }
+
+    app.add_plugins(plugins);
 
     app.edit_schedule(bevy_app::Main, |schedule| {
         // makes test results more reproducible
-        schedule.set_executor_kind(ExecutorKind::SingleThreaded);
+        schedule.set_executor(SingleThreadedExecutor::new());
     });
     app
 }
@@ -319,7 +356,7 @@ fn tick_app(app: &mut App) {
 
 pub fn default_login_packet() -> ClientboundLogin {
     make_basic_login_packet(
-        DimensionKind::new_raw(0), // overworld
+        DimensionKind::Overworld,
         Identifier::new("minecraft:overworld"),
     )
 }
@@ -329,7 +366,7 @@ pub fn make_basic_login_packet(
     dimension: Identifier,
 ) -> ClientboundLogin {
     ClientboundLogin {
-        player_id: MinecraftEntityId(0),
+        entity_id: MinecraftEntityId(0),
         hardcore: false,
         levels: vec![],
         max_players: 20,
@@ -341,16 +378,15 @@ pub fn make_basic_login_packet(
         common: CommonPlayerSpawnInfo {
             dimension_type,
             dimension,
-            seed: 0,
             game_type: GameMode::Survival,
             previous_game_type: OptionalGameType(None),
-            is_debug: false,
             is_flat: false,
             last_death_location: None,
             portal_cooldown: 0,
             sea_level: 63,
         },
         enforces_secure_chat: false,
+        online_mode: false,
     }
 }
 
@@ -362,10 +398,8 @@ pub fn make_basic_respawn_packet(
         common: CommonPlayerSpawnInfo {
             dimension_type,
             dimension,
-            seed: 0,
             game_type: GameMode::Survival,
             previous_game_type: OptionalGameType(None),
-            is_debug: false,
             is_flat: false,
             last_death_location: None,
             portal_cooldown: 0,
@@ -384,18 +418,21 @@ pub fn make_basic_empty_chunk(
     for _ in 0..section_count {
         sections.push(Section {
             block_count: 0,
+            fluid_count: 0,
             states: PalettedContainer::<BlockState>::new(),
-            biomes: PalettedContainer::<Biome>::new(),
+            biomes: PalettedContainer::<BiomeId>::new(),
         });
     }
-    sections.azalea_write(&mut chunk_bytes).unwrap();
+    sections
+        .azalea_write(Default::default(), &mut chunk_bytes)
+        .unwrap();
 
     ClientboundLevelChunkWithLight {
         x: pos.x,
         z: pos.z,
         chunk_data: ClientboundLevelChunkPacketData {
             heightmaps: Default::default(),
-            data: Arc::new(chunk_bytes.into()),
+            buffer: Arc::new(chunk_bytes.into()),
             block_entities: vec![],
         },
         light_data: ClientboundLightUpdatePacketData::default(),
@@ -418,4 +455,62 @@ pub fn make_basic_add_entity(
         data: 0,
         movement: LpVec3::Zero,
     }
+}
+
+pub fn receive_default_registries(simulation: &mut Simulation) {
+    receive_default_registries_with_dimensions(
+        simulation,
+        vec![
+            (
+                // put this one here to ensure that we aren't hardcoding
+                // dimension id 0 anywhere
+                "azalea:fake_dimension",
+                DimensionKindElement {
+                    min_y: 123,
+                    height: 456,
+                    ..Default::default()
+                },
+            ),
+            (
+                "overworld",
+                DimensionKindElement {
+                    min_y: -64,
+                    height: 384,
+                    ..Default::default()
+                },
+            ),
+            (
+                "the_nether",
+                DimensionKindElement {
+                    min_y: 0,
+                    height: 256,
+                    ..Default::default()
+                },
+            ),
+        ],
+    )
+}
+
+pub fn receive_default_registries_with_dimensions(
+    simulation: &mut Simulation,
+    dimensions: Vec<(&'static str, DimensionKindElement)>,
+) {
+    simulation.receive_packet(ClientboundRegistryData {
+        registry_id: "world_clock".into(),
+        entries: vec![("overworld".into(), Some(NbtCompound::default().into()))]
+            .into_iter()
+            .collect(),
+    });
+    simulation.update();
+
+    let mut dimension_entries = Vec::new();
+    for (name, element) in dimensions {
+        let tag = element.codec_write().unwrap();
+        dimension_entries.push((name.into(), Some(tag)));
+    }
+    simulation.receive_packet(ClientboundRegistryData {
+        registry_id: Identifier::new("dimension_type"),
+        entries: dimension_entries,
+    });
+    simulation.update();
 }

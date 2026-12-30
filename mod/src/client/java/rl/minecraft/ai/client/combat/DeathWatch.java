@@ -1,10 +1,9 @@
 package rl.minecraft.ai.client.combat;
 
-import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.client.world.ClientWorld;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.GameMode;
-
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.phys.Vec3;
 import rl.minecraft.ai.client.RlConfig;
 
 /**
@@ -28,8 +27,8 @@ public final class DeathWatch {
 
     private boolean armed = true;
     private Double prevHp;
-    private Vec3d prevPos;
-    private GameMode prevMode;
+    private Vec3 prevPos;
+    private GameType prevMode;
     private String prevDim;
 
     public DeathWatch(RlConfig cfg) {
@@ -41,15 +40,15 @@ public final class DeathWatch {
      * the tick a death is detected, otherwise {@code null}. Only fires once
      * per {@link #rearm()}.
      */
-    public String poll(ClientPlayerEntity self, ClientWorld world, GameMode gameMode) {
+    public String poll(LocalPlayer self, ClientLevel world, GameType gameMode) {
         double hp = self.getHealth();
         double maxHp = self.getMaxHealth();
-        Vec3d pos = self.getEntityPos();
-        String dim = world.getRegistryKey().getValue().toString();
+        Vec3 pos = self.position();
+        String dim = world.dimension().identifier().toString();
 
         Double lastHp = prevHp;
-        Vec3d lastPos = prevPos;
-        GameMode lastMode = prevMode;
+        Vec3 lastPos = prevPos;
+        GameType lastMode = prevMode;
         String lastDim = prevDim;
 
         prevHp = hp;
@@ -68,10 +67,10 @@ public final class DeathWatch {
         if (lastHp == null) return null;
 
         boolean teleported = lastPos != null
-            && lastPos.squaredDistanceTo(pos) > cfg.deathTeleportBlocks * cfg.deathTeleportBlocks;
+            && lastPos.distanceToSqr(pos) > cfg.deathTeleportBlocks * cfg.deathTeleportBlocks;
         boolean dimChanged = lastDim != null && !lastDim.equals(dim);
         boolean toSpectator = gameMode != lastMode
-            && (gameMode == GameMode.SPECTATOR || gameMode == GameMode.ADVENTURE);
+            && (gameMode == GameType.SPECTATOR || gameMode == GameType.ADVENTURE);
         // Was on death's door last tick, at (near) full this tick - no natural
         // regen or single potion moves HP that far in one tick.
         boolean hpSpike = lastHp <= cfg.deathHpFloor && hp >= maxHp - 1.0 && (hp - lastHp) > 6.0;

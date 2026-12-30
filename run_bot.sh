@@ -13,7 +13,7 @@
 #   MC_VERSION   server's Minecraft version - when set (or given as the 5th
 #                arg) the bot connects through a local ViaProxy that
 #                translates between it and the version `azalea` speaks. Needs
-#                a JRE on PATH. ViaProxy is downloaded once into
+#                a JRE on PATH. ViaProxy is downloaded into
 #                azalea-bot/viaproxy/.
 #   AUTH         'offline' (default) or 'microsoft' - passed to the bot as
 #                --auth. Without MC_VERSION (connecting natively) this is the
@@ -172,34 +172,41 @@ if [ -n "$MC_VERSION" ]; then
     command -v java >/dev/null 2>&1 || die "MC_VERSION is set but 'java' is not on PATH - ViaProxy needs a JRE (17+)."
     mkdir -p "$VIAPROXY_DIR"
     JAR="$VIAPROXY_DIR/ViaProxy.jar"
-    if [ ! -f "$JAR" ]; then
-        log "Downloading ViaProxy (one-time) into $VIAPROXY_DIR ..."
+    # An old ViaProxy doesn't know a new Minecraft version, so fetch it again
+    # after the bot moved to one (Cargo.toml is newer than the jar).
+    if [ ! -f "$JAR" ] || [ "$JAR" -ot "$BRIDGE_DIR/azalea_bot/Cargo.toml" ]; then
+        log "Downloading ViaProxy into $VIAPROXY_DIR ..."
         URL="$(curl -fsSL https://api.github.com/repos/ViaVersion/ViaProxy/releases/latest \
                | "$PY" -c "import sys,json; a=json.load(sys.stdin)['assets']; print(next(x['browser_download_url'] for x in a if x['name'].endswith('.jar') and 'java8' not in x['name']))")" \
             || die "could not resolve the ViaProxy download URL"
-        curl -fsSL -o "$JAR" "$URL" || die "ViaProxy download failed ($URL)"
+        curl -fsSL -o "$JAR.part" "$URL" || die "ViaProxy download failed ($URL)"
+        mv "$JAR.part" "$JAR"
     fi
-    # ViaProxy reads viaproxy.yml from its working dir when run headless.
+    # `config <file>` below makes ViaProxy start without its window.
     # AUTH=microsoft -> ViaProxy itself authenticates upstream as a real
     # account (auth-method ACCOUNT, index 0 - the only account this script
     # ever adds); AUTH=offline (default) -> unauthenticated upstream, as
     # before (auth-method NONE).
     if [ "$AUTH" = "microsoft" ]; then
         ensure_viaproxy_microsoft_account
-        VIAPROXY_AUTH_LINES="auth-method: ACCOUNT
-minecraft-account-index: 0"
+        VIAPROXY_AUTH=ACCOUNT VIAPROXY_ACCOUNT=0
     else
-        VIAPROXY_AUTH_LINES="auth-method: NONE"
+        VIAPROXY_AUTH=NONE VIAPROXY_ACCOUNT=-1
     fi
     cat > "$VIAPROXY_DIR/viaproxy.yml" <<EOF
-bind-address: 127.0.0.1:$VIAPROXY_PORT
-target-address: $SERVER_ADDR
-target-version: $MC_VERSION
-$VIAPROXY_AUTH_LINES
-proxy-online-mode: false
+config-version: 2
+frontend:
+  bind-address: 127.0.0.1:$VIAPROXY_PORT
+  online-mode: false
+backend:
+  address: $SERVER_ADDR
+  version: $MC_VERSION
+  auth-method: $VIAPROXY_AUTH
+proxy:
+  minecraft-account-index: $VIAPROXY_ACCOUNT
 EOF
     log "Starting ViaProxy: $SERVER_ADDR ($MC_VERSION) -> 127.0.0.1:$VIAPROXY_PORT"
-    ( cd "$VIAPROXY_DIR" && java -jar "$JAR" ) > "$VIAPROXY_DIR/viaproxy.log" 2>&1 &
+    ( cd "$VIAPROXY_DIR" && exec java -jar "$JAR" config viaproxy.yml ) > "$VIAPROXY_DIR/viaproxy.log" 2>&1 &
     VIAPROXY_PID=$!
     trap 'kill "$VIAPROXY_PID" 2>/dev/null || true; if [ -n "${SERVER_PID:-}" ]; then kill "$SERVER_PID" 2>/dev/null || true; fi' EXIT
     for _ in $(seq 1 60); do

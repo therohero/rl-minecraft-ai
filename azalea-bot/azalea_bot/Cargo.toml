@@ -11,16 +11,14 @@ license = "GPL-3.0-only"
 # project can avoid while depending on it.
 
 [dependencies]
-# Pin azalea to the release whose wire protocol matches your target server's
-# Minecraft version (the crate version's "+mcX.Y.Z" build tag tells you which -
-# check `cargo info azalea` for what's published). Tracking the git repo's
-# main branch instead makes the bot speak whatever bleeding-edge snapshot
-# protocol azalea's HEAD currently targets - see the note at the top of
-# src/main.rs for what a version mismatch here looks like in-game.
+# azalea speaks exactly one Minecraft version. This commit is 0.18.0+mc26.4.1,
+# which isn't on crates.io yet; move to the release once it is. For another
+# version change `rev` here, the vendored copies below and rust-toolchain.toml
+# together. See the top of src/main.rs for what a mismatch looks like in-game.
 # `default-features = false` drops only azalea's `log` feature, which would
 # otherwise add bevy's `LogPlugin` and fight this bot's own `env_logger` for
 # the global logger ("Could not set global logger as it is already set").
-azalea = { version = "0.15.1", default-features = false, features = ["serde", "packet-event", "online-mode"] } # +mc1.21.11
+azalea = { git = "https://github.com/azalea-rs/azalea", rev = "6b579420f5e1c49ba507365bc11d8985aef2e0a6", default-features = false, features = ["packet-event", "online-mode"] }
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
@@ -43,6 +41,6 @@ opt-level = 2
 # The azalea-client copy makes sprinting work like vanilla: it also starts on a
 # diagonal (`movement.rs`), and a sprint hit needs a W-tap before the next one
 # (`attack.rs`).
-[patch.crates-io]
+[patch."https://github.com/azalea-rs/azalea"]
 azalea-physics = { path = "../vendor/azalea-physics" }
 azalea-client = { path = "../vendor/azalea-client" }

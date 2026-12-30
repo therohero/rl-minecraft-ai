@@ -4,9 +4,8 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.ClientPlayerEntity;
-
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import rl.minecraft.ai.client.RlMinecraftAiClient;
 import rl.minecraft.ai.client.combat.ClientGuard;
 import rl.minecraft.ai.client.combat.FightController;
@@ -104,8 +103,8 @@ public final class DebugLog {
     public void onTick(FightController controller, JsonObject obs, Action action) {
         Level lvl = level;
         if (lvl == Level.OFF) return;
-        MinecraftClient mc = MinecraftClient.getInstance();
-        ClientPlayerEntity self = mc.player;
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer self = mc.player;
 
         JsonObject o = new JsonObject();
         o.addProperty("kind", "tick");
@@ -157,8 +156,8 @@ public final class DebugLog {
             s.addProperty("x", self.getX());
             s.addProperty("y", self.getY());
             s.addProperty("z", self.getZ());
-            s.addProperty("yaw", self.getYaw());
-            s.addProperty("pitch", self.getPitch());
+            s.addProperty("yaw", self.getYRot());
+            s.addProperty("pitch", self.getXRot());
             o.add("self", s);
         }
 

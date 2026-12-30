@@ -26,7 +26,7 @@ def test_probe_covers_every_bearing_and_distance():
 
 
 def test_required_turn_uses_the_scripted_bots_yaw_convention():
-    """An enemy to the right needs a negative yaw; the scripted bot (which
+    """An enemy to the left needs a negative yaw; the scripted bot (which
     faces its enemy by construction) must turn the same way."""
     bot = ScriptedOpponent()
     for rel_x, rel_z in ((4.0, 1.0), (-4.0, 1.0)):

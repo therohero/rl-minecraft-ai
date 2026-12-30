@@ -1,9 +1,5 @@
 package rl.minecraft.ai.client.debug;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.text.Text;
-
 import rl.minecraft.ai.client.RlConfig;
 import rl.minecraft.ai.client.RlMinecraftAiClient;
 import rl.minecraft.ai.client.combat.FightController;
@@ -12,6 +8,9 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.function.Consumer;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.chat.Component;
 
 /**
  * Unattended {@code /fight} run against a <b>real</b> server the client has
@@ -39,7 +38,7 @@ public final class RealServerRun {
 
     private final RlConfig cfg;
     private final FightController controller;
-    private final Consumer<Text> chat;
+    private final Consumer<Component> chat;
     private final String kitId;
     private final int runTicks;
     private final boolean train;
@@ -49,7 +48,7 @@ public final class RealServerRun {
     private int runTicksDone = 0;
     private boolean finished = false;
 
-    public RealServerRun(RlConfig cfg, FightController controller, Consumer<Text> chat,
+    public RealServerRun(RlConfig cfg, FightController controller, Consumer<Component> chat,
                           String kitId, int runTicks, boolean train) {
         this.cfg = cfg;
         this.controller = controller;
@@ -67,11 +66,11 @@ public final class RealServerRun {
         finished = true;
     }
 
-    public void tick(MinecraftClient mc) {
+    public void tick(Minecraft mc) {
         if (finished) return;
         phaseTicks++;
-        ClientPlayerEntity self = mc.player;
-        if (self == null || mc.world == null) return;
+        LocalPlayer self = mc.player;
+        if (self == null || mc.level == null) return;
 
         switch (phase) {
             case SETTLE -> {
@@ -140,7 +139,7 @@ public final class RealServerRun {
     }
 
     private void say(String msg) {
-        if (chat != null) chat.accept(Text.literal(msg));
+        if (chat != null) chat.accept(Component.literal(msg));
         RlMinecraftAiClient.LOGGER.info("[realserver] {}", msg.replaceAll("§.", ""));
     }
 }

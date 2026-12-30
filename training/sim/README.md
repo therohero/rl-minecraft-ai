@@ -80,13 +80,13 @@ to train a policy against:
   real empty-hand state, and any hotbar op cancels a raised shield / bow
   draw / crossbow load / eat.
 - **attribute swapping** (the vanilla MC-28289 bug, on by default under
-  `--input-order legacy` = the 1.21.11 `hotbar->attack->use` order):
+  `--input-order legacy` = the order every release uses, `hotbar->attack->use`):
   switching the held slot on the same tick as an attack resolves the hit
   with the *previous* item's damage / attack-speed / on-hit traits - so an
   axe->sword swap lands a full-damage sword hit that also disables the
   shield. `--no-attribute-swapping` for the patched behaviour.
-- **the hotbar "tick lockout"** (`--input-order modern` = the 26.2-pre-2
-  `attack->use->hotbar` order): attribute swapping is impossible and every
+- **the hotbar "tick lockout"** (`--input-order modern` = the
+  `attack->use->hotbar` order of snapshot 26.2-pre-2, which 26.4.1 doesn't have): attribute swapping is impossible and every
   hotbar swap costs a one-tick (`combat.swap_lockout_seconds`) attack/use
   lockout - the swap-heavy techniques Marlowww's hotbar-order video covers.
 - **bow & crossbow projectiles**: real arrow/bolt entities with
@@ -315,7 +315,7 @@ correctly:
 ## Observation layout (wire row, `WIRE_VERSION 10`)
 
 Horizontal positions and velocities are in the observer's yaw frame: x is
-toward its right, z is straight ahead (before v10 positions were rotated the
+toward its left, z is straight ahead (before v10 positions were rotated the
 wrong way and player velocities not at all).
 
 `Observation::write_wire` emits a flat `f32` row in exactly this order;
@@ -369,7 +369,7 @@ the full list. Top-level fields, by area:
 | area | fields |
 |---|---|
 | **match setup** | `kit`, `team_size`, `friendly_fire`, `match_time_seconds`, `natural_regen` |
-| **input model** | `attribute_swapping`; `input_order` - `legacy` (1.21.11 `hotbar->attack->use`, the default) or `modern` (26.2-pre-2 `attack->use->hotbar`, which forces `attribute_swapping` off and adds a `combat.swap_lockout_seconds` cost per hotbar switch) |
+| **input model** | `attribute_swapping`; `input_order` - `legacy` (`hotbar->attack->use`, as in 26.4.1; the default) or `modern` (26.2-pre-2 `attack->use->hotbar`, which forces `attribute_swapping` off and adds a `combat.swap_lockout_seconds` cost per hotbar switch) |
 | **arena** | `arena_radius`, `terrain_max_amplitude`, `terrain_flat_only`, and the rim wall `arena_walls` / `arena_wall_height` (forced on for the `uhc` kit) |
 | **observation** | `max_observed_enemies` / `_teammates` / `_projectiles`, `block_view_size` |
 | **splash potions** | `splash_potions: { healing, harming, poison, speed, strength }` - per-player starting counts, all 0 by default (no kit carries potions) |

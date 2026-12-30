@@ -2,15 +2,13 @@ use std::sync::Arc;
 
 use azalea_protocol::packets::{
     Packet,
-    login::{
-        ClientboundCustomQuery, ClientboundHello, ClientboundLoginPacket, ServerboundLoginPacket,
-    },
+    login::{ClientboundCustomQuery, ClientboundLoginPacket, ServerboundLoginPacket},
 };
 use bevy_ecs::prelude::*;
 use tracing::{debug, error};
 
 use super::InLoginState;
-use crate::{Account, connection::RawConnection};
+use crate::connection::RawConnection;
 
 #[derive(Clone, Debug, Message)]
 pub struct ReceiveLoginPacketEvent {
@@ -18,13 +16,6 @@ pub struct ReceiveLoginPacketEvent {
     pub entity: Entity,
     /// The packet that was actually received.
     pub packet: Arc<ClientboundLoginPacket>,
-}
-
-#[derive(Clone, Debug, EntityEvent)]
-pub struct ReceiveHelloEvent {
-    pub entity: Entity,
-    pub account: Account,
-    pub packet: ClientboundHello,
 }
 
 #[derive(Clone, Debug, Message)]
@@ -71,7 +62,11 @@ pub fn handle_outgoing_packets_observer(
             return;
         }
         debug!("Sending login packet: {:?}", event.packet);
-        if let Err(e) = raw_conn.write(event.packet.clone()) {
+
+        // we won't have registries at this point
+        let ctx = azalea_buf::Ctx::default();
+
+        if let Err(e) = raw_conn.write(ctx, event.packet.clone()) {
             error!("Failed to send packet: {e}");
         }
     }

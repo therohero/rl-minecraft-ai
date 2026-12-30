@@ -1,35 +1,35 @@
 package rl.minecraft.ai.client.combat;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.AbstractClientPlayerEntity;
-import net.minecraft.client.world.ClientWorld;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.util.hit.EntityHitResult;
-import net.minecraft.util.math.Box;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.EntityHitResult;
 
 /** Finds targetable players for {@link TargetLock}. */
 public final class TargetSelector {
     private TargetSelector() {}
 
     /** Alive, not spectating or in creative (can't be hurt), not on {@code self}'s team, and not {@code self}. */
-    public static boolean targetable(PlayerEntity self, Entity e) {
-        if (e == self || !(e instanceof PlayerEntity p)) return false;
-        return p.isAlive() && !p.isSpectator() && !p.isCreative() && !self.isTeammate(p);
+    public static boolean targetable(Player self, Entity e) {
+        if (e == self || !(e instanceof Player p)) return false;
+        return p.isAlive() && !p.isSpectator() && !p.isCreative() && !self.isAlliedTo(p);
     }
 
     /**
      * Nearest targetable player to {@code self}, within {@code maxRange} blocks
      * ({@code <= 0} = unlimited). {@code null} when no one qualifies.
      */
-    public static PlayerEntity nearest(ClientWorld world, PlayerEntity self, double maxRange) {
+    public static Player nearest(ClientLevel world, Player self, double maxRange) {
         if (world == null || self == null) return null;
         double limitSq = maxRange > 0 ? maxRange * maxRange : Double.MAX_VALUE;
-        PlayerEntity best = null;
+        Player best = null;
         double bestSq = limitSq;
-        for (AbstractClientPlayerEntity p : world.getPlayers()) {
+        for (AbstractClientPlayer p : world.players()) {
             if (!targetable(self, p)) continue;
-            double d = self.squaredDistanceTo(p);
+            double d = self.distanceToSqr(p);
             if (d < bestSq) {
                 bestSq = d;
                 best = p;
@@ -39,13 +39,13 @@ public final class TargetSelector {
     }
 
     /** Nearest targetable player whose feet are inside {@code box}. */
-    public static PlayerEntity nearestInBox(ClientWorld world, PlayerEntity self, Box box) {
+    public static Player nearestInBox(ClientLevel world, Player self, AABB box) {
         if (world == null || self == null || box == null) return null;
-        PlayerEntity best = null;
+        Player best = null;
         double bestSq = Double.MAX_VALUE;
-        for (AbstractClientPlayerEntity p : world.getPlayers()) {
-            if (!targetable(self, p) || !box.contains(p.getEntityPos())) continue;
-            double d = self.squaredDistanceTo(p);
+        for (AbstractClientPlayer p : world.players()) {
+            if (!targetable(self, p) || !box.contains(p.position())) continue;
+            double d = self.distanceToSqr(p);
             if (d < bestSq) {
                 bestSq = d;
                 best = p;
@@ -55,19 +55,19 @@ public final class TargetSelector {
     }
 
     /** Targetable player whose name matches {@code name} (case-insensitive). */
-    public static PlayerEntity byName(ClientWorld world, PlayerEntity self, String name) {
+    public static Player byName(ClientLevel world, Player self, String name) {
         if (world == null || self == null || name == null) return null;
-        for (AbstractClientPlayerEntity p : world.getPlayers()) {
+        for (AbstractClientPlayer p : world.players()) {
             if (targetable(self, p) && p.getName().getString().equalsIgnoreCase(name)) return p;
         }
         return null;
     }
 
     /** The player currently under the crosshair, if any (uses vanilla's pick result). */
-    public static PlayerEntity underCrosshair(MinecraftClient mc) {
-        if (mc.crosshairTarget instanceof EntityHitResult hit
+    public static Player underCrosshair(Minecraft mc) {
+        if (mc.hitResult instanceof EntityHitResult hit
             && mc.player != null && targetable(mc.player, hit.getEntity())) {
-            return (PlayerEntity) hit.getEntity();
+            return (Player) hit.getEntity();
         }
         return null;
     }

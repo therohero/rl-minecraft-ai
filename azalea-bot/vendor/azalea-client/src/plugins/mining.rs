@@ -1,27 +1,30 @@
-use azalea_block::{BlockState, BlockTrait, fluid_state::FluidState};
+use azalea_block::{BlockState, fluid_state::FluidState};
 use azalea_core::{direction::Direction, game_type::GameMode, position::BlockPos, tick::GameTick};
 use azalea_entity::{
     ActiveEffects, Attributes, FluidOnEyes, Physics, PlayerAbilities, Position,
     inventory::Inventory, mining::get_mine_progress,
 };
-use azalea_inventory::ItemStack;
 use azalea_physics::{PhysicsSystems, collision::BlockWithShape};
 use azalea_protocol::packets::game::s_player_action::{self, ServerboundPlayerAction};
-use azalea_registry::builtin::{BlockKind, ItemKind};
-use azalea_world::{InstanceContainer, InstanceName};
+use azalea_registry::{
+    builtin::{BlockKind, ItemKind},
+    holder::default::VANILLA_TAGS,
+    item::ItemStack,
+    tags::items::SWORDS,
+};
+use azalea_world::{WorldName, Worlds};
 use bevy_app::{App, Plugin, Update};
 use bevy_ecs::prelude::*;
 use derive_more::{Deref, DerefMut};
 use tracing::{debug, trace, warn};
 
 use crate::{
-    Client,
+    client_inventory::InventorySystems,
     interact::{
         BlockStatePredictionHandler, SwingArmEvent, can_use_game_master_blocks,
         check_is_interaction_restricted, pick::HitResultComponent,
     },
-    inventory::InventorySystems,
-    local_player::{InstanceHolder, LocalGameMode, PermissionLevel},
+    local_player::{PermissionLevel, WorldHolder},
     movement::MoveEventsSystems,
     packet::game::SendGamePacketEvent,
 };
@@ -71,31 +74,6 @@ impl Plugin for MiningPlugin {
 #[derive(Clone, Debug, Eq, Hash, PartialEq, SystemSet)]
 pub struct MiningSystems;
 
-impl Client {
-    pub fn start_mining(&self, position: BlockPos) {
-        let mut ecs = self.ecs.lock();
-
-        ecs.write_message(StartMiningBlockEvent {
-            entity: self.entity,
-            position,
-            force: true,
-        });
-    }
-
-    /// When enabled, the bot will mine any block that it is looking at if it is
-    /// reachable.
-    pub fn left_click_mine(&self, enabled: bool) {
-        let mut ecs = self.ecs.lock();
-        let mut entity_mut = ecs.entity_mut(self.entity);
-
-        if enabled {
-            entity_mut.insert(LeftClickMine);
-        } else {
-            entity_mut.remove::<LeftClickMine>();
-        }
-    }
-}
-
 /// A component that simulates the client holding down left click to mine the
 /// block that it's facing, but this only interacts with blocks and not
 /// entities.
@@ -131,7 +109,8 @@ fn handle_auto_mine(
             .as_block_hit_result_if_not_miss()
             .map(|b| b.block_pos);
 
-        // start mining if we're looking at a block and we're not already mining it
+        // start mining if we're looking at a block and we're not already mining
+        // it
         if let Some(block_pos) = block_pos
             && (mining.is_none()
                 || !is_same_mining_target(
@@ -156,6 +135,7 @@ fn handle_auto_mine(
 ///
 /// This is only present if we're currently mining a block.
 #[derive(Clone, Component, Debug)]
+#[component(storage = "SparseSet")]
 pub struct Mining {
     pub pos: BlockPos,
     pub dir: Direction,
@@ -209,8 +189,10 @@ fn handle_start_mining_block_event(
                 force: true,
             });
         } else {
+            // ```
             // let block_hit_result = hit_result.as_block_hit_result_if_not_miss();
             // let direction = block_hit_result.map_or(Direction::Down, |b| b.direction);
+            // ```
             if let Some(block_hit_result) = hit_result.as_block_hit_result_if_not_miss()
                 && block_hit_result.block_pos == event.position
             {
@@ -245,8 +227,8 @@ pub fn handle_mining_queued(
     query: Query<(
         Entity,
         &MiningQueued,
-        &InstanceHolder,
-        &LocalGameMode,
+        &WorldHolder,
+        &GameMode,
         &Inventory,
         &ActiveEffects,
         &FluidOnEyes,
@@ -266,8 +248,8 @@ pub fn handle_mining_queued(
     for (
         entity,
         mining_queued,
-        instance_holder,
-        game_mode,
+        world_holder,
+        &game_mode,
         inventory,
         active_effects,
         fluid_on_eyes,
@@ -287,13 +269,8 @@ pub fn handle_mining_queued(
         trace!("handle_mining_queued {mining_queued:?}");
         commands.entity(entity).remove::<MiningQueued>();
 
-        let instance = instance_holder.instance.read();
-        if check_is_interaction_restricted(
-            &instance,
-            mining_queued.position,
-            &game_mode.current,
-            inventory,
-        ) {
+        let world = world_holder.shared.read();
+        if check_is_interaction_restricted(&world, mining_queued.position, &game_mode, inventory) {
             continue;
         }
         // TODO (when world border is implemented): vanilla ignores if the block
@@ -306,9 +283,9 @@ pub fn handle_mining_queued(
             }
         }
 
-        if game_mode.current == GameMode::Creative {
-            // In creative mode, first send START_DESTROY_BLOCK packet then immediately
-            // finish mining
+        if game_mode == GameMode::Creative {
+            // In creative mode, first send START_DESTROY_BLOCK packet then
+            // immediately finish mining
             commands.trigger(SendGamePacketEvent::new(
                 entity,
                 ServerboundPlayerAction {
@@ -346,12 +323,14 @@ pub fn handle_mining_queued(
                 ));
             }
 
-            let target_block_state = instance
+            let target_block_state = world
                 .get_block_state(mining_queued.position)
                 .unwrap_or_default();
 
             // we can't break blocks if they don't have a bounding box
-            let block_is_solid = !target_block_state.outline_shape().is_empty();
+            let block_is_solid = !target_block_state
+                .outline_shape(mining_queued.position)
+                .is_empty();
 
             if block_is_solid && **mine_progress == 0. {
                 // interact with the block (like note block left click) here
@@ -361,14 +340,12 @@ pub fn handle_mining_queued(
                 });
             }
 
-            let block = Box::<dyn BlockTrait>::from(target_block_state);
-
             let held_item = inventory.held_item();
 
             if block_is_solid
                 && get_mine_progress(
-                    block.as_ref(),
-                    held_item.kind(),
+                    &*target_block_state,
+                    held_item,
                     fluid_on_eyes,
                     physics,
                     attributes,
@@ -498,47 +475,47 @@ pub struct FinishMiningBlockEvent {
 pub fn handle_finish_mining_block_observer(
     finish_mining_block: On<FinishMiningBlockEvent>,
     mut query: Query<(
-        &InstanceName,
-        &LocalGameMode,
+        &WorldName,
+        &GameMode,
         &Inventory,
         &PlayerAbilities,
         &PermissionLevel,
         &Position,
         &mut BlockStatePredictionHandler,
     )>,
-    instances: Res<InstanceContainer>,
+    worlds: Res<Worlds>,
 ) {
     let event = finish_mining_block.event();
 
     let (
-        instance_name,
-        game_mode,
+        world_name,
+        &game_mode,
         inventory,
         abilities,
         permission_level,
         player_pos,
         mut prediction_handler,
     ) = query.get_mut(finish_mining_block.entity).unwrap();
-    let instance_lock = instances.get(instance_name).unwrap();
-    let instance = instance_lock.read();
-    if check_is_interaction_restricted(&instance, event.position, &game_mode.current, inventory) {
+    let world_lock = worlds.get(world_name).unwrap();
+    let world = world_lock.read();
+    if check_is_interaction_restricted(&world, event.position, &game_mode, inventory) {
         return;
     }
 
-    if game_mode.current == GameMode::Creative {
+    if game_mode == GameMode::Creative {
         let held_item = inventory.held_item().kind();
         if matches!(held_item, ItemKind::Trident | ItemKind::DebugStick)
-            || azalea_registry::tags::items::SWORDS.contains(&held_item)
+            || VANILLA_TAGS[SWORDS].contains(&held_item)
         {
             return;
         }
     }
 
-    let Some(block_state) = instance.get_block_state(event.position) else {
+    let Some(block_state) = world.get_block_state(event.position) else {
         return;
     };
 
-    let registry_block = Box::<dyn BlockTrait>::from(block_state).as_registry_block();
+    let registry_block = block_state.as_block_kind();
     if !can_use_game_master_blocks(abilities, permission_level)
         && matches!(
             registry_block,
@@ -554,14 +531,14 @@ pub fn handle_finish_mining_block_observer(
     // when we break a waterlogged block we want to keep the water there
     let fluid_state = FluidState::from(block_state);
     let block_state_for_fluid = BlockState::from(fluid_state);
-    let old_state = instance
+    let old_state = world
         .set_block_state(event.position, block_state_for_fluid)
         .unwrap_or_default();
     prediction_handler.retain_known_server_state(event.position, old_state, **player_pos);
 }
 
 /// Abort mining a block.
-#[derive(Message)]
+#[derive(Message, Debug)]
 pub struct StopMiningBlockEvent {
     pub entity: Entity,
 }
@@ -572,6 +549,8 @@ pub fn handle_stop_mining_block_event(
     mut query: Query<(&MineBlockPos, &mut MineProgress)>,
 ) {
     for event in events.read() {
+        trace!("StopMiningBlockEvent: {event:?}");
+
         let (mine_block_pos, mut mine_progress) = query.get_mut(event.entity).unwrap();
 
         let mine_block_pos =
@@ -607,8 +586,8 @@ pub fn decrement_mine_delay(mut query: Query<&mut MineDelay>) {
 pub fn continue_mining_block(
     mut query: Query<(
         Entity,
-        &InstanceName,
-        &LocalGameMode,
+        &WorldName,
+        &GameMode,
         &Inventory,
         &MineBlockPos,
         &MineItem,
@@ -624,12 +603,12 @@ pub fn continue_mining_block(
     )>,
     mut commands: Commands,
     mut mine_block_progress_events: MessageWriter<MineBlockProgressEvent>,
-    instances: Res<InstanceContainer>,
+    worlds: Res<Worlds>,
 ) {
     for (
         entity,
-        instance_name,
-        game_mode,
+        world_name,
+        &game_mode,
         inventory,
         current_mining_pos,
         current_mining_item,
@@ -644,7 +623,7 @@ pub fn continue_mining_block(
         mut prediction_handler,
     ) in query.iter_mut()
     {
-        if game_mode.current == GameMode::Creative {
+        if game_mode == GameMode::Creative {
             // TODO: worldborder check
             **mine_delay = 5;
             commands.trigger(SendGamePacketEvent::new(
@@ -669,10 +648,13 @@ pub fn continue_mining_block(
                 current_mining_item,
             )
         {
-            trace!("continue mining block at {:?}", mining.pos);
-            let instance_lock = instances.get(instance_name).unwrap();
-            let instance = instance_lock.read();
-            let target_block_state = instance.get_block_state(mining.pos).unwrap_or_default();
+            trace!(
+                "continue mining block at {:?}, mine_progress={}",
+                mining.pos, **mine_progress
+            );
+            let world_lock = worlds.get(world_name).unwrap();
+            let world = world_lock.read();
+            let target_block_state = world.get_block_state(mining.pos).unwrap_or_default();
 
             trace!("target_block_state: {target_block_state:?}");
 
@@ -680,15 +662,16 @@ pub fn continue_mining_block(
                 commands.entity(entity).remove::<Mining>();
                 continue;
             }
-            let block = Box::<dyn BlockTrait>::from(target_block_state);
+            let block = target_block_state.to_trait();
             **mine_progress += get_mine_progress(
-                block.as_ref(),
-                current_mining_item.kind(),
+                block,
+                current_mining_item,
                 fluid_on_eyes,
                 physics,
                 attributes,
                 active_effects,
             );
+            trace!("incremented mine_progress to {}", **mine_progress);
 
             if **mine_ticks % 4. == 0. {
                 // vanilla makes a mining sound here
@@ -696,10 +679,11 @@ pub fn continue_mining_block(
             **mine_ticks += 1.;
 
             if **mine_progress >= 1. {
-                // MiningQueued is removed in case we were doing an infinite loop that
-                // repeatedly inserts MiningQueued
+                // MiningQueued is removed in case we were doing an infinite
+                // loop that repeatedly inserts MiningQueued
                 commands.entity(entity).remove::<(Mining, MiningQueued)>();
                 trace!("finished mining block at {:?}", mining.pos);
+                let seq = prediction_handler.start_predicting();
                 commands.trigger(FinishMiningBlockEvent {
                     entity,
                     position: mining.pos,
@@ -710,7 +694,7 @@ pub fn continue_mining_block(
                         action: s_player_action::Action::StopDestroyBlock,
                         pos: mining.pos,
                         direction: mining.dir,
-                        seq: prediction_handler.start_predicting(),
+                        seq,
                     },
                 ));
                 **mine_progress = 0.;

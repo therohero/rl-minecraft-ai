@@ -20,7 +20,7 @@ The repo is split into three top-level folders:
 |---|---|
 | [`training/`](training/) | the RL training pipeline. [`training/sim/`](training/sim/README.md) is the headless Rust PvP simulation backend; `training/python/` is the PPO self-play trainer, feature engineering, opponent league, and model export. Checkpoints land in `training/checkpoints/`. |
 | [`azalea-bot/`](azalea-bot/README.md) | the seam between a trained checkpoint and a live game: `inference_server.py` serves the exported policy over localhost HTTP, and `azalea_bot/` is a ready-made Rust Minecraft client (via the `azalea` crate) that drives the bot on a real server, with off-the-tick inference and a client-side legality guard. |
-| [`mod/`](mod/README.md) | a client-side **Fabric mod** (MC 1.21.11). `/fight` takes over with the trained policy (via `azalea-bot/inference_server.py`) - passive by default, `/fight target` to engage; `/fight train` also records the fight as a dataset (one file per fight), tagged with the kit auto-detected from your inventory (uhc / sword / axe, default sword). |
+| [`mod/`](mod/README.md) | a client-side **Fabric mod** (MC 26.4.1). `/fight` takes over with the trained policy (via `azalea-bot/inference_server.py`) - passive by default, `/fight target` to engage; `/fight train` also records the fight as a dataset (one file per fight), tagged with the kit auto-detected from your inventory (uhc / sword / axe, default sword). |
 
 ## Quickstart
 
@@ -72,9 +72,9 @@ Rust (via [rustup](https://rustup.rs)) and Python 3.10+. `run.sh` / `run.ps1`
 build the sim, create the repo-local `.venv/`, and install the Python deps
 into it - nothing touches your global environment.
 
-`azalea_bot` needs nightly Rust, and its `azalea-entity` dependency doesn't
-compile on newer nightlies, so `azalea-bot/azalea_bot/rust-toolchain.toml`
-pins `nightly-2025-09-15`. rustup picks that up on its own.
+`azalea_bot` needs nightly Rust, and a newer nightly can break its `azalea`
+dependency at any time, so `azalea-bot/azalea_bot/rust-toolchain.toml`
+pins `nightly-2026-12-28`. rustup picks that up on its own.
 
 **GPU is optional and auto-detected.** The dependency step
 (`training/python/ensure_deps.py`, called by every `run*` script) picks the
@@ -384,7 +384,7 @@ A person fights in ways no scripted bot or exploiter does. Their playstyle can b
 turned into a training opponent:
 
 1. **Record.** `training/fight-recorder/build.sh <server folder>` builds a small plugin for
-   a Paper 1.21.11 server. It writes both players' position, view, keys, health and
+   a Paper 26.4.1 server. It writes both players' position, view, keys, health and
    every hit, 20 times a second, to `plugins/FightRecorder/<time>.csv`.
 2. **Copy.** `clone_player.py --player <name> --out copy.pt <csv files>` trains a policy that
    presses the same keys and turns the same way. Half an hour of varied fights is a good

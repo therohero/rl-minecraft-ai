@@ -38,10 +38,13 @@ commit that finishes it.
   fights in varied styles (5 minutes so far), then a league run with it as a pinned opponent.
 - [ ] **Turn-around reflex in the mod.** `/fight` plays the same policies, so it gets stuck the
   same way; port `turnaround.rs`.
-- [ ] **Find why GrimAC flags azalea's diagonal walking.** Maybe the missing
-  diagonal sprint, patched on 2026-12-29: test it again. Diagonals are on by
-  default again, so a GrimAC server needs `AZALEA_GUARD_ALLOW_DIAGONAL=0`, which
-  makes the bot fight clearly worse.
+- [ ] **Slow the sim's attacker after a sprint hit.** In vanilla the server takes the
+  sprint bonus off the speed after a sprint hit, so a player only walks until the next
+  W-tap. The live bot does that since 2026-12-30; the sim (`sprint_spent` in `player.rs`)
+  still lets it run on at full speed, so policies never learn that a W-tap also gives
+  speed. Needs a training run afterwards.
+- [ ] **Make new copies of the user's playstyle.** `clone_player.py` had A and D swapped
+  until 2026-12-30, so every older copy strafes mirrored.
 - [ ] **Replace the TorchScript export.** torch 2.16 removed `torch.jit.trace`, so
   torch is capped below 2.16. Export the plain weights plus the network shape
   instead, and let `inference_server.py` rebuild the model with `ppo_agent.py`
@@ -77,24 +80,31 @@ commit that finishes it.
   item-use ticks (BadPacketsJ), swings only within `reach - 0.35` (Reach; off by default since
   2026-12-29, `AZALEA_GUARD_REACH_MARGIN=0.35` brings it back), sends a
   bare `UseItem` when the crosshair is on an entity (InvalidInteractCursor),
-  throttles `UseItem` to vanilla's 4-tick repeat (Post) and drops diagonal walking
-  (Simulation: 0 flags in 40 s with the real policy, was a flag every few
-  seconds). AntiKB + the vendored cobweb-slowdown patch (`vendor/azalea-physics`)
+  throttles `UseItem` to vanilla's 4-tick repeat (Post). The Simulation flags came
+  from sprint hits (slowdown one tick late, speed update ignored) and are gone since
+  2026-12-30: 0 in 50 s of two bots fighting with diagonals, on Paper 26.4.1 +
+  GrimAC 2.3.76. That run still had 13 Reach flags (the bot hits at the full 3.0
+  blocks) and one Timer flag. AntiKB + the vendored cobweb-slowdown patch (`vendor/azalea-physics`)
   are now also confirmed clean (2026-09-28, ~12 min session, no trained policy -
   a scripted non-policy bot instead, to isolate guard.rs from policy behaviour):
   0 flags through real zombie-melee knockback while stuck in a web, two creeper
   explosions, 5 deaths/respawns, and full bow-draw and crossbow-charge/fire
   cycles. Only gap left vs. "real player hitting the bot": it was a zombie/mob,
   not a human - the knockback source is real server-side combat either way, but
-  worth a human-hit pass too if anything looks off later. Still open: the
-  diagonal Simulation flag has no root cause (the input scaling matches vanilla
-  on paper) - find it so diagonals can come back; and standing still while using
+  worth a human-hit pass too if anything looks off later. Still open: standing still while using
   an item should become a proper 0.2x slowed walk. Also one unexplained ~10 s
   Simulation burst (offsets ~0.12 / ~0.005) on `rlbot` after ~4 min of clean play
   (20:23, "just jumping around"); a traced bot ran 3.5 min clean afterwards, and
   the 2026-09-28 session (~12 min, past that mark) didn't reproduce it either. If
   it recurs, run with `AZALEA_TRACE=1` and line the trace up with the flag
   timestamp.
+
+- [ ] **Move azalea to its 0.18.0 release** once that is on crates.io; it is pinned to a
+  git commit now. The vendored copies in `azalea-bot/vendor/` move along, and the
+  patches in them could be offered upstream.
+- [ ] **Move the local test server to Minecraft 26.4.1.** `~/dev/rl-minecraft-test-server` is
+  still 1.21.11 (reached through ViaProxy); a 26.4.1 one is next to it, in
+  `rl-minecraft-test-server-26.4.1`, port 25567.
 
 ## Mod (`mod/`)
 

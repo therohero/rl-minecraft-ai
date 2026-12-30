@@ -6,11 +6,10 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.entity.Entity;
-import net.minecraft.text.Text;
-
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.Entity;
 import rl.minecraft.ai.client.RlConfig;
 import rl.minecraft.ai.client.RlMinecraftAiClient;
 import rl.minecraft.ai.client.combat.FightController;
@@ -51,7 +50,7 @@ public final class SelfTest {
     private final RlConfig cfg;
     private final FightController controller;
     private final DebugLog log;
-    private final Consumer<Text> chat;
+    private final Consumer<Component> chat;
     private final boolean autorun;
 
     private MockInferenceServer mock;
@@ -71,6 +70,9 @@ public final class SelfTest {
     private double aimErrStart = Double.NaN;
     private double aimErrEnd = Double.NaN;
     private int dummyId = -1;
+    /** Last action's move_x, and how far strafing moved us along the sim's +x. */
+    private double lastMoveX = 0;
+    private double strafed = 0;
     // lstm_state continuity (MockInferenceServer always echoes one - see its
     // class doc comment): first/last h[0] seen and whether the sequence ever
     // went backwards, i.e. InferenceClient actually carries the state
@@ -87,7 +89,7 @@ public final class SelfTest {
     private boolean finished = false;
 
     public SelfTest(RlConfig cfg, FightController controller, DebugLog log,
-                    Consumer<Text> chat, boolean autorun) {
+                    Consumer<Component> chat, boolean autorun) {
         this.cfg = cfg;
         this.controller = controller;
         this.log = log;
@@ -116,7 +118,10 @@ public final class SelfTest {
             obsSeen++;
             if (hasBadNumbers(obs)) obsBadKeys++;
         }
-        if (action != null) actionsApplied++;
+        if (action != null) {
+            actionsApplied++;
+            lastMoveX = action.moveX();
+        }
         if (action != null && action.lstmState() != null) {
             int h0 = firstArrayInt(action.lstmState(), "h", -1);
             if (h0 >= 0) {
@@ -137,11 +142,11 @@ public final class SelfTest {
         }
     }
 
-    public void tick(MinecraftClient mc) {
+    public void tick(Minecraft mc) {
         if (finished) return;
         phaseTicks++;
-        ClientPlayerEntity self = mc.player;
-        if (self == null || mc.world == null) return;
+        LocalPlayer self = mc.player;
+        if (self == null || mc.level == null) return;
 
         switch (phase) {
             case SETUP -> {
@@ -179,13 +184,17 @@ public final class SelfTest {
                 if (phaseTicks >= 15) {
                     // Start well off target, so a wrongly rotated observation
                     // cannot pass by simply never moving the aim.
-                    self.setYaw(self.getYaw() + 110.0f);
+                    self.setYRot(self.getYRot() + 110.0f);
                     aimErrStart = aimError(mc);
                     advance(Phase.RUN);
                 }
             }
             case RUN -> {
                 runTicks++;
+                if (lastMoveX > 0.25) {
+                    double yaw = Math.toRadians(self.getYRot());
+                    strafed += (self.getX() - self.xo) * Math.cos(yaw) + (self.getZ() - self.zo) * Math.sin(yaw);
+                }
                 if (runTicks >= RUN_TICKS) {
                     aimErrEnd = aimError(mc);
                     advance(Phase.STOP);
@@ -223,7 +232,7 @@ public final class SelfTest {
                         }
                         Runtime.getRuntime().halt(pass ? 0 : 1);
                     }, "rl-selftest-exit").start();
-                    mc.scheduleStop();
+                    mc.stop();
                 }
             }
         }
@@ -256,6 +265,12 @@ public final class SelfTest {
                 String.format("angle-to-target %.1f° -> %.1f°", aimErrStart, aimErrEnd));
         } else {
             skip("aim_converges", "no dummy target to measure against");
+        }
+        if (mock != null) {
+            record("strafe_matches_sim", strafed > 1.0,
+                String.format("move_x=1 moved %.2f blocks along (cos yaw, sin yaw)", strafed));
+        } else {
+            skip("strafe_matches_sim", "only the mock server strafes on cue");
         }
         record("cps_within_cap", cpsMax <= cfg.maxCps + 1e-6,
             String.format("peak cps %.1f vs cap %.1f", cpsMax, cfg.maxCps));
@@ -314,22 +329,22 @@ public final class SelfTest {
         phaseTicks = 0;
     }
 
-    private int firstDummyId(MinecraftClient mc) {
-        for (var p : mc.world.getPlayers()) {
+    private int firstDummyId(Minecraft mc) {
+        for (var p : mc.level.players()) {
             if (p.getName().getString().startsWith("rl_dummy")) return p.getId();
         }
         return -1;
     }
 
-    private double aimError(MinecraftClient mc) {
+    private double aimError(Minecraft mc) {
         if (dummyId < 0) return Double.NaN;
-        Entity t = mc.world.getEntityById(dummyId);
-        ClientPlayerEntity self = mc.player;
+        Entity t = mc.level.getEntity(dummyId);
+        LocalPlayer self = mc.player;
         if (t == null || self == null) return Double.NaN;
         double dx = t.getX() - self.getX();
         double dz = t.getZ() - self.getZ();
         double wantYaw = Math.toDegrees(Math.atan2(-dx, dz));
-        double diff = Math.abs(wrapDeg(wantYaw - self.getYaw()));
+        double diff = Math.abs(wrapDeg(wantYaw - self.getYRot()));
         return diff;
     }
 
@@ -425,7 +440,7 @@ public final class SelfTest {
     }
 
     private void say(String msg) {
-        if (chat != null) chat.accept(Text.literal(msg));
+        if (chat != null) chat.accept(Component.literal(msg));
         RlMinecraftAiClient.LOGGER.info("[selftest] {}", msg.replaceAll("§.", ""));
     }
 }

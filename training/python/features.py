@@ -129,7 +129,7 @@ def mirror_obs_map() -> tuple[np.ndarray, np.ndarray]:
     """`(index, sign)` so that `obs[:, index] * sign` is the same situation seen
     in a mirror (left and right swapped), for one frame of processed features."""
     index, sign = np.arange(obs_dim()), np.ones(obs_dim(), dtype=np.float32)
-    sign[[1, 4, 15]] = -1.0  # own sideways speed, sin(yaw), slope to the right
+    sign[[1, 4, 15]] = -1.0  # own sideways speed, sin(yaw), slope to the side
     w = OBS_SELF_FLOATS + 2 + OBS_INVENTORY_FLOATS + OBS_HOTBAR_FLOATS
     for _ in range(_n_other()):
         sign[[w + 2, w + 5]] = -1.0  # rel_x, vel_x

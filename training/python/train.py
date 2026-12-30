@@ -506,13 +506,13 @@ def main():
         default=None,
         help="model the vanilla MC-28289 attribute-swap bug: switching the held item on the same "
         "tick as an attack resolves the hit with the previous item's damage/speed/traits (sim "
-        "default: on). --no-attribute-swapping disables it (the modern 26.2+ behaviour).",
+        "default: on). --no-attribute-swapping disables it (as with --input-order modern).",
     )
     sim.add_argument(
         "--input-order",
         choices=["legacy", "modern"],
         default=None,
-        help="client input resolution order (sim default: legacy = 1.21.11 'hotbar->attack->use', "
+        help="client input resolution order (sim default: legacy = 26.4.1's 'hotbar->attack->use', "
         "so a same-tick swap+attack does an attribute swap and swapping is free). 'modern' = the "
         "26.2-pre-2 'attack->use->hotbar' order: attribute swapping is off and every hotbar swap "
         "costs a one-tick attack/use lockout.",

@@ -15,9 +15,9 @@ use azalea_entity::{
 };
 use azalea_physics::{
     clip::{BlockShapeType, ClipContext, FluidPickType},
-    collision::entity_collisions::{AabbQuery, get_entities},
+    collision_impl::entity_collisions::{AabbQuery, get_entities},
 };
-use azalea_world::{Instance, InstanceContainer, InstanceName};
+use azalea_world::{World, WorldName, Worlds};
 use bevy_ecs::prelude::*;
 use derive_more::{Deref, DerefMut};
 
@@ -37,13 +37,13 @@ pub fn update_hit_result_component(
             &Position,
             &EntityDimensions,
             &LookDirection,
-            &InstanceName,
+            &WorldName,
             &Physics,
             &Attributes,
         ),
         With<LocalEntity>,
     >,
-    instance_container: Res<InstanceContainer>,
+    worlds: Res<Worlds>,
     aabb_query: AabbQuery,
     pickable_query: MaybePickableEntityQuery,
 ) {
@@ -63,7 +63,7 @@ pub fn update_hit_result_component(
 
         let eye_position = position.up(dimensions.eye_height.into());
 
-        let Some(world_lock) = instance_container.get(world_name) else {
+        let Some(world_lock) = worlds.get(world_name) else {
             continue;
         };
         let world = world_lock.read();
@@ -96,8 +96,8 @@ pub type MaybePickableEntityQuery<'world, 'state, 'a> = Query<
     // search "isPickable" in the decompiled minecraft code
     (
         Or<(
-            // TODO: ender dragon parts are pickable but the ender dragon itself isn't. this needs
-            // more investigation.
+            // TODO: ender dragon parts are pickable but the ender dragon itself
+            // isn't. this needs more investigation.
             (With<Tnt>, Without<Dead>),
             (With<FallingBlock>, Without<Dead>),
             (With<AbstractMinecart>, Without<Dead>),
@@ -117,7 +117,7 @@ pub struct PickOpts<'world, 'state, 'a, 'b, 'c> {
     look_direction: LookDirection,
     eye_position: Vec3,
     aabb: &'a Aabb,
-    world: &'a Instance,
+    world: &'a World,
     entity_pick_range: f64,
     block_pick_range: f64,
     aabb_query: &'a AabbQuery<'world, 'state, 'b>,
@@ -132,9 +132,9 @@ pub struct PickOpts<'world, 'state, 'a, 'b, 'c> {
 ///
 /// Also see [`pick_block`].
 pub fn pick(opts: PickOpts<'_, '_, '_, '_, '_>) -> HitResult {
-    // vanilla does extra math here to calculate the pick result in between ticks by
-    // interpolating, but since clients can still only interact on exact ticks, that
-    // isn't relevant for us.
+    // vanilla does extra math here to calculate the pick result in between
+    // ticks by interpolating, but since clients can still only interact on
+    // exact ticks, that isn't relevant for us.
 
     let mut max_range = opts.entity_pick_range.max(opts.block_pick_range);
     let mut max_range_squared = max_range.powi(2);
@@ -166,8 +166,8 @@ pub fn pick(opts: PickOpts<'_, '_, '_, '_, '_>) -> HitResult {
             return false;
         }
 
-        // TODO: ender dragon has extra logic here. also, we shouldn't be able to pick
-        // spectators.
+        // TODO: ender dragon has extra logic here. also, we shouldn't be able
+        // to pick spectators.
         if let Ok((armor_stand_marker, arrow_in_ground)) = opts.pickable_query.get(entity) {
             !(armor_stand_marker == Some(&ArmorStandMarker(true))
                 || arrow_in_ground == Some(&InGround(true)))
@@ -246,7 +246,7 @@ struct PickEntityOpts<'world, 'state, 'a, 'b> {
     source_entity: Entity,
     eye_position: Vec3,
     end_position: Vec3,
-    world: &'a azalea_world::Instance,
+    world: &'a azalea_world::World,
     pick_range_squared: f64,
     predicate: &'a dyn Fn(Entity) -> bool,
     aabb: &'a Aabb,
@@ -265,9 +265,9 @@ fn pick_entity(opts: PickEntityOpts) -> Option<EntityHitResult> {
         opts.predicate,
         opts.aabb_query,
     ) {
-        // TODO: if the entity is "REDIRECTABLE_PROJECTILE" then this should be 1.0.
-        // azalea needs support for entity tags first for this to be possible. see
-        // getPickRadius in decompiled minecraft source
+        // TODO: if the entity is "REDIRECTABLE_PROJECTILE" then this should be
+        // 1.0. azalea needs support for entity tags first for this to be
+        // possible. see getPickRadius in decompiled minecraft source
         let candidate_pick_radius = 0.;
         let candidate_aabb = candidate_aabb.inflate_all(candidate_pick_radius);
         let clip_location = candidate_aabb.clip(opts.eye_position, opts.end_position);

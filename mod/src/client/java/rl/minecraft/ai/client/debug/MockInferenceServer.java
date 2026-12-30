@@ -79,6 +79,9 @@ final class MockInferenceServer {
         RlMinecraftAiClient.LOGGER.info("mock inference server stopped ({} acts)", ticks);
     }
 
+    /** The first answers strafe, so the selftest can check which way that goes. */
+    private static final int STRAFE_ACTS = 40;
+
     private void handleSpec(HttpExchange ex) throws IOException {
         reply(ex, "{}");
     }
@@ -93,7 +96,7 @@ final class MockInferenceServer {
         ticks++;
 
         JsonObject a = new JsonObject();
-        a.addProperty("move_x", 0.0);
+        a.addProperty("move_x", ticks <= STRAFE_ACTS ? 1.0 : 0.0);
         a.addProperty("move_z", 0.0);
         a.addProperty("yaw_delta", faceEnemyYaw(obs));
         a.addProperty("pitch_delta", 0.0);
@@ -130,7 +133,7 @@ final class MockInferenceServer {
     /**
      * Radians to add to yaw this tick to point at the nearest enemy. The obs
      * gives each enemy in the self-frame ({@code rel_z} ahead, {@code rel_x} to
-     * the right), so the turn to make is just {@code atan2(-rel_x, rel_z)} -
+     * the left), so the turn to make is just {@code atan2(-rel_x, rel_z)} -
      * {@code self_yaw} must not be needed; if it were, the observation's rotation
      * would be wrong. Clamped so the guard, not the mock, is what shapes the
      * motion. Falls back to a harmless wobble with no enemy.

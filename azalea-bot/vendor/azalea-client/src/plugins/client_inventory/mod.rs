@@ -2,32 +2,23 @@ pub mod equipment_effects;
 
 use azalea_chat::FormattedText;
 use azalea_core::tick::GameTick;
-use azalea_entity::{PlayerAbilities, inventory::Inventory as Inv};
-use azalea_inventory::operations::ClickOperation;
-pub use azalea_inventory::*;
+use azalea_entity::{PlayerAbilities, inventory::Inventory};
+use azalea_inventory::{Menu, operations::ClickOperation};
 use azalea_protocol::packets::game::{
     s_container_click::{HashedStack, ServerboundContainerClick},
     s_container_close::ServerboundContainerClose,
     s_set_carried_item::ServerboundSetCarriedItem,
 };
-use azalea_registry::builtin::MenuKind;
-use azalea_world::{InstanceContainer, InstanceName};
+use azalea_registry::{builtin::MenuKind, item::ItemStack};
 use bevy_app::{App, Plugin};
 use bevy_ecs::prelude::*;
 use indexmap::IndexMap;
 use tracing::{error, warn};
 
 use crate::{
-    Client,
-    inventory::equipment_effects::{collect_equipment_changes, handle_equipment_changes},
+    client_inventory::equipment_effects::{collect_equipment_changes, handle_equipment_changes},
     packet::game::SendGamePacketEvent,
 };
-
-// TODO: when this is removed, remove the Inv alias above (which just exists to
-// avoid conflicting with this pub deprecated type)
-#[doc(hidden)]
-#[deprecated = "moved to `azalea_entity::inventory::Inventory`."]
-pub type Inventory = azalea_entity::inventory::Inventory;
 
 pub struct InventoryPlugin;
 impl Plugin for InventoryPlugin {
@@ -56,46 +47,6 @@ impl Plugin for InventoryPlugin {
 #[derive(Clone, Debug, Eq, Hash, PartialEq, SystemSet)]
 pub struct InventorySystems;
 
-impl Client {
-    /// Return the menu that is currently open, or the player's inventory if no
-    /// menu is open.
-    pub fn menu(&self) -> Menu {
-        self.query_self::<&Inv, _>(|inv| inv.menu().clone())
-    }
-
-    /// Returns the index of the hotbar slot that's currently selected.
-    ///
-    /// If you want to access the actual held item, you can get the current menu
-    /// with [`Client::menu`] and then get the slot index by offsetting from
-    /// the start of [`azalea_inventory::Menu::hotbar_slots_range`].
-    ///
-    /// You can use [`Self::set_selected_hotbar_slot`] to change it.
-    pub fn selected_hotbar_slot(&self) -> u8 {
-        self.query_self::<&Inv, _>(|inv| inv.selected_hotbar_slot)
-    }
-
-    /// Update the selected hotbar slot index.
-    ///
-    /// This will run next `Update`, so you might want to call
-    /// `bot.wait_updates(1)` after calling this if you're using `azalea`.
-    ///
-    /// # Panics
-    ///
-    /// This will panic if `new_hotbar_slot_index` is not in the range 0..=8.
-    pub fn set_selected_hotbar_slot(&self, new_hotbar_slot_index: u8) {
-        assert!(
-            new_hotbar_slot_index < 9,
-            "Hotbar slot index must be in the range 0..=8"
-        );
-
-        let mut ecs = self.ecs.lock();
-        ecs.trigger(SetSelectedHotbarSlotEvent {
-            entity: self.entity,
-            slot: new_hotbar_slot_index,
-        });
-    }
-}
-
 /// A Bevy trigger that's fired when our client should show a new screen (like a
 /// chest or crafting table).
 ///
@@ -109,11 +60,11 @@ pub struct MenuOpenedEvent {
     pub menu_type: MenuKind,
     pub title: FormattedText,
 }
-fn handle_menu_opened_trigger(event: On<MenuOpenedEvent>, mut query: Query<&mut Inv>) {
+fn handle_menu_opened_trigger(event: On<MenuOpenedEvent>, mut query: Query<&mut Inventory>) {
     let mut inventory = query.get_mut(event.entity).unwrap();
     inventory.id = event.window_id;
-    inventory.container_menu = Some(Menu::from_kind(event.menu_type));
-    inventory.container_menu_title = Some(event.title.clone());
+    inventory.container_menu = Some(Box::new(Menu::from_kind(event.menu_type)));
+    inventory.container_menu_title = Some(Box::new(event.title.clone()));
 }
 
 /// Tell the server that we want to close a container.
@@ -132,9 +83,10 @@ pub struct CloseContainerEvent {
 fn handle_container_close_event(
     close_container: On<CloseContainerEvent>,
     mut commands: Commands,
-    query: Query<(Entity, &Inv)>,
+    query: Query<(Entity, &Inventory)>,
 ) {
     let (entity, inventory) = query.get(close_container.entity).unwrap();
+
     if close_container.id != inventory.id {
         warn!(
             "Tried to close container with ID {}, but the current container ID is {}",
@@ -168,29 +120,31 @@ pub struct ClientsideCloseContainerEvent {
 }
 pub fn handle_client_side_close_container_trigger(
     event: On<ClientsideCloseContainerEvent>,
-    mut query: Query<&mut Inv>,
+    mut query: Query<&mut Inventory>,
 ) {
     let mut inventory = query.get_mut(event.entity).unwrap();
 
     // copy the Player part of the container_menu to the inventory_menu
-    if let Some(inventory_menu) = inventory.container_menu.take() {
-        // this isn't the same as what vanilla does. i believe vanilla synchronizes the
-        // slots between inventoryMenu and containerMenu by just having the player slots
-        // point to the same ItemStack in memory, but emulating this in rust would
-        // require us to wrap our `ItemStack`s as `Arc<Mutex<ItemStack>>` which would
-        // have kinda terrible ergonomics.
+    if let Some(container_menu) = inventory.container_menu.take() {
+        // this isn't the same as what vanilla does. i believe vanilla
+        // synchronizes the slots between inventoryMenu and containerMenu by
+        // just having the player slots point to the same ItemStack in memory,
+        // but emulating this in rust would require us to wrap our `ItemStack`s
+        // as `Arc<Mutex<ItemStack>>` which would have kinda terrible
+        // ergonomics.
 
-        // the simpler solution i chose to go with here is to only copy the player slots
-        // when the container is closed. this is perfectly fine for vanilla, but it
-        // might cause issues if a server modifies id 0 while we have a container
-        // open...
+        // the simpler solution i chose to go with here is to only copy the
+        // player slots when the container is closed. this is perfectly fine for
+        // vanilla, but it might cause issues if a server modifies id 0 while we
+        // have a container open...
 
-        // if we do encounter this issue in the wild then the simplest solution would
-        // probably be to just add logic for updating the container_menu when the server
-        // tries to modify id 0 for slots within `inventory`. not implemented for now
-        // because i'm not sure if that's worth worrying about.
+        // if we do encounter this issue in the wild then the simplest solution
+        // would probably be to just add logic for updating the container_menu
+        // when the server tries to modify id 0 for slots within `inventory`.
+        // not implemented for now because i'm not sure if that's worth worrying
+        // about.
 
-        let new_inventory = inventory_menu.slots()[inventory_menu.player_slots_range()].to_vec();
+        let new_inventory = container_menu.slots()[container_menu.player_slots_range()].to_vec();
         let new_inventory = <[ItemStack; 36]>::try_from(new_inventory).unwrap();
         *inventory.inventory_menu.as_player_mut().inventory = new_inventory;
     }
@@ -208,11 +162,9 @@ pub struct ContainerClickEvent {
 pub fn handle_container_click_event(
     container_click: On<ContainerClickEvent>,
     mut commands: Commands,
-    mut query: Query<(Entity, &mut Inv, Option<&PlayerAbilities>, &InstanceName)>,
-    instance_container: Res<InstanceContainer>,
+    mut query: Query<(Entity, &mut Inventory, Option<&PlayerAbilities>)>,
 ) {
-    let (entity, mut inventory, player_abilities, instance_name) =
-        query.get_mut(container_click.entity).unwrap();
+    let (entity, mut inventory, player_abilities) = query.get_mut(container_click.entity).unwrap();
     if inventory.id != container_click.window_id {
         error!(
             "Tried to click container with ID {}, but the current container ID is {}. Click packet won't be sent.",
@@ -221,10 +173,6 @@ pub fn handle_container_click_event(
         return;
     }
 
-    let Some(instance) = instance_container.get(instance_name) else {
-        return;
-    };
-
     let old_slots = inventory.menu().slots();
     inventory.simulate_click(
         &container_click.operation,
@@ -232,18 +180,13 @@ pub fn handle_container_click_event(
     );
     let new_slots = inventory.menu().slots();
 
-    let registry_holder = &instance.read().registries;
-
     // see which slots changed after clicking and put them in the map the server
     // uses this to check if we desynced
     let mut changed_slots: IndexMap<u16, HashedStack> = IndexMap::new();
     for (slot_index, old_slot) in old_slots.iter().enumerate() {
         let new_slot = &new_slots[slot_index];
         if old_slot != new_slot {
-            changed_slots.insert(
-                slot_index as u16,
-                HashedStack::from_item_stack(new_slot, registry_holder),
-            );
+            changed_slots.insert(slot_index as u16, HashedStack::from_item_stack(new_slot));
         }
     }
 
@@ -260,7 +203,7 @@ pub fn handle_container_click_event(
             button_num: container_click.operation.button_num(),
             click_type: container_click.operation.click_type(),
             changed_slots,
-            carried_item: HashedStack::from_item_stack(&inventory.carried, registry_holder),
+            carried_item: HashedStack::from_item_stack(&inventory.carried),
         },
     ));
 }
@@ -276,7 +219,7 @@ pub struct SetContainerContentEvent {
 }
 pub fn handle_set_container_content_trigger(
     set_container_content: On<SetContainerContentEvent>,
-    mut query: Query<&mut Inv>,
+    mut query: Query<&mut Inventory>,
 ) {
     let mut inventory = query.get_mut(set_container_content.entity).unwrap();
 
@@ -307,7 +250,7 @@ pub struct SetSelectedHotbarSlotEvent {
 }
 pub fn handle_set_selected_hotbar_slot_event(
     set_selected_hotbar_slot: On<SetSelectedHotbarSlotEvent>,
-    mut query: Query<&mut Inv>,
+    mut query: Query<&mut Inventory>,
 ) {
     let mut inventory = query.get_mut(set_selected_hotbar_slot.entity).unwrap();
     inventory.selected_hotbar_slot = set_selected_hotbar_slot.slot;
@@ -321,13 +264,13 @@ pub struct LastSentSelectedHotbarSlot {
     pub slot: u8,
 }
 /// A system that makes sure that [`LastSentSelectedHotbarSlot`] is in sync with
-/// [`Inv::selected_hotbar_slot`].
+/// [`Inventory::selected_hotbar_slot`].
 ///
 /// This is necessary to make sure that [`ServerboundSetCarriedItem`] is sent in
 /// the right order, since it's not allowed to happen outside of a tick.
 pub fn ensure_has_sent_carried_item(
     mut commands: Commands,
-    query: Query<(Entity, &Inv, Option<&LastSentSelectedHotbarSlot>)>,
+    query: Query<(Entity, &Inventory, Option<&LastSentSelectedHotbarSlot>)>,
 ) {
     for (entity, inventory, last_sent) in query.iter() {
         if let Some(last_sent) = last_sent {

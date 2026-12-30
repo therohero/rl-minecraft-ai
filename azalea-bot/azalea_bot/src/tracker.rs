@@ -1,4 +1,4 @@
-//! Derived game state the 1.21.11 protocol doesn't hand a client as one
+//! Derived game state the 26.4.1 protocol doesn't hand a client as one
 //! ready-made field, reconstructed here from packets and from the bot's own
 //! inputs so `build_observation` can fill what the sim trained against
 //! instead of a hardcoded neutral.
@@ -18,11 +18,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use azalea::Vec3;
-use azalea::inventory::components::EquipmentSlot;
+use azalea::registry::item::components::EquipmentSlot;
 use azalea::protocol::packets::game::ClientboundGamePacket;
 use azalea::protocol::packets::game::c_set_player_team::Method as TeamMethod;
 use azalea::registry::builtin::ItemKind;
-use azalea::world::MinecraftEntityId;
+use azalea::core::entity_id::MinecraftEntityId;
 
 /// Sim's `hurt_time_left` is the 20-tick (1.0 s) `invulnerableTime` window,
 /// not vanilla's shorter 10-tick `hurtTime` render timer - match the sim.
@@ -100,7 +100,7 @@ impl Tracker {
             ClientboundGamePacket::DamageEvent(p) if my_id == Some(p.entity_id) => {
                 self.hurt_ticks = HURT_WINDOW_TICKS;
             }
-            ClientboundGamePacket::Cooldown(p) if p.item == ItemKind::Shield => {
+            ClientboundGamePacket::Cooldown(p) if p.cooldown_group.to_string() == "minecraft:shield" => {
                 self.shield_disabled_ticks = p.duration;
             }
             _ => {}

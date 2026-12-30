@@ -171,11 +171,16 @@ if ($McVersion -ne "") {
     $ViaDir = Join-Path $BridgeDir "viaproxy"
     New-Item -ItemType Directory -Force -Path $ViaDir | Out-Null
     $Jar = Join-Path $ViaDir "ViaProxy.jar"
-    if (-not (Test-Path $Jar -PathType Leaf)) {
-        Write-Log "downloading ViaProxy (one-time) into $ViaDir ..."
+    # An old ViaProxy doesn't know a new Minecraft version, so fetch it again
+    # after the bot moved to one (Cargo.toml is newer than the jar).
+    $BotToml = Join-Path $BridgeDir "azalea_bot\Cargo.toml"
+    if (-not (Test-Path $Jar -PathType Leaf) -or
+        (Get-Item $Jar).LastWriteTime -lt (Get-Item $BotToml).LastWriteTime) {
+        Write-Log "downloading ViaProxy into $ViaDir ..."
         $rel = Invoke-RestMethod "https://api.github.com/repos/ViaVersion/ViaProxy/releases/latest"
         $asset = $rel.assets | Where-Object { $_.name -like "*.jar" -and $_.name -notlike "*java8*" } | Select-Object -First 1
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $Jar
+        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$Jar.part"
+        Move-Item -Force "$Jar.part" $Jar
     }
     # $Auth picks ViaProxy's own upstream auth-method here (not the bot's -
     # see the param block doc above): 'microsoft' -> a real account
@@ -183,20 +188,25 @@ if ($McVersion -ne "") {
     # adds); 'offline' (default) -> unauthenticated upstream, as before.
     if ($Auth -eq "microsoft") {
         Confirm-ViaProxyMicrosoftAccount $ViaDir $Jar
-        $ViaProxyAuthLines = "auth-method: ACCOUNT`nminecraft-account-index: 0"
+        $ViaProxyAuth, $ViaProxyAccount = "ACCOUNT", 0
     } else {
-        $ViaProxyAuthLines = "auth-method: NONE"
+        $ViaProxyAuth, $ViaProxyAccount = "NONE", -1
     }
     @"
-bind-address: 127.0.0.1:$ViaProxyPort
-target-address: $ServerAddr
-target-version: $McVersion
-$ViaProxyAuthLines
-proxy-online-mode: false
+config-version: 2
+frontend:
+  bind-address: 127.0.0.1:$ViaProxyPort
+  online-mode: false
+backend:
+  address: $ServerAddr
+  version: $McVersion
+  auth-method: $ViaProxyAuth
+proxy:
+  minecraft-account-index: $ViaProxyAccount
 "@ | Set-Content -Path (Join-Path $ViaDir "viaproxy.yml")
     Write-Log "starting ViaProxy: $ServerAddr ($McVersion) -> 127.0.0.1:$ViaProxyPort"
     $ViaLog = Join-Path $ViaDir "viaproxy.log"
-    $ViaProxyProc = Start-Process -FilePath "java" -ArgumentList @("-jar", $Jar) `
+    $ViaProxyProc = Start-Process -FilePath "java" -ArgumentList @("-jar", $Jar, "config", "viaproxy.yml") `
         -WorkingDirectory $ViaDir -RedirectStandardOutput $ViaLog -RedirectStandardError "$ViaLog.err" `
         -NoNewWindow -PassThru
     $ok = $false

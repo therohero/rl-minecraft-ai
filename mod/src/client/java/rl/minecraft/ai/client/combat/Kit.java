@@ -1,9 +1,8 @@
 package rl.minecraft.ai.client.combat;
 
-import net.minecraft.entity.player.PlayerEntity;
-
 import java.util.EnumSet;
 import java.util.Set;
+import net.minecraft.world.entity.player.Player;
 
 /**
  * The training kits the policy is exported for, matching
@@ -34,11 +33,11 @@ public enum Kit {
      * win when their extra items are really there. Ties and an empty
      * inventory resolve to {@link #SWORD}.
      */
-    public static Kit detect(PlayerEntity player) {
+    public static Kit detect(Player player) {
         Set<KitItem> carried = EnumSet.noneOf(KitItem.class);
         var inv = player.getInventory();
-        for (int i = 0; i < inv.size(); i++) {
-            KitItem it = KitItem.of(inv.getStack(i));
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            KitItem it = KitItem.of(inv.getItem(i));
             if (it != KitItem.EMPTY) carried.add(it);
         }
         if (carried.isEmpty()) return SWORD;

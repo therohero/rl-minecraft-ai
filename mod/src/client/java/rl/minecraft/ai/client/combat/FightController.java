@@ -1,18 +1,6 @@
 package rl.minecraft.ai.client.combat;
 
 import com.google.gson.JsonObject;
-
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.ChatScreen;
-import net.minecraft.client.gui.screen.DeathScreen;
-import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.client.network.ServerInfo;
-import net.minecraft.client.world.ClientWorld;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.text.Text;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.world.GameMode;
-
 import rl.minecraft.ai.client.RlConfig;
 import rl.minecraft.ai.client.RlMinecraftAiClient;
 import rl.minecraft.ai.client.data.EpisodeRecorder;
@@ -24,6 +12,16 @@ import rl.minecraft.ai.client.obs.ObservationBuilder;
 
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.DeathScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.GameType;
 
 /**
  * The brain behind {@code /fight}. Each client tick it resolves a target
@@ -63,7 +61,7 @@ public final class FightController {
     private int lastSelectedSlot = -1;
     private long lastLogTick = 0;
     private long tick = 0;
-    private ClientPlayerEntity lastSelfSeen;
+    private LocalPlayer lastSelfSeen;
     private String lastDim;
     private int prevHurtTime = 0;
     private boolean pendingRearm = false;
@@ -77,13 +75,13 @@ public final class FightController {
     private volatile BiConsumer<JsonObject, Action> tickTap = null;
 
     // who last damaged us - the target while passive, and /fight target last
-    private PlayerEntity lastAttacker;
+    private Player lastAttacker;
 
     // per-episode outcome tracking
     private boolean sawEnemy = false;
     private double lastSelfHp = Double.NaN;
     private double lastEnemyHp = Double.NaN;
-    private PlayerEntity lastTarget = null;
+    private Player lastTarget = null;
     private String outcome = "unknown";
     private String outcomeReason = "in progress";
     private int disengageCounter = 0;
@@ -170,10 +168,10 @@ public final class FightController {
     // ------------------------------------------------------------------ commands
 
     /** Start (or restart) fighting. {@code train} records; {@code practice} tags the data. */
-    public synchronized void start(boolean train, boolean practice, Consumer<Text> feedback) {
-        MinecraftClient mc = MinecraftClient.getInstance();
-        if (mc.player == null || mc.world == null) {
-            feedback.accept(Text.literal("§cnot in a world"));
+    public synchronized void start(boolean train, boolean practice, Consumer<Component> feedback) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null) {
+            feedback.accept(Component.literal("§cnot in a world"));
             return;
         }
         stopInternal(mc, "unknown", "restarted");
@@ -184,7 +182,7 @@ public final class FightController {
         this.deathWatch = new DeathWatch(cfg);
         this.spec = Spec.DEFAULT;
         this.matchTag = practice ? "practice" : "real";
-        this.lastDim = mc.world.getRegistryKey().getValue().toString();
+        this.lastDim = mc.level.dimension().identifier().toString();
         lock.passive();
         fetchSpecAsync();
 
@@ -192,52 +190,52 @@ public final class FightController {
             try {
                 this.recorder = EpisodeRecorder.start(cfg.datasetDir, kit, serverTag(mc), matchTag);
             } catch (Exception e) {
-                feedback.accept(Text.literal("§ccould not open dataset dir: " + e.getMessage()));
+                feedback.accept(Component.literal("§ccould not open dataset dir: " + e.getMessage()));
                 return;
             }
             this.mode = Mode.TRAINING;
-            feedback.accept(Text.literal("§arecording §e" + kit.id + "§a training ("
+            feedback.accept(Component.literal("§arecording §e" + kit.id + "§a training ("
                 + matchTag + ") - one file per fight, /fight stop to end."));
-            feedback.accept(Text.literal("§7 -> " + recorder.sessionDir()
+            feedback.accept(Component.literal("§7 -> " + recorder.sessionDir()
                 + " §8(offline-train later: ./run_train_mod.sh)"));
         } else {
             this.mode = Mode.FIGHTING;
-            feedback.accept(Text.literal("§afighting (kit: §e" + kit.id + "§a) - /fight stop to end"));
+            feedback.accept(Component.literal("§afighting (kit: §e" + kit.id + "§a) - /fight stop to end"));
         }
-        feedback.accept(Text.literal("§7target: §fpassive§7 - it won't attack anyone until they hit "
+        feedback.accept(Component.literal("§7target: §fpassive§7 - it won't attack anyone until they hit "
             + "you or you run §f/fight target <name>"));
         RlMinecraftAiClient.LOGGER.info("fight start: mode={} kit={} match={} inference={}",
             mode, kit.id, matchTag, cfg.inferenceUrl);
     }
 
-    public synchronized void stop(Consumer<Text> feedback) {
-        MinecraftClient mc = MinecraftClient.getInstance();
+    public synchronized void stop(Consumer<Component> feedback) {
+        Minecraft mc = Minecraft.getInstance();
         boolean wasActive = mode != Mode.IDLE;
         boolean wasTraining = mode == Mode.TRAINING && recorder != null;
         int episodes = wasTraining ? recorder.episodeIndex() : 0;
         int total = wasTraining ? recorder.totalTicks() : 0;
         stopInternal(mc, sawEnemy ? outcome : "unknown", "manual stop");
         if (wasTraining) {
-            feedback.accept(Text.literal("§estopped - recorded §f" + total + "§e ticks across §f"
+            feedback.accept(Component.literal("§estopped - recorded §f" + total + "§e ticks across §f"
                 + (episodes + 1) + "§e episode(s). Offline-train: §f./run_train_mod.sh"));
         } else {
-            feedback.accept(Text.literal(wasActive ? "§estopped" : "§7not fighting"));
+            feedback.accept(Component.literal(wasActive ? "§estopped" : "§7not fighting"));
         }
     }
 
-    public synchronized void toggleFightThroughDeath(Consumer<Text> feedback) {
+    public synchronized void toggleFightThroughDeath(Consumer<Component> feedback) {
         fightThroughDeath = !fightThroughDeath;
-        feedback.accept(Text.literal("§efight-through-death: §f" + (fightThroughDeath ? "ON" : "OFF")
+        feedback.accept(Component.literal("§efight-through-death: §f" + (fightThroughDeath ? "ON" : "OFF")
             + "§7 - " + (fightThroughDeath
                 ? "a death just rolls to the next episode, control stays with the bot"
                 : "a death hands control back to you")));
     }
 
     /** {@code /fight target <spec>}: passive | auto | nearest | look | last | region | <name>. */
-    public synchronized void setTarget(String spec, Consumer<Text> fb) {
-        MinecraftClient mc = MinecraftClient.getInstance();
-        if (mode == Mode.IDLE || mc.player == null || mc.world == null) {
-            fb.accept(Text.literal("§7not fighting"));
+    public synchronized void setTarget(String spec, Consumer<Component> fb) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mode == Mode.IDLE || mc.player == null || mc.level == null) {
+            fb.accept(Component.literal("§7not fighting"));
             return;
         }
         String s = spec == null ? "" : spec.trim();
@@ -246,64 +244,64 @@ public final class FightController {
             case "clear", "none", "passive" -> {
                 lock.passive();
                 lastAttacker = null;
-                fb.accept(Text.literal("§etarget: §fpassive§e (fight back only)"));
+                fb.accept(Component.literal("§etarget: §fpassive§e (fight back only)"));
             }
             case "auto" -> {
                 lock.auto();
-                fb.accept(Text.literal("§6target: §fauto§6 - nearest player. Use only where "
+                fb.accept(Component.literal("§6target: §fauto§6 - nearest player. Use only where "
                     + "you're authorised to; it will swing at bystanders."));
             }
             case "nearest" -> {
-                PlayerEntity n = TargetSelector.nearest(mc.world, mc.player, 0);
+                Player n = TargetSelector.nearest(mc.level, mc.player, 0);
                 if (n == null) {
-                    fb.accept(Text.literal("§7no targetable player nearby"));
+                    fb.accept(Component.literal("§7no targetable player nearby"));
                 } else {
                     lock.byEntity(n.getId());
-                    fb.accept(Text.literal("§etarget locked: §f" + n.getName().getString()));
+                    fb.accept(Component.literal("§etarget locked: §f" + n.getName().getString()));
                 }
             }
             case "look", "crosshair" -> {
-                PlayerEntity n = TargetSelector.underCrosshair(mc);
+                Player n = TargetSelector.underCrosshair(mc);
                 if (n == null) {
-                    fb.accept(Text.literal("§7you're not looking at a player"));
+                    fb.accept(Component.literal("§7you're not looking at a player"));
                 } else {
                     lock.byEntity(n.getId());
-                    fb.accept(Text.literal("§etarget locked: §f" + n.getName().getString()));
+                    fb.accept(Component.literal("§etarget locked: §f" + n.getName().getString()));
                 }
             }
             case "last", "me" -> {
                 if (lastAttacker == null) {
-                    fb.accept(Text.literal("§7nobody has hit you yet"));
+                    fb.accept(Component.literal("§7nobody has hit you yet"));
                 } else {
                     lock.byName(lastAttacker.getName().getString());
-                    fb.accept(Text.literal("§etarget locked: §f" + lastAttacker.getName().getString()));
+                    fb.accept(Component.literal("§etarget locked: §f" + lastAttacker.getName().getString()));
                 }
             }
             case "region" -> {
-                BlockPos p = mc.player.getBlockPos();
+                BlockPos p = mc.player.blockPosition();
                 if (lock.regionCorner(p)) {
-                    fb.accept(Text.literal("§eregion set §7- engaging any player inside it"));
+                    fb.accept(Component.literal("§eregion set §7- engaging any player inside it"));
                 } else {
-                    fb.accept(Text.literal("§7region corner 1 set - run §f/fight target region§7 "
+                    fb.accept(Component.literal("§7region corner 1 set - run §f/fight target region§7 "
                         + "again at the opposite corner"));
                 }
             }
             default -> {
                 lock.byName(s);
-                PlayerEntity n = TargetSelector.byName(mc.world, mc.player, s);
-                fb.accept(Text.literal("§etarget: §fname=" + s
+                Player n = TargetSelector.byName(mc.level, mc.player, s);
+                fb.accept(Component.literal("§etarget: §fname=" + s
                     + (n == null ? "§7 (not visible right now)" : "")));
             }
         }
     }
 
-    public void describeTarget(Consumer<Text> fb) {
+    public void describeTarget(Consumer<Component> fb) {
         String extra = lastAttacker != null ? " §8(last hit by " + lastAttacker.getName().getString() + ")" : "";
-        fb.accept(Text.literal("§7target lock: §f" + lock.describe() + extra));
+        fb.accept(Component.literal("§7target lock: §f" + lock.describe() + extra));
     }
 
-    public void status(Consumer<Text> feedback) {
-        MinecraftClient mc = MinecraftClient.getInstance();
+    public void status(Consumer<Component> feedback) {
+        Minecraft mc = Minecraft.getInstance();
         String server;
         if (inference == null) {
             server = "§7-";
@@ -315,31 +313,31 @@ public final class FightController {
             server = (err == null || err.isEmpty()) ? "§eno reply yet" : "§c" + err;
         }
         int ep = recorder == null ? -1 : recorder.episodeIndex();
-        feedback.accept(Text.literal(String.format(
+        feedback.accept(Component.literal(String.format(
             "§7mode=§f%s §7kit=§f%s §7target=§f%s%s §7inference=%s%s",
             mode, kit.id, lock.describe(), paused ? " §c[paused]" : "",
             server, ep >= 0 ? " §7episode=§f" + ep : "")));
-        feedback.accept(Text.literal("§7fight-through-death=§f" + (fightThroughDeath ? "on" : "off")
+        feedback.accept(Component.literal("§7fight-through-death=§f" + (fightThroughDeath ? "on" : "off")
             + "§7  (toggle: §f/fight stopfightingtoggle§7)"));
     }
 
     // ------------------------------------------------------------------ tick loop
 
     /** Called from a client-tick event before vanilla input is polled. */
-    public void onClientTick(MinecraftClient mc) {
+    public void onClientTick(Minecraft mc) {
         if (mode == Mode.IDLE) return;
         tick++;
-        ClientPlayerEntity self = mc.player;
-        ClientWorld world = mc.world;
+        LocalPlayer self = mc.player;
+        ClientLevel world = mc.level;
         if (self == null || world == null) {
             ActionApplier.releaseAll(mc);
             lastSelfSeen = null;
             return;
         }
 
-        GameMode gm = gameMode(mc);
+        GameType gm = gameMode(mc);
 
-        String dim = world.getRegistryKey().getValue().toString();
+        String dim = world.dimension().identifier().toString();
 
         // --- respawn / new player-entity instance (== a death mid-fight, unless a
         //     portal caused it - the dimension branch below handles that) ---
@@ -398,7 +396,7 @@ public final class FightController {
         trackAttacker(self, world);
 
         // --- resolve the target ---
-        PlayerEntity target = lock.resolve(world, self, cfg, lastAttacker);
+        Player target = lock.resolve(world, self, cfg, lastAttacker);
         targetLabel = target == null ? (lock.kind() == TargetLock.Kind.PASSIVE ? "passive" : null)
             : target.getName().getString() + String.format(" %.1fm", self.distanceTo(target));
 
@@ -409,7 +407,7 @@ public final class FightController {
         int selected = self.getInventory().getSelectedSlot();
         ticksSinceSwap = (lastSelectedSlot >= 0 && selected != lastSelectedSlot) ? 0 : ticksSinceSwap + 1;
         lastSelectedSlot = selected;
-        boolean drawingBow = self.isUsingItem() && KitItem.of(self.getActiveItem()) == KitItem.BOW;
+        boolean drawingBow = self.isUsingItem() && KitItem.of(self.getUseItem()) == KitItem.BOW;
         bowDrawTicks = drawingBow ? bowDrawTicks + 1 : 0;
         double bowDraw = bowDrawTicks / Math.max(1.0, spec.bowMaxDrawSeconds * 20.0);
         double swapLockout = ticksSinceSwap == 0 ? 1.0 : 0.0;
@@ -429,13 +427,13 @@ public final class FightController {
             lastLogTick = tick;
             String err = inference.lastError();
             if (err == null || err.isEmpty()) {
-                self.sendMessage(Text.literal("§6[rl] waiting for the inference server at "
+                self.sendSystemMessage(Component.literal("§6[rl] waiting for the inference server at "
                     + cfg.inferenceUrl + " - run: cd azalea-bot && python inference_server.py "
-                    + "--model-dir ./model --port 8800"), false);
+                    + "--model-dir ./model --port 8800"));
             } else {
-                self.sendMessage(Text.literal("§c[rl] " + err
+                self.sendSystemMessage(Component.literal("§c[rl] " + err
                     + " §7- if the shapes mismatch, re-export a current checkpoint "
-                    + "(training/python/export_model.py)"), false);
+                    + "(training/python/export_model.py)"));
             }
         }
 
@@ -452,25 +450,25 @@ public final class FightController {
         if (mode == Mode.IDLE || paused) return;
         ClientGuard g = guard;
         if (g == null) return;
-        ClientPlayerEntity self = MinecraftClient.getInstance().player;
+        LocalPlayer self = Minecraft.getInstance().player;
         if (self != null && self.isAlive()) g.applyFrame(self);
     }
 
     // ------------------------------------------------------------------ helpers
 
-    private String pauseReason(MinecraftClient mc) {
-        ClientPlayerEntity self = mc.player;
+    private String pauseReason(Minecraft mc) {
+        LocalPlayer self = mc.player;
         if (self != null && !self.isAlive()) return null; // handled by the death path
-        if (cfg.pauseOnScreen && mc.currentScreen != null
-            && !(mc.currentScreen instanceof ChatScreen)
-            && !(mc.currentScreen instanceof DeathScreen)) {
+        if (cfg.pauseOnScreen && mc.gui.screen() != null
+            && !(mc.gui.screen() instanceof ChatScreen)
+            && !(mc.gui.screen() instanceof DeathScreen)) {
             return "screen open";
         }
-        if (gameMode(mc) == GameMode.SPECTATOR) return "spectator";
+        if (gameMode(mc) == GameType.SPECTATOR) return "spectator";
         return null;
     }
 
-    private void enterPause(MinecraftClient mc, String reason) {
+    private void enterPause(Minecraft mc, String reason) {
         if (!paused) {
             paused = true;
             ActionApplier.releaseAll(mc);
@@ -490,11 +488,11 @@ public final class FightController {
         }
     }
 
-    private void trackAttacker(ClientPlayerEntity self, ClientWorld world) {
+    private void trackAttacker(LocalPlayer self, ClientLevel world) {
         int hurt = self.hurtTime;
         if (hurt > 0 && prevHurtTime == 0) {
-            PlayerEntity a = null;
-            if (self.getAttacker() instanceof PlayerEntity p && TargetSelector.targetable(self, p)) {
+            Player a = null;
+            if (self.getLastHurtByMob() instanceof Player p && TargetSelector.targetable(self, p)) {
                 a = p;
             }
             if (a == null) a = TargetSelector.nearest(world, self, 6.0);
@@ -502,12 +500,12 @@ public final class FightController {
         }
         prevHurtTime = hurt;
         if (lastAttacker != null
-            && (!lastAttacker.isAlive() || self.squaredDistanceTo(lastAttacker) > 40.0 * 40.0)) {
+            && (!lastAttacker.isAlive() || self.distanceToSqr(lastAttacker) > 40.0 * 40.0)) {
             lastAttacker = null;
         }
     }
 
-    private void trackOutcome(ClientPlayerEntity self, PlayerEntity target) {
+    private void trackOutcome(LocalPlayer self, Player target) {
         lastSelfHp = self.getHealth();
         if (target != null) {
             sawEnemy = true;
@@ -540,7 +538,7 @@ public final class FightController {
     }
 
     /** @return true if this tick's processing should stop (control handed back or dead). */
-    private boolean handleDeath(MinecraftClient mc, String reason) {
+    private boolean handleDeath(Minecraft mc, String reason) {
         RlMinecraftAiClient.LOGGER.info("death detected: {}", reason);
         if (fightThroughDeath) {
             if (mode == Mode.TRAINING && recorder != null) {
@@ -551,16 +549,16 @@ public final class FightController {
             pendingRearm = true;
             ActionApplier.releaseAll(mc);
             if (mc.player != null) {
-                mc.player.sendMessage(Text.literal("§e[rl] died (" + reason
-                    + ") - continuing to the next episode. §7/fight stopfightingtoggle to change"), false);
+                mc.player.sendSystemMessage(Component.literal("§e[rl] died (" + reason
+                    + ") - continuing to the next episode. §7/fight stopfightingtoggle to change"));
             }
             return true;
         }
-        Consumer<Text> chat = t -> {
-            if (mc.player != null) mc.player.sendMessage(t, false);
+        Consumer<Component> chat = t -> {
+            if (mc.player != null) mc.player.sendSystemMessage(t);
         };
         stopInternal(mc, "loss", reason);
-        chat.accept(Text.literal("§e[rl] died (" + reason + ") - control handed back. "
+        chat.accept(Component.literal("§e[rl] died (" + reason + ") - control handed back. "
             + "§7/fight stopfightingtoggle to fight through deaths"));
         return true;
     }
@@ -579,7 +577,7 @@ public final class FightController {
         if (inference != null) inference.resetLstmState();
     }
 
-    private void stopInternal(MinecraftClient mc, String episodeOutcome, String episodeReason) {
+    private void stopInternal(Minecraft mc, String episodeOutcome, String episodeReason) {
         mode = Mode.IDLE;
         ActionApplier.releaseAll(mc);
         if (recorder != null) {
@@ -605,23 +603,23 @@ public final class FightController {
         resetEpisodeOutcome();
     }
 
-    private double resolveSensitivity(MinecraftClient mc) {
+    private double resolveSensitivity(Minecraft mc) {
         if (cfg.mouseSensitivity >= 0.0) return cfg.mouseSensitivity;
         try {
-            return mc.options.getMouseSensitivity().getValue();
+            return mc.options.sensitivity().get();
         } catch (Exception e) {
             return 0.5;
         }
     }
 
-    private GameMode gameMode(MinecraftClient mc) {
-        return mc.interactionManager != null ? mc.interactionManager.getCurrentGameMode() : GameMode.DEFAULT;
+    private GameType gameMode(Minecraft mc) {
+        return mc.gameMode != null ? mc.gameMode.getPlayerMode() : GameType.DEFAULT_MODE;
     }
 
-    private static String serverTag(MinecraftClient mc) {
-        if (mc.isInSingleplayer()) return "singleplayer";
-        ServerInfo s = mc.getCurrentServerEntry();
-        return s != null && s.address != null && !s.address.isBlank() ? s.address : "unknown";
+    private static String serverTag(Minecraft mc) {
+        if (mc.isLocalServer()) return "singleplayer";
+        ServerData s = mc.getCurrentServer();
+        return s != null && s.ip != null && !s.ip.isBlank() ? s.ip : "unknown";
     }
 
     private void fetchSpecAsync() {

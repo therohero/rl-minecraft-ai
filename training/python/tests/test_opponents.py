@@ -42,7 +42,7 @@ def test_scripted_action_row_shape_and_range():
 
 def test_scripted_turns_toward_the_enemy():
     bot = ScriptedOpponent()
-    # enemy to the right (rel_x > 0) -> turn right = negative yaw_delta.
+    # enemy to the left (rel_x > 0) -> turn left = negative yaw_delta.
     right = bot.actions(_obs_with_enemy(3.0, 0.0, 1.0))
     assert right[0, 2] < 0
     # enemy to the left -> positive yaw_delta.

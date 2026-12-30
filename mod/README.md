@@ -4,7 +4,7 @@
 > get you kicked or banned (including your Minecraft account). Only run it on
 > servers you own or that explicitly permit bot testing.
 
-A client-side Fabric mod (Minecraft 1.21.11, Java 21) that lets you drive the
+A client-side Fabric mod (Minecraft 26.4.1, Java 25) that lets you drive the
 trained RL policy from your own Minecraft client with a chat command, and
 record live fights as a training dataset.
 
@@ -132,7 +132,7 @@ mode / a dimension change all pause the loop and stop recording):
    observed: `bowDrawTicks` (ticks holding right-click with a bow),
    `ticksSinceSwap` (0 the tick the selected slot changed), which become
    the `self_bow_draw` / `self_swap_lockout` observation fields the
-   1.21.11 client can't report directly.
+   client can't report directly.
 3. `ObservationBuilder.build` produces the **raw, un-normalised**
    observation `JsonObject` - the same shape
    `features.observation_to_row` consumes - normalising `top_rel` and the
@@ -259,13 +259,13 @@ turns 110° away from it, runs `/fight train` against it for 200 ticks, then ass
 stream (built every tick, no NaNs), the applied actions, the `ClientGuard`
 invariants (peak CPS within cap, every applied rotation an integer mouse-count
 multiple), aim convergence (it has to turn back onto the dummy, so a mirrored
-observation fails), and the dataset the recorder wrote (episode file
+observation fails), strafing (a positive `move_x` has to go the way it goes in the sim), and the dataset the recorder wrote (episode file
 with a trailing outcome record, manifest appended). It prints `PASS` / `FAIL`
 / `SKIP` per assertion and writes `<game dir>/rl-debug/selftest-<stamp>.json`.
 
 If the configured inference port is free the selftest starts a **mock
 inference server** (`MockInferenceServer`) for the run - a dumb stand-in
-policy (stand still, face the nearest enemy, hold attack) so the full
+policy (strafe for 40 answers, then stand still; face the nearest enemy, hold attack) so the full
 observation → `POST /act` → action → `ClientGuard` path is exercised without
 exporting a checkpoint. It also always echoes an incrementing `lstm_state`,
 so `lstm_state_carried` can check `InferenceClient` actually round-trips a
@@ -276,7 +276,8 @@ assertions run against the real policy's output.
 
 Run it unattended with `-Drl.minecraft.ai.debug.autorun=selftest` (or
 `RL_DEBUG_AUTORUN=selftest`, plus `RL_DEBUG_LOG=verbose` for the tick log):
-the harness opens vanilla's test-world screen, clicks *Create New World*,
+the harness opens vanilla's test-world screen, clicks *Create New World* and
+confirms the experimental-settings question,
 waits for the join, runs the selftest and `halt()`s the client with exit
 code 0 (all pass) or 1. On Linux it can run without a visible window, inside
 headless [cage](https://github.com/cage-kiosk/cage) (with Xwayland):
