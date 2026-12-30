@@ -6,17 +6,20 @@
 //! long as the request took. Here the request runs on its own Tokio task:
 //!
 //!   * every tick the handler drops the freshest [`Observation`] into a
-//!     `watch` channel (overwriting any the worker hasn't picked up yet)
-//!     and immediately applies the most recent action it already has,
+//!     `watch` channel (overwriting any the worker hasn't picked up yet),
 //!   * this worker loops: wait for a new observation, POST it, store the
-//!     result in a shared cell.
+//!     result in a shared cell,
+//!   * the handler waits up to [`ANSWER_BUDGET`] for the answer to that very
+//!     observation, as in training, where an action always belongs to the
+//!     current state. Without the wait every action was one tick old, and the
+//!     bot clicked twice because it hadn't seen its own first click yet.
 //!
 //! Net effect: the client acts every single 50 ms tick regardless of
-//! inference latency, at the cost of the action being at most one
-//! round-trip stale (which the tick handler tracks and warns about).
+//! inference latency. Only when the server is slower than the budget is the
+//! action stale (which the tick handler tracks and warns about).
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use env_logger::fmt::style::AnsiColor;
@@ -49,17 +52,42 @@ pub(crate) struct Decision {
     pub action: Action,
 }
 
+impl Decision {
+    /// Whether this was decided knowing about the bot's click at tick
+    /// `last_click` (`None`: no click yet). A tick's observation is built
+    /// before that tick's click, so only a later one shows the sword recharging.
+    pub fn knows_of_click(&self, last_click: Option<u64>) -> bool {
+        last_click.is_none_or(|click| self.obs_tick > click)
+    }
+}
+
+/// How long a tick waits for its own answer: half of the 50 ms, so a slow
+/// server can't make the bot miss the next tick.
+pub(crate) const ANSWER_BUDGET: Duration = Duration::from_millis(25);
+
 /// Latest [`Decision`] from the inference worker, shared with the tick
 /// handler. Cheap to clone (one `Arc`).
-#[derive(Clone, Default)]
-pub(crate) struct ActionCell(Arc<Mutex<Option<Decision>>>);
+#[derive(Clone)]
+pub(crate) struct ActionCell(Arc<watch::Sender<Option<Decision>>>);
+
+impl Default for ActionCell {
+    fn default() -> Self {
+        ActionCell(Arc::new(watch::channel(None).0))
+    }
+}
 
 impl ActionCell {
-    pub fn latest(&self) -> Option<Decision> {
-        self.0.lock().unwrap().clone()
+    /// The answer to tick `tick`'s observation, or after `budget` the newest
+    /// older one (`None` before the first answer).
+    pub async fn answer_to(&self, tick: u64, budget: Duration) -> Option<Decision> {
+        let mut rx = self.0.subscribe();
+        let answered = rx.wait_for(|d| d.as_ref().is_some_and(|d| d.obs_tick >= tick));
+        // The borrow a success returns is dropped here, before the read below.
+        let _ = tokio::time::timeout(budget, answered).await.map(|r| r.is_ok());
+        self.0.borrow().clone()
     }
     fn store(&self, decision: Decision) {
-        *self.0.lock().unwrap() = Some(decision);
+        self.0.send_replace(Some(decision));
     }
 }
 
@@ -134,8 +162,8 @@ struct RoundTripStats {
 
 impl RoundTripStats {
     const REPORT_EVERY: Duration = Duration::from_secs(30);
-    /// A round-trip past this fraction of a tick is worth flagging.
-    const BUDGET: Duration = Duration::from_millis(25);
+    /// A slower round-trip makes the bot act on an older decision.
+    const BUDGET: Duration = ANSWER_BUDGET;
 
     fn new() -> Self {
         RoundTripStats {
@@ -249,6 +277,40 @@ mod tests {
         assert_eq!(v["b"], true);
         assert_eq!(v["lstm_state"]["h"], serde_json::json!([0.5, 0.25]));
         assert_eq!(v["lstm_state"]["c"], serde_json::json!([-1.5, 2.0]));
+    }
+
+    fn decision(obs_tick: u64) -> Decision {
+        Decision { obs_tick, action: serde_json::from_value(min_action_json()).unwrap() }
+    }
+
+    #[tokio::test]
+    async fn a_tick_gets_the_answer_to_its_own_observation() {
+        let cell = ActionCell::default();
+        cell.store(decision(4));
+        let worker = cell.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            worker.store(decision(5));
+        });
+        let got = cell.answer_to(5, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(got.obs_tick, 5);
+    }
+
+    #[tokio::test]
+    async fn a_slow_server_leaves_the_last_answer() {
+        let cell = ActionCell::default();
+        let budget = Duration::from_millis(5);
+        assert!(cell.answer_to(1, budget).await.is_none());
+        cell.store(decision(1));
+        assert_eq!(cell.answer_to(2, budget).await.unwrap().obs_tick, 1);
+    }
+
+    #[test]
+    fn a_decision_from_before_the_last_click_does_not_know_of_it() {
+        assert!(decision(7).knows_of_click(None));
+        assert!(!decision(7).knows_of_click(Some(8)));
+        assert!(!decision(7).knows_of_click(Some(7)));
+        assert!(decision(8).knows_of_click(Some(7)));
     }
 
     fn min_action_json() -> serde_json::Value {

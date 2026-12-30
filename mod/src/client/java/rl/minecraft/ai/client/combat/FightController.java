@@ -432,9 +432,7 @@ public final class FightController {
         double swapLockout = ticksSinceSwap == 0 ? 1.0 : 0.0;
 
         JsonObject obs = ObservationBuilder.build(mc, self, world, spec, bowDraw, swapLockout);
-        inference.requestAsync(obs);
-
-        Action action = inference.latestAction();
+        Action action = inference.answer(inference.requestAsync(obs));
         if (action != null) {
             ActionApplier.Applied applied = ActionApplier.apply(mc, action, target, cfg, guard, tick);
             if (applied.heldItemChanged()) ticksSinceSwap = 0;

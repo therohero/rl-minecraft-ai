@@ -8,7 +8,7 @@
 //!   2. hands it to an **async inference worker** (`mod inference`) that
 //!      POSTs it to the local model server (azalea-bot/inference_server.py)
 //!      off the tick loop, so a slow model never freezes the client,
-//!   3. takes the worker's most recent action, runs it through the
+//!   3. takes the worker's answer to it (the last one if it is late), runs it through the
 //!      **client-side legality guard** (`mod guard`) - rotation rate limit,
 //!      reach / line-of-sight / click-rate checks on attacks, hunger-gated
 //!      sprint - and applies the result through Azalea's client API
@@ -337,6 +337,8 @@ struct State {
     obs_tx: Arc<inference::ObsSender>,
     /// Latest action the worker has produced.
     action: ActionCell,
+    /// Tick of the bot's last click, so a late decision can't click again.
+    last_click: Arc<Mutex<Option<u64>>>,
     /// Client-side legality guard (see `mod guard`).
     guard: Arc<Mutex<Guard>>,
     /// Game state rebuilt from packets + the bot's own inputs (see
@@ -380,6 +382,7 @@ impl Default for State {
             ticks: Arc::new(AtomicU64::new(0)),
             obs_tx: Arc::new(watch::channel(None).0),
             action: ActionCell::default(),
+            last_click: Arc::default(),
             guard: Arc::new(Mutex::new(Guard::new(GuardConfig::default()))),
             trk: Arc::new(Mutex::new(Tracker::new())),
             my_id: Arc::new(Mutex::new(None)),
@@ -701,6 +704,7 @@ async fn main() -> eyre::Result<()> {
         ticks: Arc::new(AtomicU64::new(0)),
         obs_tx: Arc::new(obs_tx),
         action,
+        last_click: Arc::default(),
         guard: Arc::new(std::sync::Mutex::new(Guard::new(guard_cfg))),
         trk: Arc::new(Mutex::new(Tracker::new())),
         my_id: Arc::new(Mutex::new(None)),
@@ -793,9 +797,9 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
                 }
             }
 
-            // 2. apply the freshest action the worker has produced. Missing
-            //    only on the first few ticks before the first response.
-            if let Some(decision) = state.action.latest() {
+            // 2. apply the answer to it, or the last one if the server is too
+            //    slow. Missing only before the first response.
+            if let Some(decision) = state.action.answer_to(tick, inference::ANSWER_BUDGET).await {
                 let staleness = tick.saturating_sub(decision.obs_tick);
                 if staleness > STALE_TICK_WARN && tick.is_multiple_of(40) {
                     warn!(
@@ -805,7 +809,8 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
                 let (_, _, _, _, held_id) = read_inventory(&bot);
                 let held = Item::from_id(held_id);
                 let pitch = state.look.lock().unwrap().1;
-                let wanted = if enemy { decision.action.clone() } else { idle_action(pitch) };
+                let mut wanted = if enemy { decision.action.clone() } else { idle_action(pitch) };
+                wanted.attack &= decision.knows_of_click(*state.last_click.lock().unwrap());
                 let safe = state.guard.lock().unwrap().sanitize(
                     &bot,
                     &state,
@@ -817,6 +822,9 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
                         Item::Bow | Item::Crossbow | Item::GoldenApple | Item::GoldenHead
                     ),
                 );
+                if safe.attack.is_some() {
+                    *state.last_click.lock().unwrap() = Some(tick);
+                }
                 apply_action(&bot, &state, &safe, tick);
                 if trace_enabled() {
                     trace_tick(&bot, tick, &safe);

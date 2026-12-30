@@ -139,7 +139,7 @@ layers sit between the policy and the server:
 - **`Event::Tick`** (every 50 ms): (1) `build_observation` reads live client
   state into the same `Observation` struct `features.py` expects and
   `send_replace`s it into a `watch` channel for the async worker; (2) the
-  freshest `Decision` the worker has produced is taken, run through
+  worker's `Decision` for that observation is awaited (up to 25 ms), run through
   `guard::Guard::sanitize`, and applied via `apply_action` (which only
   *performs* - every choice was already made in the guard).
 - **`Event::Death`** - reset the tracked look direction and the guard's
@@ -174,11 +174,12 @@ with a non-default config.
 
 The HTTP round-trip to `inference_server.py` runs on its own Tokio task.
 Each game tick the handler drops the freshest observation into a channel
-(overwriting one the worker hasn't taken yet) and immediately applies the
-**most recent action already available**. So the client acts on every
-50 ms tick regardless of model latency; the action is at most one
-round-trip stale, and the handler logs a warning if inference falls more
-than ~8 ticks behind. The old bridge `await`ed the request inside the
+(overwriting one the worker hasn't taken yet) and waits up to 25 ms for
+**the answer to that observation**, as in training, where an action always
+belongs to the current state (an answer normally takes 2-3 ms). If it is late,
+the last answer is used, so the client still acts on every 50 ms tick; an answer
+from before the bot's last click can't click again, and the handler logs a
+warning if inference falls more than ~8 ticks behind. The old bridge `await`ed the request inside the
 tick, so a slow model or a network hiccup froze the whole client.
 
 For an `--lstm` checkpoint (`spec.json`'s `arch.lstm_hidden > 0`), this is

@@ -10,6 +10,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -17,12 +21,16 @@ import java.util.concurrent.atomic.AtomicReference;
  * Talks to {@code azalea-bot/inference_server.py} over plain HTTP+JSON - the
  * same seam the Rust {@code azalea_bot} uses. Requests run off the game
  * thread: {@link #requestAsync} fires one {@code POST /act} at a time
- * ("latest observation wins", stale ones are dropped) and the freshest reply
- * is read back with {@link #latestAction()}. So the client keeps acting every
- * tick regardless of model latency, and a dead server just means "no action".
+ * ("latest observation wins", stale ones are dropped) and {@link #answer}
+ * waits a few ms for its reply, so an action belongs to the current tick, as in
+ * training. When the server is slower than that the client acts on the last
+ * reply, and a dead server just means "no action".
  */
 public final class InferenceClient {
     private static final Gson GSON = new Gson();
+
+    /** Longest wait for a tick's own reply. It holds up the frame, so keep it short; a reply takes 2-3 ms. */
+    private static final long ANSWER_BUDGET_MS = 10;
 
     private final String actUrl;
     private final String specUrl;
@@ -62,10 +70,11 @@ public final class InferenceClient {
 
     /**
      * Submit an observation for inference unless a request is already
-     * outstanding. The result lands in {@link #latestAction()}.
+     * outstanding. Pass the result to {@link #answer}; it is done at once
+     * when nothing was sent.
      */
-    public void requestAsync(JsonObject observation) {
-        if (!inFlight.compareAndSet(false, true)) return;
+    public CompletableFuture<?> requestAsync(JsonObject observation) {
+        if (!inFlight.compareAndSet(false, true)) return CompletableFuture.completedFuture(null);
         // A carried lstm_state is transport-only - added to a *copy* of the
         // observation, never the caller's own JsonObject, since that same
         // object is what gets written to the training dataset
@@ -84,7 +93,7 @@ public final class InferenceClient {
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build();
         long startNanos = System.nanoTime();
-        http.sendAsync(req, HttpResponse.BodyHandlers.ofString())
+        return http.sendAsync(req, HttpResponse.BodyHandlers.ofString())
             .whenComplete((resp, err) -> {
                 try {
                     if (err != null) {
@@ -114,8 +123,18 @@ public final class InferenceClient {
             });
     }
 
-    /** Most recent action the server returned, or {@code null} if none yet. */
-    public Action latestAction() {
+    /**
+     * The action for {@code request}'s observation, or the last one the server
+     * returned if that takes too long or fails ({@code null} if none yet).
+     */
+    public Action answer(CompletableFuture<?> request) {
+        try {
+            request.get(ANSWER_BUDGET_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException e) {
+            // Already logged by requestAsync, or simply late.
+        }
         return latest.get();
     }
 

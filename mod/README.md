@@ -150,8 +150,9 @@ mode / a dimension change all pause the loop and stop recording):
    `features.observation_to_row` consumes - normalising `top_rel` and the
    handful of fields the sim pre-normalises, and nothing else. It's a Java
    port of `azalea_bot`'s `build_observation`; keep the two in sync.
-4. `InferenceClient.requestAsync` POSTs it off-thread; the freshest
-   `Action` already returned is applied by `ActionApplier.apply`. For an
+4. `InferenceClient.requestAsync` POSTs it off-thread; `answer` waits up to
+   10 ms for the `Action` (normally 2-3 ms, else the last one is used), which
+   `ActionApplier.apply` applies in the same tick, as in training. For an
    `--lstm` checkpoint (`spec.lstmHidden > 0`) it also carries the
    recurrent `(h, c)` state returned as `Action.lstmState` into the next
    request's `lstm_state` field (a transport-only addition to a *copy* of
