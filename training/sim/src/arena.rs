@@ -133,6 +133,11 @@ impl StepEvents {
     }
 }
 
+fn random_view(p: &mut Player, rng: &mut StdRng) {
+    p.yaw = rng.gen_range(-std::f32::consts::PI..std::f32::consts::PI);
+    p.pitch = rng.gen_range(-1.4..1.4);
+}
+
 fn horizontal_dist(a: &Player, b: &Player) -> f32 {
     ((a.pos.x - b.pos.x).powi(2) + (a.pos.z - b.pos.z).powi(2)).sqrt()
 }
@@ -213,6 +218,19 @@ impl Arena {
         self.team_range(team).any(|i| self.players[i].alive())
     }
 
+    /// Points each living player in a random direction with probability `chance`
+    /// (`random_turns_per_minute`).
+    fn throw_views(&mut self, chance: f32) {
+        if chance <= 0.0 {
+            return;
+        }
+        for p in self.players.iter_mut().filter(|p| p.alive()) {
+            if self.rng.gen::<f32>() < chance {
+                random_view(p, &mut self.rng);
+            }
+        }
+    }
+
     /// Fresh terrain, cleared blocks/projectiles, and every player dropped
     /// back on the platform in two facing lines with a full kit - the
     /// "instant reset" the training loop needs on match end.
@@ -251,8 +269,7 @@ impl Arena {
                 let yaw = yaw_towards(Vec3::new(x, 0.0, z), enemy_centroid);
                 self.players[idx].respawn(pos, yaw, &l);
                 if self.rng.gen::<f32>() < cfg().random_start_view {
-                    self.players[idx].yaw = self.rng.gen_range(-std::f32::consts::PI..std::f32::consts::PI);
-                    self.players[idx].pitch = self.rng.gen_range(-1.4..1.4);
+                    random_view(&mut self.players[idx], &mut self.rng);
                 }
                 // A real connection's latency is roughly stable over a match,
                 // not white noise - roll the baseline once here.
@@ -419,6 +436,9 @@ impl Arena {
                 }
             }
         }
+
+        // After the rewards, so being thrown around is not the policy's fault.
+        self.throw_views(cfg_.random_turns_per_minute / 60.0 * DT);
 
         // Record this tick's public state for laggy observers to read back.
         for p in &mut self.players {
@@ -1309,9 +1329,16 @@ mod tests {
             step_now(&mut arena, run, noop());
             assert!(arena.players[0].sprinting && !arena.players[0].sprint_hit_ready(), "still holding W");
         }
+        let speed = |a: &Arena| a.players[0].vel.x.hypot(a.players[0].vel.z);
+        let walking = speed(&arena);
         step_now(&mut arena, noop(), noop());
         step_now(&mut arena, run, noop());
         assert!(arena.players[0].sprint_hit_ready(), "W was let go for a tick");
+        for _ in 0..10 {
+            step_now(&mut arena, run, noop());
+        }
+        let ratio = speed(&arena) / walking;
+        assert!((ratio - 1.3).abs() < 0.03, "only walked until the W-tap: {ratio}");
     }
 
     #[test]
@@ -1326,6 +1353,23 @@ mod tests {
         // Either of two players, each with the default chance of 0.5.
         assert!((310..=440).contains(&away), "{away} of 500 (expected about 375)");
         assert!((160..=300).contains(&close), "{close} of 500 (expected about 230)");
+    }
+
+    #[test]
+    fn views_are_thrown_around_as_often_as_configured() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        let mut count = |chance: f32| {
+            (0..1000)
+                .filter(|_| {
+                    let before = a.players[0].yaw;
+                    a.throw_views(chance);
+                    a.players[0].yaw != before
+                })
+                .count()
+        };
+        assert_eq!(count(0.0), 0);
+        let thrown = count(0.2);
+        assert!((150..=250).contains(&thrown), "{thrown} of 1000 (expected about 200)");
     }
 
     #[test]

@@ -37,10 +37,10 @@ HOTBAR_ACTION_DIM = HOTBAR_SLOTS + ITEM_COUNT
 ACTION_FLOATS_PER_SLOT = 10
 
 # --- wire observation layout (must match sim/src/protocol.rs, WIRE_VERSION) ---
-# v9 adds the `self_effects` block (one float per effects.rs::Effect,
+# v11 adds self_sprint_ready after self_mining. v9 adds the `self_effects` block (one float per effects.rs::Effect,
 # amplifier + 1 while active, else 0) right after self_mining, and widens the
 # `inventory` block by the 5 new splash-potion items. v8 added self_mining.
-OBS_SELF_SCALARS = 27  # the fixed self scalars before the effects block
+OBS_SELF_SCALARS = 28  # the fixed self scalars before the effects block
 OBS_EFFECT_FLOATS = EFFECT_COUNT
 OBS_SELF_FLOATS = OBS_SELF_SCALARS + OBS_EFFECT_FLOATS
 OBS_INVENTORY_FLOATS = ITEM_COUNT - 1
@@ -121,7 +121,8 @@ def require_current_obs(ckpt: dict, name: str) -> None:
     if version != WIRE_VERSION:
         raise ValueError(
             f"{name} was trained on observation version {version}, but this code uses {WIRE_VERSION} "
-            "(v10 fixed the enemy direction, see sim/src/protocol.rs) - it has to be retrained (--fresh)"
+            "(see sim/src/protocol.rs) - "
+            + ("convert it with upgrade_checkpoint.py" if version == 10 else "it has to be retrained (--fresh)")
         )
 
 
@@ -160,7 +161,7 @@ def _events_base() -> int:
 
 
 # Mirrors sim/src/protocol.rs::WIRE_VERSION; also stamped into checkpoints.
-WIRE_VERSION = 10
+WIRE_VERSION = 11
 
 WIRE_FLOATS_PER_SLOT = wire_floats_per_slot()
 OBS_DIM = obs_dim()
@@ -321,6 +322,7 @@ def observation_to_row(obs: dict) -> list:
         float(obs.get("self_food", 20.0)) / _FOOD_NORM,
         obs.get("self_sneaking", 0.0),
         obs.get("self_mining", 0.0),
+        obs.get("self_sprint_ready", 0.0),
     ]
     row += _effects_row(obs.get("self_effects"))
     row += _inventory_row(obs.get("inventory"))
@@ -383,11 +385,12 @@ def wire_batch_to_obs(raw: np.ndarray) -> np.ndarray:
     out[:, 26] = raw[:, 24] / _FOOD_NORM  # self_food
     out[:, 27] = raw[:, 25]  # self_sneaking
     out[:, 28] = raw[:, 26]  # self_mining
+    out[:, 29] = raw[:, 27]  # self_sprint_ready
     # self_effects block: passes through, normalized.
-    out[:, 29 : 29 + OBS_EFFECT_FLOATS] = (
+    out[:, 30 : 30 + OBS_EFFECT_FLOATS] = (
         raw[:, OBS_SELF_SCALARS : OBS_SELF_SCALARS + OBS_EFFECT_FLOATS] / _EFFECT_NORM
     )
-    w = 29 + OBS_EFFECT_FLOATS
+    w = 30 + OBS_EFFECT_FLOATS
     r = OBS_SELF_FLOATS
 
     # inventory

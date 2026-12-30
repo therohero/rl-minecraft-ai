@@ -229,7 +229,8 @@ impl Player {
     /// Whether a hit now counts as a sprint hit. A sprint hit ends the sprint on
     /// the server, but a client that keeps holding W restarts it before it
     /// reports the change, so the server is never told. It counts again only
-    /// after the sprint really stopped for a tick: the W-tap or S-tap.
+    /// after the sprint really stopped for a tick: the W-tap or S-tap. Until then
+    /// the player also only walks, because the server took the speed away.
     pub(crate) fn sprint_hit_ready(&self) -> bool {
         self.sprinting && !self.sprint_spent
     }
@@ -705,7 +706,7 @@ pub(crate) fn apply_input(p: &mut Player, action: &Action) {
     p.sprint_spent &= p.sprinting;
 
     let mut accel = if p.on_ground {
-        if p.sprinting {
+        if p.sprint_hit_ready() {
             SPRINT_ACCEL_PER_TICK
         } else {
             WALK_ACCEL_PER_TICK

@@ -61,6 +61,7 @@ def read_recording(path: str):
                     "pos": np.array([float(v) for v in p[3:6]]),
                     "yaw": math.radians(float(p[6])), "pitch": math.radians(float(p[7])),
                     "ground": p[8] == "1", "hp": float(p[9]), "absorption": float(p[10]),
+                    "sprinting": p[11] == "1",  # as the server sees it
                     "keys": p[12], "mode": p[13], "charge": float(p[15]),
                 }
             elif p[0] == "S" and len(p) >= 3:
@@ -120,6 +121,7 @@ def samples(path: str, player: str) -> tuple[np.ndarray, np.ndarray]:
             "self_hp": me["hp"], "self_vel_x": rot(vel)[0], "self_vel_y": vel[1], "self_vel_z": rot(vel)[1],
             "self_yaw": me["yaw"], "self_pitch": me["pitch"], "self_on_ground": me["ground"],
             "self_attack_cooldown": me["charge"], "self_hurt": hurt.get(t, 0.0),
+            "self_sprint_ready": float(me["sprinting"]),
             "self_dist_from_center": 0.5, "time_left": 0.0,
             "enemies": [{
                 "hp": enemy["hp"] + enemy["absorption"],

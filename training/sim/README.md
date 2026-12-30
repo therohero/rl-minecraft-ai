@@ -312,7 +312,7 @@ correctly:
     match ended, `randomize_spawns` re-rolls terrain + spawns *in place* -
     the "instant reset" the training loop needs.
 
-## Observation layout (wire row, `WIRE_VERSION 10`)
+## Observation layout (wire row, `WIRE_VERSION 11`)
 
 Horizontal positions and velocities are in the observer's yaw frame: x is
 toward its left, z is straight ahead (before v10 positions were rotated the
@@ -324,7 +324,7 @@ repeat for the nearest `k` (short lists zero-padded; `present` flag first).
 
 | block | floats | contents |
 |---|---|---|
-| self | 27 | hp, vel xyz, yaw, pitch, on_ground, attack_cooldown, ping_ms, shield, dist_from_center, ground_height, slope_forward, slope_right, hurt, held, absorption, eating, bow_draw, burning, shield_disabled, arrows, slot, swap_lockout, food, sneaking, mining |
+| self | 28 | hp, vel xyz, yaw, pitch, on_ground, attack_cooldown, ping_ms, shield, dist_from_center, ground_height, slope_forward, slope_right, hurt, held, absorption, eating, bow_draw, burning, shield_disabled, arrows, slot, swap_lockout, food, sneaking, mining, sprint_ready (a charged hit now would be a sprint hit; 0 after one until the next W-tap) |
 | self_effects | `EFFECT_COUNT` = 9 | `amplifier + 1` while active else 0, per `effects.rs::Effect`: speed, slowness, strength, weakness, regeneration, poison, instant_health, instant_damage, fire_resistance (the two instants never persist ⇒ always 0) |
 | inventory | `ITEM_COUNT-1` = 16 | per-item counts (sword…golden_head, then the 5 splash potions), clamped + normalized |
 | hotbar | `HOTBAR_SLOTS` = 9 | the kit's slot→item id layout |
@@ -377,7 +377,7 @@ the full list. Top-level fields, by area:
 | **latency (domain randomization)** | `min_ping_ms` / `max_ping_ms`, `ping_jitter_ms` |
 | **regularizer** | `max_look_delta` (the per-tick crosshair clamp) |
 | **movement input** | `movement_keys` (default true): a movement input past 0.25 is a fully pressed key, below it none - the only thing the live clients can do. `false` = analog speeds |
-| **start view** | `random_start_view` (default 0.5): chance that a player starts a match looking in a random direction instead of at the enemy, and that a match starts at a random distance (from 2 blocks) instead of far apart, so a policy keeps knowing how to turn around |
+| **start view** | `random_start_view` (default 0.5): chance that a player starts a match looking in a random direction instead of at the enemy, and that a match starts at a random distance (from 2 blocks) instead of far apart, so a policy keeps knowing how to turn around. `random_turns_per_minute` (default 0) also throws a player's view around mid-match |
 | **reward weights** | the `reward` block: `per_hp_dealt` / `per_hp_taken` / `win` / `loss` / `sweep_penalty` / `friendly_fire_penalty`, plus opt-in shaping (all 0 = off): `approach_per_block` and `aim_bonus` (potential-based - reward is the per-tick change of `-approach·dist + aim·cos(aim error)` vs the nearest living enemy, so they telescope and can't be farmed) and `draw_penalty` (subtracted when a match ends with equal team HP), and the human-likeness penalties `turn_penalty`, `turn_jerk_penalty`, `aim_error_penalty`, `swing_waste_penalty`, `fidget_penalty`, `jump_penalty` (per jump off the ground; 0 = off), `strafe_bias_penalty` (per tick, times how one-sided the last ~2 s of strafing were), and `combo_bonus` (each full melee hit after the first in a row without being hit back pays this times the hits already in the row, at most 3, and costs the victim the same; 0 = off). Shaping changes only the scalar `reward`; the observation layout and `WIRE_VERSION` are unchanged |
 
 The `combat` block then holds the fine-grained numbers, grouped roughly as:

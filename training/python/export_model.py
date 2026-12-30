@@ -180,6 +180,7 @@ def main():
         "self_bow_draw (0..1)", "self_burning (0/1)", "self_shield_disabled (0..1)",
         "self_arrows (/16)", "self_slot (/ (HOTBAR_SLOTS-1))", "self_swap_lockout (0..1)",
         "self_food (/20)", "self_sneaking (0/1)", "self_mining (0..1)",
+        "self_sprint_ready (0/1)",
     ]
     # The `self_effects` block (WIRE_VERSION 9), one float per effects.rs::Effect
     # in enum order: `(amplifier + 1) / 4` while active, else 0.

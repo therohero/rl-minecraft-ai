@@ -13,11 +13,13 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.resources.Identifier;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.item.ItemStack;
@@ -43,6 +45,7 @@ import net.minecraft.world.phys.Vec3;
  * ground height) get a fixed value from inside the trained range.
  */
 public final class ObservationBuilder {
+    private static final Identifier SPRINT_BONUS = Identifier.withDefaultNamespace("sprinting");
     private static final ItemStack SHIELD_PROBE = new ItemStack(Items.SHIELD);
 
     /** A live server has no arena centre; this is a typical mid-arena value from training. */
@@ -110,6 +113,10 @@ public final class ObservationBuilder {
         o.addProperty("self_shield_disabled", clamp01(self.getCooldowns().getCooldownPercent(SHIELD_PROBE, 0.0f)));
         o.addProperty("self_swap_lockout", clamp01(swapLockout));
         o.addProperty("self_mining", client.gameMode != null && client.gameMode.isDestroying() ? 1.0 : 0.0);
+        // The server takes the sprint's speed bonus away after a sprint hit, and only
+        // a new sprint (a W-tap) brings it back.
+        o.addProperty("self_sprint_ready",
+            self.getAttribute(Attributes.MOVEMENT_SPEED).hasModifier(SPRINT_BONUS) ? 1.0 : 0.0);
         o.addProperty("self_sneaking", self.isShiftKeyDown() ? 1.0 : 0.0);
         o.addProperty("self_food", self.getFoodData().getFoodLevel());
 

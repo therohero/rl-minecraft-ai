@@ -60,11 +60,12 @@ def test_button_mashing_is_counted():
 def test_combo_hits_are_hits_without_being_hit_back():
     c = ComboCounter(1)
     for dealt, taken in ((7, 0), (7, 0), (7, 0), (0, 7), (7, 0), (7, 7)):
-        c.update(np.array([dealt]), np.array([taken]), np.array([False]), np.array([taken == 0]))
+        c.update(np.array([dealt]), np.array([taken]), np.array([False]), np.array([taken == 0]), np.array([taken != 0]))
     s = c.summary()
     assert s["longest_combo"] == 3
     assert math.isclose(s["combo_hit_pct"], 100 * 2 / 5)
     assert math.isclose(s["sprint_hit_pct"], 100 * 4 / 5)
+    assert math.isclose(s["plain_hit_pct"], 100 * 1 / 5)
 
 
 def _strafe(side, forward=lambda i: 1.0, ticks=200):

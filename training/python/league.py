@@ -34,7 +34,7 @@ from logging_setup import get_logger
 log = get_logger(__name__)
 HERE = os.path.dirname(os.path.abspath(__file__))
 # An exploiter may look as odd as it likes: argparse keeps the last value.
-FREE = [arg for name in ("turn", "turn-jerk", "aim-error", "swing-waste", "fidget", "jump", "strafe-bias")
+FREE = [arg for name in ("sweep", "turn", "turn-jerk", "aim-error", "swing-waste", "fidget", "jump", "strafe-bias")
         for arg in (f"--reward-{name}-penalty", "0")] + ["--mirror-coef", "0"]
 # The main policy resumes near the end of train.py's schedule every cycle, where
 # the learning rate would be almost 0, so it gets a fixed one.

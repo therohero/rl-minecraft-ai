@@ -18,6 +18,8 @@ it against the scripted bot and measures what an onlooker would notice:
 
   * **strafing** - share of strafing that went to the fighter's favourite side
     (50 = balanced, 100 = always circles the same way);
+  * **plain hits** - share of hits that are neither sprint hits nor crits (sweeps,
+    and hits before the sword recharged);
   * **sprint hits / W-taps** - share of hits with sprint knockback, and how often
     per second forward is let go (needed before the next sprint hit).
 
@@ -60,6 +62,7 @@ LIMITS = {
     "button_changes_per_s": (4.0, False),
     "strafe_one_side_pct": (75.0, False),
     "sprint_hit_pct": (30.0, True),
+    "plain_hit_pct": (10.0, False),
     "win_pct": (50.0, True),
 }
 
@@ -143,11 +146,13 @@ class ComboCounter:
 
     def __init__(self, n: int) -> None:
         self.streak = np.zeros(n, dtype=int)
-        self.hits = self.combo_hits = self.longest = self.sprint_hits = 0
+        self.hits = self.combo_hits = self.longest = self.sprint_hits = self.plain_hits = 0
 
-    def update(self, dealt: np.ndarray, taken: np.ndarray, dones: np.ndarray, sprint_hit: np.ndarray) -> None:
+    def update(self, dealt: np.ndarray, taken: np.ndarray, dones: np.ndarray, sprint_hit: np.ndarray,
+               plain_hit: np.ndarray) -> None:
         hit, got_hit = dealt > 0, taken > 0
         self.sprint_hits += int((hit & sprint_hit).sum())
+        self.plain_hits += int((hit & plain_hit).sum())
         self.hits += int(hit.sum())
         self.combo_hits += int((hit & ~got_hit & (self.streak > 0)).sum())
         self.streak = np.where(got_hit | dones, 0, self.streak + hit)
@@ -155,7 +160,8 @@ class ComboCounter:
 
     def summary(self) -> dict:
         return {"combo_hit_pct": 100 * self.combo_hits / max(self.hits, 1), "longest_combo": self.longest,
-                "sprint_hit_pct": 100 * self.sprint_hits / max(self.hits, 1)}
+                "sprint_hit_pct": 100 * self.sprint_hits / max(self.hits, 1),
+                "plain_hit_pct": 100 * self.plain_hits / max(self.hits, 1)}
 
 
 def verdict(stats: dict, limits: dict = LIMITS) -> dict:
@@ -202,9 +208,10 @@ def main() -> int:
             bot.update(obs[~mine], actions[~mine], dones[~mine])
             dealt, taken = info["raw"][:, features.WIRE_DAMAGE_DEALT], info["raw"][:, features.WIRE_DAMAGE_TAKEN]
             # Neither a plain hit nor (falling only) a critical one.
-            sprint_hit = (info["raw"][:, features.WIRE_SWEPT] < 0.5) & (obs[:, 8] > 0.5)
+            plain_hit = info["raw"][:, features.WIRE_SWEPT] > 0.5
+            sprint_hit = ~plain_hit & (obs[:, 29] > 0.5)
             for counter, rows in ((my_combos, mine), (bot_combos, ~mine)):
-                counter.update(dealt[rows], taken[rows], dones[rows], sprint_hit[rows])
+                counter.update(dealt[rows], taken[rows], dones[rows], sprint_hit[rows], plain_hit[rows])
             first = np.arange(env.num_arenas) * 2 * team
             won += int(info["won"][first].sum())
             lost += int(info["lost"][first].sum())

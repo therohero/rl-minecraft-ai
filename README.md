@@ -263,8 +263,9 @@ built. It is defined in four files that have to stay in lockstep:
 | `mod/src/client/java/rl/minecraft/ai/client/obs/ObservationBuilder.java` | the Java port of `build_observation` for the Fabric mod |
 
 `sim/src/protocol.rs::WIRE_VERSION` is bumped on any incompatible layout or
-meaning change (v10 fixed a mirrored enemy direction; checkpoints from before
-it are refused and need retraining). `features.py` and the mod's
+meaning change (v10 fixed a mirrored enemy direction, so older checkpoints need
+retraining; v11 added `self_sprint_ready`, and `training/python/upgrade_checkpoint.py
+old.pt new.pt` converts a v10 checkpoint). Other versions are refused. `features.py` and the mod's
 `EpisodeRecorder.java` carry the same number; the sim drops datagrams whose
 version doesn't match. The `Hello` handshake sends every
 normalization constant and the full resolved `SimConfig`, so the Python
@@ -436,6 +437,11 @@ penalties only once a policy can fight (resume with them): from a random start
 they teach it to stand still. `train_from_episodes.py` mirrors only the first
 three.
 
+`--reward-sweep-penalty` costs something for every hit that is neither a sprint hit
+nor a critical one (a sweep, or a hit before the sword recharged). The sim setting
+`random_turns_per_minute` (in a `--sim-config` file) throws a player's view in a random
+direction mid-match, so the policy itself learns to find its enemy again.
+
 `--attack-reach` changes the melee reach (default 3.0, like vanilla and the live
 bot). Only lower it for a server where the live bot needs
 `AZALEA_GUARD_REACH_MARGIN`: a policy hovers at the edge of the reach it trained
@@ -490,7 +496,8 @@ yaw. No sim or server needed; `--sample` uses sampled actions instead.
 `python training/python/probe_human.py` measures the same thing in real sim
 matches against the scripted bot: how often it faces its enemy, full spins per
 minute, aim shake, how many swings are on target, and how much it jumps, sneaks,
-right-clicks and flips its strafe direction, and how many hits belong to a combo, with pass/fail limits
+right-clicks and flips its strafe direction, how many hits belong to a combo and how many
+are neither sprint hits nor crits, with pass/fail limits
 and the scripted bot's own numbers as a reference.
 
 ### Two transports, on purpose

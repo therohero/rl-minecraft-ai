@@ -542,10 +542,9 @@ pub struct RewardConfig {
     /// Penalty (subtracted) on the step a match is lost (applied to every
     /// member of the losing team).
     pub loss: f32,
-    /// Penalty (subtracted) for landing a plain sweep hit. Now that the
-    /// sweep is a real area-of-effect mechanic rather than "the lazy hit",
-    /// this defaults to 0 - set it back above 0 only if you specifically
-    /// want to discourage sweeps.
+    /// Penalty (subtracted) for a hit that is neither a sprint hit nor a
+    /// critical one: a sweep, or any hit before the weapon recharged. Default
+    /// 0, because a sweep is useful against several enemies.
     pub sweep_penalty: f32,
     /// Penalty (subtracted) per HP of damage dealt to a *teammate* (only
     /// possible when `friendly_fire` is on). Discourages the policy from
@@ -716,6 +715,10 @@ pub struct SimConfig {
     /// 2 blocks) instead of far apart. Live, an enemy can appear behind the bot (a
     /// respawn, a teleport), and a policy that never sees that forgets how to turn.
     pub random_start_view: f32,
+    /// How often per minute a player's view is thrown in a random direction in the
+    /// middle of a match (0 = never). Teaches a policy to find its enemy again from
+    /// whatever it was doing, not only from standing still at the start.
+    pub random_turns_per_minute: f32,
     /// How much forward input counts as "pressing W" for sprint eligibility.
     pub sprint_forward_threshold: f32,
     /// How far ahead (blocks) terrain slope is sampled for the observation.
@@ -776,6 +779,7 @@ impl Default for SimConfig {
             max_look_delta: 0.2,
             movement_keys: true,
             random_start_view: 0.5,
+            random_turns_per_minute: 0.0,
             sprint_forward_threshold: 0.5,
             slope_sample_distance: 1.0,
             min_ping_ms: 5.0,

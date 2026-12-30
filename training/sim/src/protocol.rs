@@ -112,7 +112,10 @@ impl From<[f32; 10]> for Action {
 ///     ahead only read as (0, +) at yaw 0), and `vel_x` / `vel_z` of self and
 ///     others were not rotated at all. Both now live in the observer's yaw
 ///     frame. Policies trained on v9 or older must be retrained.
-pub const WIRE_VERSION: u8 = 10;
+/// v11: `self_sprint_ready` - whether a charged hit now would be a sprint hit.
+///     A policy couldn't tell before, so it couldn't time its W-taps.
+///     `python/upgrade_checkpoint.py` converts a v10 checkpoint.
+pub const WIRE_VERSION: u8 = 11;
 
 pub const MSG_HELLO_REQ: u8 = 1;
 pub const MSG_HELLO_RESP: u8 = 2;
@@ -124,9 +127,9 @@ pub const MAX_PAYLOAD: usize = 60_000;
 
 pub const ACTION_FLOATS_PER_SLOT: usize = 10;
 
-/// Fixed leading "self" fields of a wire observation row (the 27 scalars in
+/// Fixed leading "self" fields of a wire observation row (the 28 scalars in
 /// `write_wire` plus the `self_effects` block).
-pub const OBS_SELF_FLOATS: usize = 27 + OBS_EFFECT_FLOATS;
+pub const OBS_SELF_FLOATS: usize = 28 + OBS_EFFECT_FLOATS;
 /// One float per `effects::Effect`: `amplifier + 1` while active, else 0.
 pub const OBS_EFFECT_FLOATS: usize = EFFECT_COUNT;
 /// Per-item inventory counts (all `kit::Item`s except `Empty`).
@@ -269,6 +272,9 @@ pub struct Observation {
     /// Break progress 0..1 on the block the pickaxe is mining (0 when not
     /// mining). `uhc` only - always 0 for the other kits.
     pub self_mining: f32,
+    /// 1.0 while the server counts this player as sprinting, so a charged hit
+    /// has sprint knockback. 0 after a sprint hit until the next W-tap.
+    pub self_sprint_ready: f32,
 
     /// One float per `effects::Effect` in discriminant order: `amplifier + 1`
     /// while that effect is active, else 0. All zero unless a config hands
@@ -335,6 +341,7 @@ impl Observation {
             self.self_food,
             self.self_sneaking,
             self.self_mining,
+            self.self_sprint_ready,
         ]);
         debug_assert_eq!(self.self_effects.len(), OBS_EFFECT_FLOATS);
         out.extend_from_slice(&self.self_effects);

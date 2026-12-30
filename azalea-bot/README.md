@@ -199,11 +199,6 @@ spectator mode are ignored, because they can't be hurt; with nobody to fight the
 stands still and looks level instead of asking the policy, which always had an enemy
 in training.
 
-**Turning around:** a policy can get stuck with a passive enemy behind it, strafing one
-way while turning slowly the other way. After half a second of that, `turnaround.rs`
-turns the bot toward the enemy at the policy's own top turn rate and then hands control
-back. Training on the situation did not cure it.
-
 **Vendored azalea patch:** `vendor/azalea-physics` is upstream `azalea-physics` (MIT, the commit pinned in `azalea_bot/Cargo.toml`) plus vanilla's cobweb slowdown in `collision::move_colliding` (upstream leaves `stuckSpeedMultiplier` as a TODO, so the client moved and took knockback at full speed inside a web while the server slowed it - GrimAC Simulation / AntiKB). It is wired in with the `[patch]` section in `azalea_bot/Cargo.toml`; drop it once upstream has this.
 
 **Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` (MIT, same commit) with four sprint fixes, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit. It also slows the attacker one tick too late, and ignores the speed the server sends after a sprint hit (a player only walks until the next W-tap); GrimAC's Simulation check flagged both on every sprint hit.
@@ -297,7 +292,8 @@ headless `azalea` client only exposes an absolute set-rotation.
      the `self_*` scalars (HP/vel/look/`self_held`/`self_absorption`/
      `self_eating`/`self_bow_draw`/`self_burning`/`self_shield_disabled`/
      `self_arrows`/`self_slot`/`self_swap_lockout`/`self_food` (0-20)/
-     `self_sneaking`/`self_mining` (0-1 block-break progress)/`self_effects` (9 floats,
+     `self_sneaking`/`self_mining` (0-1 block-break progress)/`self_sprint_ready` (1 while
+     the server counts the bot as sprinting, 0 after a sprint hit until the next W-tap)/`self_effects` (9 floats,
      `amplifier + 1` per status effect) ...), an `inventory` list
      (per-item counts, order = `spec.json`'s `inventory_items`), a `hotbar`
      list (the `kit::Item` id in each of the 9 physical slots - see
@@ -310,9 +306,10 @@ headless `azalea` client only exposes an absolute set-rotation.
      vel_y, vel_z, ground_height, blocking, eating, held_ranged, sneaking}`;
      `rel_x/y/z` are relative to the bot, rotated into its own yaw frame -
      `rel_x` toward its left, `rel_z` straight ahead - and so are `vel_x/z`
-     and `self_vel_x/z` (see `training/sim/src/observation.rs`). A model
-     exported before `wire_version` 10 expects the old, mirrored frame and
-     must be retrained; the server warns when it loads one. `ground_height` is
+     and `self_vel_x/z` (see `training/sim/src/observation.rs`). The
+     server refuses a model exported for another `wire_version`: convert a
+     version 10 checkpoint with `training/python/upgrade_checkpoint.py` and
+     export it again, retrain older ones. `ground_height` is
      the top of the highest full block under that player minus the one under the
      bot, and `top_rel` the same per column minus the bot's own y, divided by
      `terrain_max_amplitude`; report 0 only if you have no world data. (The sim's
