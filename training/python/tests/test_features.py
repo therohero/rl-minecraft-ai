@@ -38,6 +38,8 @@ def _self_dict_from_raw(raw):
         "self_bow_draw", "self_burning", "self_shield_disabled",
         "self_arrows", "self_slot", "self_swap_lockout", "self_food",
         "self_sneaking", "self_mining", "self_sprint_ready",
+        "self_offhand", "self_fall_distance", "self_pearl_cooldown", "self_wind_cooldown",
+        "self_spear_charge", "self_crossbow_loaded", "self_elytra", "self_gliding",
     ]
     assert len(keys) == features.OBS_SELF_SCALARS
     d = {k: float(v) for k, v in zip(keys, raw)}
@@ -48,9 +50,11 @@ def _self_dict_from_raw(raw):
 _OTHER_KEYS = [
     "present", "hp", "rel_x", "rel_y", "rel_z", "vel_x", "vel_y", "vel_z",
     "ground_height", "blocking", "eating", "held_ranged", "sneaking", "hurt",
+    "held_mace", "held_spear", "held_explosive", "totem", "gliding",
 ]
-_PROJ_KEYS = ["present", "rel_x", "rel_y", "rel_z", "vel_x", "vel_y", "vel_z"]
-_COL_KEYS = ["top_rel", "water", "lava", "cobweb"]
+_PROJ_KEYS = ["present", "rel_x", "rel_y", "rel_z", "vel_x", "vel_y", "vel_z", "kind"]
+_CRYSTAL_KEYS = ["present", "rel_x", "rel_y", "rel_z"]
+_COL_KEYS = ["top_rel", "water", "lava", "cobweb", "obsidian", "anchor"]
 
 
 def _build_raw_and_obs(consts: SimConstants):
@@ -100,9 +104,16 @@ def _build_raw_and_obs(consts: SimConstants):
         projs.append({k: float(v) for k, v in zip(_PROJ_KEYS, r)})
     obs["projectiles"] = projs
 
+    crystals = []
+    for _ in range(c.max_observed_crystals):
+        r = take(features.OBS_CRYSTAL_FLOATS)
+        r[0] = 1.0
+        crystals.append({k: float(v) for k, v in zip(_CRYSTAL_KEYS, r)})
+    obs["crystals"] = crystals
+
     cols = []
     for _ in range(ncols):
-        r = take(features.OBS_BLOCKCOL_FLOATS)
+        r = take(6 if c.max_observed_crystals else 4)
         cols.append({k: float(v) for k, v in zip(_COL_KEYS, r)})
     obs["block_view"] = cols
 
@@ -124,6 +135,7 @@ def _build_raw_and_obs(consts: SimConstants):
         SimConstants(),
         SimConstants(max_observed_enemies=1, max_observed_teammates=0,
                      max_observed_projectiles=0, block_view_size=3),
+        SimConstants(max_observed_enemies=1, max_observed_teammates=0, max_observed_crystals=4),
         SimConstants(max_observed_enemies=3, max_observed_teammates=2,
                      max_observed_projectiles=2, block_view_size=7,
                      max_hp=30.0, arena_radius=20.0, max_ping_ms=250.0),
@@ -159,9 +171,24 @@ def test_wire_width_is_row_blocks_plus_events():
         + features.OBS_EVENT_FLOATS
     )
     assert features.wire_floats_per_slot() == expected
-    # The policy input drops the 7 event floats but gains the yaw/pitch
-    # sin/cos expansion (+2).
-    assert features.obs_dim() == expected - features.OBS_EVENT_FLOATS + 2
+    # The policy input drops the event floats but gains the yaw/pitch sin/cos
+    # expansion (+2) and the held item one-hot.
+    assert features.obs_dim() == expected - features.OBS_EVENT_FLOATS + 2 + features.ITEM_COUNT
+
+
+def test_crystals_and_their_block_columns_only_cost_inputs_when_observed():
+    without = features.obs_dim()
+    features.configure(max_observed_crystals=4)
+    cols = features.active_constants().block_view_size ** 2
+    assert features.obs_dim() == without + 4 * features.OBS_CRYSTAL_FLOATS + cols * features.OBS_CRYSTAL_COL_FLOATS
+
+
+def test_the_held_item_is_one_hot_too():
+    _, obs = _build_raw_and_obs(SimConstants())
+    obs["self_held"] = 24.0
+    end = features.others_offset()
+    held = features.observation_to_row(obs)[end - features.ITEM_COUNT : end]
+    assert held == [float(k == 24) for k in range(features.ITEM_COUNT)]
 
 
 def test_configure_recomputes_layout_and_wire_indices():
@@ -172,7 +199,7 @@ def test_configure_recomputes_layout_and_wire_indices():
     assert c.max_ping_ms == 1234.0
     assert features.OBS_DIM == features.obs_dim()
     assert features.WIRE_DONE == features.wire_floats_per_slot() - 1
-    assert features.WIRE_REWARD == features.obs_dim() - 2  # events start right after the row
+    assert features.WIRE_REWARD == features.obs_dim() - 2 - features.ITEM_COUNT  # events start right after the row
 
 
 def test_configure_ignores_unknown_keys_and_coerces_ints():
@@ -200,13 +227,13 @@ def test_short_lists_zero_pad_and_absent_rows_are_zero():
         "self_yaw": 0.0, "self_pitch": 0.0, "self_on_ground": True,
         "self_attack_cooldown": 0.0, "self_dist_from_center": 0.0, "time_left": 90.0,
         "enemies": [{"present": True, "hp": 20.0, "rel_x": 1.0}],  # 1 of 3
-        "inventory": [2],  # 1 of 11
+        "inventory": [2],  # the rest is missing
         "hotbar": [1, 2],  # 2 of 9
     }
     row = features.observation_to_row(obs)
     assert len(row) == features.obs_dim()
-    # enemy slot 1 and 2 are absent -> their 13-wide blocks are all zero.
-    base = features.OBS_SELF_FLOATS + 2 + features.OBS_INVENTORY_FLOATS + features.OBS_HOTBAR_FLOATS
+    # enemy slot 1 and 2 are absent -> their blocks are all zero.
+    base = features.others_offset()
     absent = row[base + features.OBS_OTHER_FLOATS : base + 3 * features.OBS_OTHER_FLOATS]
     assert all(v == 0.0 for v in absent)
 

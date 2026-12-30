@@ -40,14 +40,8 @@ log = get_logger(__name__)
 
 
 def enemy0_offset() -> int:
-    """Index of the nearest-enemy block in a processed observation row. The
-    self block expands `self_yaw`/`self_pitch` to sin/cos pairs (+2 over the
-    wire width), then come the inventory-count and hotbar-layout blocks."""
-    return (
-        (features.OBS_SELF_FLOATS + 2)
-        + features.OBS_INVENTORY_FLOATS
-        + features.OBS_HOTBAR_FLOATS
-    )
+    """Index of the nearest-enemy block in a processed observation row."""
+    return features.others_offset()
 
 
 # How a `ScriptedOpponent` fights:
