@@ -371,16 +371,30 @@ def style_loss(model: ActorCritic, style: ActorCritic, obs: torch.Tensor) -> tor
 _JUMP, _SPRINT = 0, 2
 
 
+# How often a player that stands still in front of a step should at least try to jump.
+_CLIMB_CHANCE = 0.25
+
+
+def _below_a_step(obs: torch.Tensor) -> torch.Tensor:
+    """Which rows hardly move and have a block to climb one block ahead."""
+    rise = obs[:, 14] * features.active_constants().terrain_max_amplitude
+    return (torch.hypot(obs[:, 1], obs[:, 3]) < 0.03) & (rise > 0.6) & (rise < 1.25)
+
+
 def explore_loss(model: ActorCritic, obs: torch.Tensor, chance: float) -> torch.Tensor:
     """Keeps trying to jump, and to let go of sprint, in at least `chance` of the ticks.
 
     Both are bad in most ticks but decide some: only a jump gets over a block and
     only a hit without sprint is a crit. The many bad ticks push them to a chance of
     zero everywhere before the policy can tell the few good ones apart, and an
-    action it never tries it can't learn. Zero once the chances are high enough."""
+    action it never tries it can't learn. Being stuck below a step is so rare that
+    `chance` is not enough there: a jump was worth +0.5 and still stayed at 2%, so there
+    it is tried at least `_CLIMB_CHANCE` of the time. Zero once the chances are high enough."""
     limit = math.log(chance / (1.0 - chance))
+    climb = math.log(_CLIMB_CHANCE / (1.0 - _CLIMB_CHANCE))
+    jump_limit = torch.where(_below_a_step(obs), max(climb, limit), limit)
     buttons = model(obs)[2]
-    return (F.relu(limit - buttons[:, _JUMP]).pow(2) + F.relu(limit + buttons[:, _SPRINT]).pow(2)).mean()
+    return (F.relu(jump_limit - buttons[:, _JUMP]).pow(2) + F.relu(limit + buttons[:, _SPRINT]).pow(2)).mean()
 
 
 # Far above what the reward pulls at an action with a chance of 1%.
