@@ -36,15 +36,18 @@ public final class ActionApplier {
     private ActionApplier() {}
 
     /**
-     * Applies one action. Returns {@code true} if the held item's identity
-     * changed this tick (a hotbar re-select or a buried-item swap) - the
-     * caller folds that into the reconstructed {@code self_swap_lockout}
-     * observation timer, mirroring the modern input-order lock-out.
+     * What one action did. {@code heldItemChanged} is a hotbar re-select or a
+     * buried-item swap - the caller folds that into the reconstructed
+     * {@code self_swap_lockout} observation timer, mirroring the modern
+     * input-order lock-out.
      */
-    public static boolean apply(Minecraft client, Action a, Entity target, RlConfig cfg,
+    public record Applied(boolean heldItemChanged, boolean attacked) {}
+
+    /** Applies one action. */
+    public static Applied apply(Minecraft client, Action a, Entity target, RlConfig cfg,
                                  ClientGuard guard, long tick) {
         LocalPlayer self = client.player;
-        if (self == null) return false;
+        if (self == null) return new Applied(false, false);
 
         // --- look: plan this tick's virtual-mouse turn (applied per-frame by the guard) ---
         guard.planLook(self, Math.toDegrees(a.yawDelta()), Math.toDegrees(a.pitchDelta()));
@@ -87,7 +90,7 @@ public final class ActionApplier {
         }
         press(client.options.keyAttack, false);
         press(client.options.keyUse, !attacked && a.useItem());
-        return hotbarChanged;
+        return new Applied(hotbarChanged, attacked);
     }
 
     /** Release every input the mod drives - call when the controller stops. */

@@ -11,6 +11,10 @@
 #   ./run_bot_mod.sh                 # serve on 127.0.0.1:8800 (the mod's default)
 #   ./run_bot_mod.sh 8801
 #   ./run_bot_mod.sh 8800 -- --sample --device cuda
+#   MODEL_DIR=path/to/model ./run_bot_mod.sh
+#
+# MODEL_DIR serves another exported model (a folder with policy.pt and
+# spec.json) instead of the latest checkpoint.
 #
 # This does NOT train and does NOT run the headless azalea bot - it is just
 # the model server. Train first with ./run.sh; run the headless bot with
@@ -22,7 +26,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_DIR="$SCRIPT_DIR/training/python"
 CHECKPOINT_DIR="$SCRIPT_DIR/training/checkpoints"
 BRIDGE_DIR="$SCRIPT_DIR/azalea-bot"
-MODEL_DIR="$BRIDGE_DIR/model"
 
 # First arg is the port only if it's not an option; everything after (an
 # optional "--" separator included) is forwarded to inference_server.py.
@@ -53,7 +56,10 @@ if [ "$PY" != "python3" ]; then
 fi
 
 CHECKPOINT="$CHECKPOINT_DIR/latest.pt"
-if [ -f "$CHECKPOINT" ]; then
+if [ -n "${MODEL_DIR:-}" ]; then
+    [ -f "$MODEL_DIR/policy.pt" ] || die "MODEL_DIR has no policy.pt: $MODEL_DIR"
+    log "serving the model in $MODEL_DIR"
+elif MODEL_DIR="$BRIDGE_DIR/model"; [ -f "$CHECKPOINT" ]; then
     # Always re-export so the served model matches the current feature code.
     log "exporting $CHECKPOINT -> $MODEL_DIR ..."
     ( cd "$PYTHON_DIR" && "$PY" export_model.py --checkpoint "$CHECKPOINT" --out-dir "$MODEL_DIR" ) \

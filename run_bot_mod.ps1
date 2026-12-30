@@ -12,6 +12,9 @@
 #   .\run_bot_mod.ps1 -Port 8801
 #   .\run_bot_mod.ps1 --sample --device cuda
 #
+# Set $env:MODEL_DIR to serve another exported model (a folder with policy.pt
+# and spec.json) instead of the latest checkpoint.
+#
 # This does NOT train and does NOT run the headless azalea bot - it is just
 # the model server. Train first with .\run.ps1; run the headless bot with
 # .\run_bot.ps1. This is the native-Windows equivalent of run_bot_mod.sh -
@@ -52,7 +55,11 @@ if ($Py -eq $VenvPy) {
 }
 
 $Checkpoint = Join-Path $CheckpointDir "latest.pt"
-if (Test-Path $Checkpoint -PathType Leaf) {
+if ($env:MODEL_DIR) {
+    if (-not (Test-Path (Join-Path $env:MODEL_DIR "policy.pt") -PathType Leaf)) { Die "MODEL_DIR has no policy.pt: $env:MODEL_DIR" }
+    $ModelDir = (Resolve-Path $env:MODEL_DIR).Path
+    Write-Log "serving the model in $ModelDir"
+} elseif (Test-Path $Checkpoint -PathType Leaf) {
     # Always re-export so the served model matches the current feature code.
     Write-Log "exporting $Checkpoint -> $ModelDir ..."
     Push-Location $PythonDir

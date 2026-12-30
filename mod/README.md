@@ -38,15 +38,27 @@ swap / forced spectator). Still: only use this where you are authorised to.
 
 ## HUD overlay
 
-While a fight is active a small panel is drawn top-left: mode (`RL FIGHT` /
-`RL TRAIN`), the detected kit, the current target (`name <dist>m`), the
-inference-server round-trip (`<n>ms`, colour-coded green/yellow/red; or
-`connecting…` / `unreachable`), and - in `train` mode - the recorded tick
-count. It reads live `FightController` state and drives nothing. Hidden when
-idle, when the vanilla HUD is off (F1), or while the F3 debug screen is up.
-Turn it off with `hud_enabled = false`.
-`InferenceClient` tracks the `POST /act` wall-clock round-trip as an EWMA
-(`latencyMs()`), which both the HUD and `/fight status` read.
+While a fight is active, a panel in the top left shows what the bot is doing:
+
+- **Status** - "Attacking", "Closing in", "Waiting to be hit", "Paused" and so
+  on, with a hint when there is something you can do. On the right, how long the
+  inference server takes to answer: grey is fine, yellow is over one game tick
+  (50 ms), red over two.
+- **Target** - name and health. What the last hit took stays red for a moment.
+- **Range line** - how far away the target is, measured like reach (eyes to
+  hitbox). The first half of the line is your reach; it lights up while the
+  target is inside.
+- **Keys** - what the bot is pressing right now.
+- **Hits** - landed and taken since `/fight` started. The server doesn't report
+  hits, so a hit is counted as landed when the target flashes red within a second
+  of a swing.
+- **Recording** - in `train` mode, the number and length of the current fight.
+
+It only reads the fight's state and drives nothing. Hidden when idle, when the
+vanilla HUD is off (F1) and while F3 is open; always-on hitboxes (F3+B) don't
+hide it. Turn it off with `hud_enabled = false`. The code is in `client/hud/`,
+the font is Barlow Semi Condensed (SIL Open Font License, bundled).
+`/fight status` prints the same answer time (`InferenceClient.latencyMs()`).
 
 ## Kit detection
 
@@ -202,7 +214,7 @@ aim_settle_deg            = 50     # hold the attack one tick after a turn bigge
 min_sneak_hold_ticks      = 3      # debounce: min ticks a sneak state is held before flipping
 require_line_of_sight     = true   # don't attack through a wall even if in reach
 hotkey_swap_min_gap_ticks = 10     # min ticks between buried-item inventory swaps
-hud_enabled               = true   # small on-screen mode/kit/target/latency readout while fighting
+hud_enabled               = true   # panel in the top left that shows what the bot is doing
 fight_through_death       = false  # keep fighting after death (also /fight stopfightingtoggle)
 pause_on_screen           = true   # stop driving inputs + recording while a GUI is open
 engage_range              = 0      # /fight target auto max distance (blocks); 0 = unlimited
@@ -304,6 +316,7 @@ Before `/fight`, the policy server has to be running. From the repo root
 ./run_bot_mod.sh          # exports the latest checkpoint + serves on 127.0.0.1:8800
 .\run_bot_mod.ps1         # native Windows
 ./run_bot_mod.sh 8801     # different port (set inference_url in the mod config to match)
+MODEL_DIR=path/to/model ./run_bot_mod.sh   # another exported model
 ```
 
 (or by hand: `cd azalea-bot && python inference_server.py --model-dir ./model --port 8800`,
@@ -336,6 +349,10 @@ RL_DEBUG_RUN_TICKS=3600 ./gradlew runClient   # 3600 ticks ~= 3 minutes
 - `RL_DEBUG_KIT` (default `sword`), `RL_DEBUG_RUN_TICKS` (default `1200` =
   1 minute), `RL_DEBUG_TRAIN` (default `false` - `true` also records a
   dataset, same as `/fight train`).
+- `RL_DEBUG_TARGET`: fight this real player (e.g. an `azalea_bot`) instead of a
+  dummy.
+- `RL_DEBUG_SHOT_EVERY`: save a screenshot to `rl-debug/realserver-<tick>.png`
+  every this many ticks, to look at the HUD without a window.
 
 It makes **no pass/fail assertion of its own** - the verdict lives in the
 server's own anticheat logs / violation history (GrimAC: console alerts, or

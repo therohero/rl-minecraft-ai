@@ -14,6 +14,7 @@ import rl.minecraft.ai.client.RlConfig;
 import rl.minecraft.ai.client.RlMinecraftAiClient;
 import rl.minecraft.ai.client.combat.FightController;
 import rl.minecraft.ai.client.combat.Kit;
+import rl.minecraft.ai.client.hud.FightHud;
 import rl.minecraft.ai.client.net.Action;
 
 import java.io.IOException;
@@ -70,6 +71,7 @@ public final class SelfTest {
     private double aimErrStart = Double.NaN;
     private double aimErrEnd = Double.NaN;
     private int dummyId = -1;
+    private int hudFramesBefore = 0;
     /** Last action's move_x, and how far strafing moved us along the sim's +x. */
     private double lastMoveX = 0;
     private double strafed = 0;
@@ -178,8 +180,9 @@ public final class SelfTest {
                 }
                 if (phaseTicks == 5) {
                     dummyId = firstDummyId(mc);
-                    controller.setTarget("nearest", chat);
                     controller.start(true, true, chat);
+                    controller.setTarget("nearest", chat); // after start(), which resets the target
+                    hudFramesBefore = FightHud.framesDrawn();
                 }
                 if (phaseTicks >= 15) {
                     // Start well off target, so a wrongly rotated observation
@@ -195,6 +198,7 @@ public final class SelfTest {
                     double yaw = Math.toRadians(self.getYRot());
                     strafed += (self.getX() - self.xo) * Math.cos(yaw) + (self.getZ() - self.zo) * Math.sin(yaw);
                 }
+                if (runTicks == RUN_TICKS / 2) DebugShot.take(mc, "selftest");
                 if (runTicks >= RUN_TICKS) {
                     aimErrEnd = aimError(mc);
                     advance(Phase.STOP);
@@ -271,6 +275,12 @@ public final class SelfTest {
                 String.format("move_x=1 moved %.2f blocks along (cos yaw, sin yaw)", strafed));
         } else {
             skip("strafe_matches_sim", "only the mock server strafes on cue");
+        }
+        if (cfg.hudEnabled) {
+            int frames = FightHud.framesDrawn() - hudFramesBefore;
+            record("hud_drawn", frames > 0, frames + " frames drew the HUD panel");
+        } else {
+            skip("hud_drawn", "hud_enabled = false");
         }
         record("cps_within_cap", cpsMax <= cfg.maxCps + 1e-6,
             String.format("peak cps %.1f vs cap %.1f", cpsMax, cfg.maxCps));

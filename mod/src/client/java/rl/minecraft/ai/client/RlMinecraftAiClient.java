@@ -56,10 +56,10 @@ public class RlMinecraftAiClient implements ClientModInitializer {
         HudElementRegistry.addFirst(Identifier.fromNamespaceAndPath(MOD_ID, "aim_glide"),
             ctx -> controller.onRenderFrame());
 
-        // Small on-screen mode / kit / target / latency readout while fighting.
+        // The panel that shows what the bot is doing while fighting.
         if (config.hudEnabled) {
             HudElementRegistry.addLast(
-                Identifier.fromNamespaceAndPath(MOD_ID, "fight_hud"), new FightHud(controller)::render);
+                Identifier.fromNamespaceAndPath(MOD_ID, "fight_hud"), new FightHud(controller, config)::render);
         }
 
         // Never keep mind-controlling a player across a disconnect.

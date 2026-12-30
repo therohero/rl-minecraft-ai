@@ -24,7 +24,7 @@ import java.util.Properties;
  * min_sneak_hold_ticks   = 3                  # debounce: min ticks a sneak state is held before flipping
  * require_line_of_sight    = true              # don't attack through a wall even if in reach cone
  * hotkey_swap_min_gap_ticks = 10              # min ticks between buried-item inventory swaps
- * hud_enabled              = true              # small on-screen mode/kit/target/latency readout while fighting
+ * hud_enabled              = true              # panel in the top left that shows what the bot is doing
  * fight_through_death      = false             # keep fighting after you die (also /fight stopfightingtoggle)
  * pause_on_screen          = true              # stop driving inputs + recording while a GUI is open
  * engage_range             = 0                 # /fight target auto max distance (blocks); 0 = unlimited

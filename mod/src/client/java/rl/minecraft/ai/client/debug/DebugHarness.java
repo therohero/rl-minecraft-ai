@@ -55,6 +55,8 @@ public final class DebugHarness {
     private static String realserverKit;
     private static int realserverRunTicks;
     private static boolean realserverTrain;
+    private static String realserverTarget;
+    private static int realserverShotEvery;
     private static boolean realserverConnectTriggered;
     private static boolean realserverLaunched;
     private static volatile RealServerRun activeRealServerRun;
@@ -73,6 +75,8 @@ public final class DebugHarness {
             realserverKit = prop("rl.minecraft.ai.debug.kit", "RL_DEBUG_KIT", "sword");
             realserverRunTicks = Integer.parseInt(prop("rl.minecraft.ai.debug.run_ticks", "RL_DEBUG_RUN_TICKS", "1200"));
             realserverTrain = Boolean.parseBoolean(prop("rl.minecraft.ai.debug.train", "RL_DEBUG_TRAIN", "false"));
+            realserverTarget = prop("rl.minecraft.ai.debug.target", "RL_DEBUG_TARGET", "");
+            realserverShotEvery = Integer.parseInt(prop("rl.minecraft.ai.debug.shot_every", "RL_DEBUG_SHOT_EVERY", "0"));
             if (realserverAddress.isBlank()) {
                 RlMinecraftAiClient.LOGGER.error(
                     "autorun=realserver needs -Drl.minecraft.ai.debug.server / RL_DEBUG_SERVER=<host:port>");
@@ -221,7 +225,7 @@ public final class DebugHarness {
                 realserverKit, realserverRunTicks, realserverTrain);
             activeRealServerRun = new RealServerRun(cfg, controller,
                 m -> RlMinecraftAiClient.LOGGER.info("[autorun] {}", m.getString().replaceAll("§.", "")),
-                realserverKit, realserverRunTicks, realserverTrain);
+                realserverKit, realserverRunTicks, realserverTrain, realserverTarget, realserverShotEvery);
         }
     }
 

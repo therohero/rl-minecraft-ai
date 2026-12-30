@@ -42,6 +42,9 @@ public final class RealServerRun {
     private final String kitId;
     private final int runTicks;
     private final boolean train;
+    /** A real player to fight, or empty for a client-side dummy. */
+    private final String opponent;
+    private final int shotEveryTicks;
 
     private Phase phase = Phase.SETTLE;
     private int phaseTicks = 0;
@@ -49,13 +52,16 @@ public final class RealServerRun {
     private boolean finished = false;
 
     public RealServerRun(RlConfig cfg, FightController controller, Consumer<Component> chat,
-                          String kitId, int runTicks, boolean train) {
+                          String kitId, int runTicks, boolean train,
+                          String opponent, int shotEveryTicks) {
         this.cfg = cfg;
         this.controller = controller;
         this.chat = chat;
         this.kitId = kitId;
         this.runTicks = Math.max(runTicks, 20);
         this.train = train;
+        this.opponent = opponent;
+        this.shotEveryTicks = shotEveryTicks;
     }
 
     public boolean finished() {
@@ -95,16 +101,17 @@ public final class RealServerRun {
                     // cadence and attack-swing *packets* it drives are real network
                     // traffic a real server anticheat inspects - the thing this run
                     // exists to check.
-                    say("§7realserver: spawning a dummy target + starting /fight"
-                        + (train ? " train" : ""));
-                    Dummy.spawnPlayers(mc, 1, 3.0, chat);
+                    // RL_DEBUG_TARGET names a real player (e.g. an azalea bot) instead.
+                    say("§7realserver: " + (opponent.isEmpty() ? "spawning a dummy target" : "target " + opponent)
+                        + " + starting /fight" + (train ? " train" : ""));
+                    if (opponent.isEmpty()) Dummy.spawnPlayers(mc, 1, 3.0, chat);
                 }
                 if (phaseTicks == 15) {
                     // start() resets to a passive target lock internally, so it must run
                     // before setTarget, not after (the other order silently no-ops:
                     // setTarget bails out with "not fighting" while mode is still IDLE).
                     controller.start(train, true, chat);
-                    controller.setTarget("nearest", chat);
+                    controller.setTarget(opponent.isEmpty() ? "nearest" : opponent, chat);
                     say(String.format(
                         "§7realserver: fighting for %d ticks (~%.0fs) - watch the server console "
                             + "for GrimAC alerts", runTicks, runTicks / 20.0));
@@ -113,6 +120,9 @@ public final class RealServerRun {
             }
             case RUN -> {
                 runTicksDone++;
+                if (shotEveryTicks > 0 && runTicksDone % shotEveryTicks == 0) {
+                    DebugShot.take(mc, "realserver-" + runTicksDone);
+                }
                 if (runTicksDone >= runTicks) advance(Phase.STOP);
             }
             case STOP -> {

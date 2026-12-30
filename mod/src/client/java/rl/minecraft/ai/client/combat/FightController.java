@@ -88,6 +88,8 @@ public final class FightController {
 
     // Live snapshot for the HUD overlay (see hud/FightHud).
     private volatile String targetLabel = null;
+    private Player target = null;
+    private final HitCounter hits = new HitCounter();
 
     public FightController(RlConfig cfg) {
         this.cfg = cfg;
@@ -104,6 +106,21 @@ public final class FightController {
 
     public String targetLabel() {
         return targetLabel;
+    }
+
+    /** Who the bot is fighting right now, or {@code null}. Client thread only. */
+    public Player target() {
+        return target;
+    }
+
+    /** How the target is chosen; see {@link TargetLock}. */
+    public TargetLock.Kind targetKind() {
+        return lock.kind();
+    }
+
+    /** Hits landed and taken since this session started. */
+    public HitCounter hits() {
+        return hits;
     }
 
     public InferenceClient inference() {
@@ -327,6 +344,7 @@ public final class FightController {
     public void onClientTick(Minecraft mc) {
         if (mode == Mode.IDLE) return;
         tick++;
+        target = null; // set again below, once we know we're alive and not paused
         LocalPlayer self = mc.player;
         ClientLevel world = mc.level;
         if (self == null || world == null) {
@@ -396,7 +414,8 @@ public final class FightController {
         trackAttacker(self, world);
 
         // --- resolve the target ---
-        Player target = lock.resolve(world, self, cfg, lastAttacker);
+        target = lock.resolve(world, self, cfg, lastAttacker);
+        hits.tick(self, target);
         targetLabel = target == null ? (lock.kind() == TargetLock.Kind.PASSIVE ? "passive" : null)
             : target.getName().getString() + String.format(" %.1fm", self.distanceTo(target));
 
@@ -417,9 +436,9 @@ public final class FightController {
 
         Action action = inference.latestAction();
         if (action != null) {
-            if (ActionApplier.apply(mc, action, target, cfg, guard, tick)) {
-                ticksSinceSwap = 0;
-            }
+            ActionApplier.Applied applied = ActionApplier.apply(mc, action, target, cfg, guard, tick);
+            if (applied.heldItemChanged()) ticksSinceSwap = 0;
+            if (applied.attacked()) hits.swung();
             if (mode == Mode.TRAINING && recorder != null) {
                 recorder.record(obs, action, target == null ? null : target.getName().getString());
             }
@@ -428,12 +447,11 @@ public final class FightController {
             String err = inference.lastError();
             if (err == null || err.isEmpty()) {
                 self.sendSystemMessage(Component.literal("§6[rl] waiting for the inference server at "
-                    + cfg.inferenceUrl + " - run: cd azalea-bot && python inference_server.py "
-                    + "--model-dir ./model --port 8800"));
+                    + cfg.inferenceUrl + " - start it with ./run_bot_mod.sh (Windows: run_bot_mod.ps1)"));
             } else {
                 self.sendSystemMessage(Component.literal("§c[rl] " + err
-                    + " §7- if the shapes mismatch, re-export a current checkpoint "
-                    + "(training/python/export_model.py)"));
+                    + " §7- start the server with ./run_bot_mod.sh "
+                    + "(Windows: run_bot_mod.ps1); if the shapes mismatch, the model is too old"));
             }
         }
 
@@ -599,6 +617,8 @@ public final class FightController {
         paused = false;
         pauseReasonLabel = null;
         lastAttacker = null;
+        target = null;
+        hits.reset();
         targetLabel = null;
         resetEpisodeOutcome();
     }
