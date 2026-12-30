@@ -1,5 +1,4 @@
-use azalea_buf::AzaleaWrite;
-use azalea_protocol::packets::config::s_custom_payload::ServerboundCustomPayload;
+use azalea_protocol::packets::config::{ServerboundCustomPayload, s_custom_payload::BrandPayload};
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
 
@@ -8,7 +7,7 @@ use crate::{client_information::send_client_information, packet::login::InLoginS
 
 /// Send a [`ServerboundCustomPayload`] with "vanilla" as the brand on join.
 ///
-/// You can [disable this plugin](https://azalea.matdoes.dev/azalea/struct.ClientBuilder.html#method.new_without_plugins)
+/// You can [disable this plugin](https://azalea.rs/azalea/struct.ClientBuilder.html#method.new_without_plugins)
 /// and register your own system if you'd like to send a different brand.
 pub struct BrandPlugin;
 impl Plugin for BrandPlugin {
@@ -19,15 +18,12 @@ impl Plugin for BrandPlugin {
 
 pub fn send_brand(mut commands: Commands, mut removed: RemovedComponents<InLoginState>) {
     for entity in removed.read() {
-        let mut brand_data = Vec::new();
-        // pretend to be vanilla
-        "vanilla".azalea_write(&mut brand_data).unwrap();
         commands.trigger(SendConfigPacketEvent::new(
             entity,
-            ServerboundCustomPayload {
-                identifier: "brand".into(),
-                data: brand_data.into(),
-            },
+            ServerboundCustomPayload::from(BrandPayload {
+                // pretend to be vanilla ^-^
+                value: "vanilla".into(),
+            }),
         ));
     }
 }

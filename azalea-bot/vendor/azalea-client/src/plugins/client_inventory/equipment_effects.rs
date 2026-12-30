@@ -2,13 +2,17 @@
 
 use std::collections::HashMap;
 
-use azalea_core::{data_registry::ResolvableDataRegistry, registry_holder::value::AttributeEffect};
+use azalea_core::identifier::Identifier;
 use azalea_entity::{Attributes, inventory::Inventory};
-use azalea_inventory::{
-    ItemStack,
-    components::{self, AttributeModifier, EquipmentSlot},
+use azalea_registry::{
+    builtin::Attribute,
+    data::resolving::DeserializableDataRegistry,
+    holder::value::AttributeEffect,
+    item::{
+        ItemComponentsExt, ItemStack,
+        components::{self, AttributeModifier, EquipmentSlot},
+    },
 };
-use azalea_registry::identifier::Identifier;
 use bevy_ecs::{
     component::Component,
     entity::Entity,
@@ -19,7 +23,7 @@ use bevy_ecs::{
 };
 use tracing::{debug, error, warn};
 
-use crate::local_player::InstanceHolder;
+use crate::local_player::WorldHolder;
 
 /// A component that contains the equipment slots that we had last tick.
 ///
@@ -91,9 +95,9 @@ pub struct EquipmentChange {
 
 pub fn handle_equipment_changes(
     equipment_changes: On<EquipmentChangesEvent>,
-    mut query: Query<(&InstanceHolder, &mut LastEquipmentItems, &mut Attributes)>,
+    mut query: Query<(&WorldHolder, &mut LastEquipmentItems, &mut Attributes)>,
 ) {
-    let Ok((instance_holder, mut last_equipment_items, mut attributes)) =
+    let Ok((world_holder, mut last_equipment_items, mut attributes)) =
         query.get_mut(equipment_changes.entity)
     else {
         error!(
@@ -112,7 +116,7 @@ pub fn handle_equipment_changes(
             // stopLocationBasedEffects
 
             for (attribute, modifier) in
-                collect_attribute_modifiers_from_item(slot, &change.old, instance_holder)
+                collect_attribute_modifiers_from_item(slot, &change.old, world_holder)
             {
                 if let Some(attribute) = attributes.get_mut(attribute) {
                     attribute.remove(&modifier.id);
@@ -126,7 +130,7 @@ pub fn handle_equipment_changes(
             // see ItemStack.forEachModifier in vanilla
 
             for (attribute, modifier) in
-                collect_attribute_modifiers_from_item(slot, &change.new, instance_holder)
+                collect_attribute_modifiers_from_item(slot, &change.new, world_holder)
             {
                 if let Some(attribute) = attributes.get_mut(attribute) {
                     attribute.remove(&modifier.id);
@@ -144,33 +148,35 @@ pub fn handle_equipment_changes(
 fn collect_attribute_modifiers_from_item(
     slot: EquipmentSlot,
     item: &ItemStack,
-    instance_holder: &InstanceHolder,
-) -> Vec<(azalea_registry::builtin::Attribute, AttributeModifier)> {
+    world_holder: &WorldHolder,
+) -> Vec<(Attribute, AttributeModifier)> {
     let mut modifiers = Vec::new();
 
     // handle the attribute_modifiers component first
     let attribute_modifiers = item
         .get_component::<components::AttributeModifiers>()
+        .map(|a| a.modifiers.clone())
         .unwrap_or_default();
-    for modifier in &attribute_modifiers.modifiers {
+    for modifier in &attribute_modifiers {
         modifiers.push((modifier.kind, modifier.modifier.clone()));
     }
 
     // now handle enchants
     let enchants = item
         .get_component::<components::Enchantments>()
+        .map(|e| e.levels.clone())
         .unwrap_or_default();
-    if !enchants.levels.is_empty() {
-        let registry_holder = &instance_holder.instance.read().registries;
-        for (enchant, &level) in &enchants.levels {
-            let Some((_enchant_id, enchant_definition)) = enchant.resolve(registry_holder) else {
+    if !enchants.is_empty() {
+        let registries = &world_holder.shared.read().registries;
+        for (enchant, &level) in &enchants {
+            let Some(enchant_definition) = enchant.resolve(registries) else {
                 warn!(
                     "Got equipment with an enchantment that wasn't in the registry, so it couldn't be resolved to an ID"
                 );
                 continue;
             };
 
-            let effects = enchant_definition.get::<AttributeEffect>();
+            let effects = enchant_definition.effects.get::<AttributeEffect>();
             for effect in effects.unwrap_or_default() {
                 // TODO: check if the effect definition allows the slot
 

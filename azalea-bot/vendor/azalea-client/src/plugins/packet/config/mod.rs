@@ -1,10 +1,13 @@
 mod events;
 
-use std::io::Cursor;
+use std::{collections::HashSet, io::Cursor};
 
 use azalea_entity::LocalEntity;
 use azalea_protocol::{
-    packets::{ConnectionProtocol, config::*},
+    packets::{
+        ConnectionProtocol, VERSION_NAME,
+        config::{s_select_known_packs::KnownPack, *},
+    },
     read::{ReadPacketError, deserialize_packet},
 };
 use bevy_ecs::prelude::*;
@@ -17,16 +20,17 @@ use crate::{
     connection::RawConnection,
     cookies::{RequestCookieEvent, StoreCookieEvent},
     disconnect::DisconnectEvent,
-    local_player::InstanceHolder,
+    local_player::WorldHolder,
     packet::game::{KeepAliveEvent, ResourcePackEvent},
 };
 
 pub fn process_raw_packet(
     ecs: &mut World,
+    ctx: azalea_buf::Ctx,
     player: Entity,
     raw_packet: &[u8],
 ) -> Result<(), Box<ReadPacketError>> {
-    let packet = deserialize_packet(&mut Cursor::new(raw_packet))?;
+    let packet = deserialize_packet(ctx, &mut Cursor::new(raw_packet))?;
     process_packet(ecs, player, &packet);
     Ok(())
 }
@@ -59,6 +63,8 @@ pub fn process_packet(ecs: &mut World, player: Entity, packet: &ClientboundConfi
             clear_dialog,
             show_dialog,
             code_of_conduct,
+            post_effects,
+            commands,
         ]
     );
 }
@@ -69,14 +75,24 @@ pub struct ConfigPacketHandler<'a> {
 }
 impl ConfigPacketHandler<'_> {
     pub fn registry_data(&mut self, p: &ClientboundRegistryData) {
-        as_system::<Query<&InstanceHolder>>(self.ecs, |mut query| {
-            let instance_holder = query.get_mut(self.player).unwrap();
-            let mut instance = instance_holder.instance.write();
+        debug!("Got registry data for {}", p.registry_id);
+        as_system::<Query<&WorldHolder>>(self.ecs, |mut query| {
+            let world_holder = query.get_mut(self.player).unwrap();
+            let mut world = world_holder.shared.write();
 
             // add the new registry data
-            instance
+            world
                 .registries
-                .append(p.registry_id.clone(), p.entries.clone());
+                .contents
+                .append(p.registry_id.clone(), p.entries.to_vec());
+        });
+    }
+    pub fn update_tags(&mut self, p: &ClientboundUpdateTags) {
+        debug!("Got update tags packet");
+        as_system::<Query<&WorldHolder>>(self.ecs, |mut query| {
+            let world_holder = query.get_mut(self.player).unwrap();
+            let mut world = world_holder.shared.write();
+            world.registries.tags.extend(p.tags.clone());
         });
     }
 
@@ -108,14 +124,15 @@ impl ConfigPacketHandler<'_> {
                     ServerboundFinishConfiguration,
                 ));
 
-                // these components are added now that we're going to be in the Game state
+                // these components are added now that we're going to be in the
+                // Game state
                 commands
                     .entity(self.player)
                     .remove::<InConfigState>()
                     .insert((
                         crate::JoinedClientBundle::default(),
-                        // localentity should already be added, but in case the user forgot or
-                        // something we also add it here
+                        // localentity should already be added, but in case the
+                        // user forgot or something we also add it here
                         LocalEntity,
                     ));
             },
@@ -128,8 +145,8 @@ impl ConfigPacketHandler<'_> {
             self.player
         );
 
-        as_system::<(Commands, MessageWriter<_>)>(self.ecs, |(mut commands, mut events)| {
-            events.write(KeepAliveEvent {
+        as_system::<Commands>(self.ecs, |mut commands| {
+            commands.trigger(KeepAliveEvent {
                 entity: self.player,
                 id: p.id,
             });
@@ -174,10 +191,6 @@ impl ConfigPacketHandler<'_> {
         debug!("Got update enabled features packet {p:?}");
     }
 
-    pub fn update_tags(&mut self, _p: &ClientboundUpdateTags) {
-        debug!("Got update tags packet");
-    }
-
     pub fn cookie_request(&mut self, p: &ClientboundCookieRequest) {
         debug!("Got cookie request packet {p:?}");
         as_system::<Commands>(self.ecs, |mut commands| {
@@ -210,11 +223,24 @@ impl ConfigPacketHandler<'_> {
         debug!("Got select known packs packet {p:?}");
 
         as_system::<Commands>(self.ecs, |mut commands| {
-            // resource pack management isn't implemented
+            // just handle the default known pack :>
+            let all_known_packs = HashSet::<KnownPack>::from_iter([KnownPack {
+                namespace: "minecraft".into(),
+                id: "core".into(),
+                version: VERSION_NAME.into(),
+            }]);
+
+            let mut sending_known_packs = Vec::new();
+            for pack in &p.known_packs {
+                if all_known_packs.contains(pack) {
+                    sending_known_packs.push(pack.clone());
+                }
+            }
+
             commands.trigger(SendConfigPacketEvent::new(
                 self.player,
                 ServerboundSelectKnownPacks {
-                    known_packs: vec![],
+                    known_packs: sending_known_packs,
                 },
             ));
         });
@@ -236,5 +262,11 @@ impl ConfigPacketHandler<'_> {
     }
     pub fn code_of_conduct(&mut self, p: &ClientboundCodeOfConduct) {
         debug!("Got code of conduct packet {p:?}");
+    }
+    pub fn post_effects(&mut self, p: &ClientboundPostEffects) {
+        debug!("Got post effects packet {p:?}");
+    }
+    pub fn commands(&mut self, _p: &ClientboundCommands) {
+        debug!("Got declare commands packet");
     }
 }

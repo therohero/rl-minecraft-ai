@@ -100,10 +100,11 @@ first time) and caches the token under `~/.minecraft/azalea-auth.json`,
 keyed by the username argument.
 
 **Other Minecraft versions** (`MC_VERSION=` env / the 5th arg): the bot
-speaks exactly the protocol `azalea` is pinned to (see `Cargo.toml`'s
-`+mcX.Y.Z`). To reach a server on any other version, set `mc_version` to the
+speaks exactly the protocol `azalea` is pinned to in `Cargo.toml`: Minecraft
+26.4.1. To reach a server on any other version, set `mc_version` to the
 server's version - the scripts then download [ViaProxy](https://github.com/ViaVersion/ViaProxy)
-once into `azalea-bot/viaproxy/`, run it locally (needs a JRE 17+ on PATH),
+into `azalea-bot/viaproxy/` (again whenever `Cargo.toml` is newer than the
+download, as an old ViaProxy doesn't know a new Minecraft version), run it locally (needs a JRE 17+ on PATH),
 and point the bot at it. ViaProxy translates between the two versions;
 `azalea-bot/viaproxy/viaproxy.yml` is rewritten on every run; set
 `AUTH=microsoft` for an online-mode server (see "ViaProxy online-mode" below).
@@ -131,7 +132,7 @@ layers sit between the policy and the server:
 - **`Event::Spawn`** - learn the bot's own network entity id (needed to
   tell its own hurt animation from everyone else's).
 - **`Event::Packet`** - fed straight to `mod tracker`, which rebuilds state
-  the 1.21.11 protocol doesn't hand a client as one field: scoreboard
+  the 26.4.1 protocol doesn't hand a client as one field: scoreboard
   teams (`SetPlayerTeam`), other players' main-hand item (`SetEquipment`),
   the bot's own hurt window (`HurtAnimation` / `DamageEvent`) and shield
   lock-out (`Cooldown` naming the shield).
@@ -203,9 +204,9 @@ way while turning slowly the other way. After half a second of that, `turnaround
 turns the bot toward the enemy at the policy's own top turn rate and then hands control
 back. Training on the situation did not cure it.
 
-**Vendored azalea patch:** `vendor/azalea-physics` is upstream `azalea-physics` 0.15.1 (MIT) plus vanilla's cobweb slowdown in `collision::move_colliding` (upstream leaves `stuckSpeedMultiplier` as a TODO, so the client moved and took knockback at full speed inside a web while the server slowed it - GrimAC Simulation / AntiKB). It is wired in with `[patch.crates-io]` in `azalea_bot/Cargo.toml`; drop it once upstream has this.
+**Vendored azalea patch:** `vendor/azalea-physics` is upstream `azalea-physics` (MIT, the commit pinned in `azalea_bot/Cargo.toml`) plus vanilla's cobweb slowdown in `collision::move_colliding` (upstream leaves `stuckSpeedMultiplier` as a TODO, so the client moved and took knockback at full speed inside a web while the server slowed it - GrimAC Simulation / AntiKB). It is wired in with the `[patch]` section in `azalea_bot/Cargo.toml`; drop it once upstream has this.
 
-**Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` 0.15.1 (MIT) with two sprint fixes, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit.
+**Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` (MIT, same commit) with four sprint fixes, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit. It also slows the attacker one tick too late, and ignores the speed the server sends after a sprint hit (a player only walks until the next W-tap); GrimAC's Simulation check flagged both on every sprint hit.
 
 ### Client-side legality guard (`azalea_bot/src/guard.rs`)
 
@@ -230,7 +231,7 @@ it to stay inside legit-client bounds:
 | rotation on item use | holds the previous rotation on any tick that starts an item use. 1.21+ `UseItem` packets embed yaw/pitch and GrimAC's BadPacketsJ requires them to match the rotation the server last received; azalea writes the use packet before the new rotation reaches the server | - |
 | entity right-click | when the crosshair is on another entity, a `use_item` sends a bare `UseItem` packet instead of azalea's entity-interact (which puts the hit location in world coordinates where vanilla sends it entity-relative - GrimAC InvalidInteractCursor) | - |
 | reach margin | off by default, so attacks fire from vanilla's full 3.0 like a real player's. The client's view of a moving target lags the server's by a tick or two, so exactly-3.0 here can be 3.3 there: if GrimAC flags Reach, set `AZALEA_GUARD_REACH_MARGIN=0.35` | reach 3.0, margin 0 |
-| diagonal walking | allowed by default, because policies are trained with it: without diagonals a trained model went from winning every sim match to 64 % and circled its enemy. On a GrimAC server set `AZALEA_GUARD_ALLOW_DIAGONAL=0`, which collapses `ForwardLeft`/`BackwardRight`/... to the axis the policy pushed harder. Measured on the local GrimAC server: constant forward input never flagged Simulation, constant diagonal input flagged it continuously, and the real policy went from a flag every few seconds to none in 40 s once diagonals were dropped. Root cause not found (azalea's diagonal input scaling reads identically to vanilla's), so this is a workaround | diagonals on |
+| diagonal walking | allowed by default, because policies are trained with it: without diagonals a trained model went from winning every sim match to 64 % and circled its enemy. `AZALEA_GUARD_ALLOW_DIAGONAL=0` collapses `ForwardLeft`/`BackwardRight`/... to the axis the policy pushed harder. GrimAC's Simulation check used to flag diagonals, because azalea 0.15 walked the other way for left and right than it told the server; with the current azalea two bots fought for 50 s with diagonals and no Simulation flag | diagonals on |
 | use-item repeat | a `UseItem` is sent at most every 4 ticks (vanilla's held-right-click repeat) and never while the server already has the item in use; a policy asking every tick otherwise sends one per tick (GrimAC `Post`) | 4 ticks |
 | bow release | sends one `ReleaseUseItem` when the policy stops holding a drawn bow (azalea only ever *starts* using; without it the bow stays "in use" server-side and the arrow never fires) | - |
 
@@ -308,7 +309,7 @@ headless `azalea` client only exposes an absolute set-rotation.
      other-player block is `{present, hp, rel_x, rel_y, rel_z, vel_x,
      vel_y, vel_z, ground_height, blocking, eating, held_ranged, sneaking}`;
      `rel_x/y/z` are relative to the bot, rotated into its own yaw frame -
-     `rel_x` toward its right, `rel_z` straight ahead - and so are `vel_x/z`
+     `rel_x` toward its left, `rel_z` straight ahead - and so are `vel_x/z`
      and `self_vel_x/z` (see `training/sim/src/observation.rs`). A model
      exported before `wire_version` 10 expects the old, mirrored frame and
      must be retrained; the server warns when it loads one. `ground_height` is
@@ -427,7 +428,7 @@ and (from `SetEquipment`) their main-hand item, so `blocking` / `eating` /
 `enemies` / `teammates` split follows `SetPlayerTeam`; with no scoreboard
 teams in play everyone is an enemy, as before.
 
-Four fields the 1.21.11 protocol doesn't hand a client as one ready-made
+Four fields the 26.4.1 protocol doesn't hand a client as one ready-made
 value `azalea_bot` reconstructs itself (`src/tracker.rs`):
 
 | field | how it's derived |

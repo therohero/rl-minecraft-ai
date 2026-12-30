@@ -41,7 +41,7 @@
 //! block-grid view scanned out of the loaded world, matching
 //! `sim/src/blocks.rs::column_view` column-for-column.
 //!
-//! Four fields the 1.21.11 protocol doesn't hand a client as one ready-made
+//! Four fields the 26.4.1 protocol doesn't hand a client as one ready-made
 //! value are reconstructed in `mod tracker` from packets and from the bot's
 //! own inputs: `self_hurt` (a 20-tick timer started by `HurtAnimation` /
 //! `DamageEvent` for our entity), `self_shield_disabled` (from the
@@ -110,7 +110,6 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
 
-use azalea::Account;
 use azalea::interact::pick::HitResultComponent;
 use azalea::interact::BlockStatePredictionHandler;
 use azalea::protocol::packets::game::ServerboundUseItem;
@@ -126,10 +125,9 @@ use azalea::entity::metadata::{
     Player as PlayerMarker, PlayerAbsorption,
 };
 use azalea::entity::{LocalEntity, Position};
-use azalea::container::ContainerClientExt;
-use azalea::inventory::components::PotionContents;
+use azalea::registry::item::components::PotionContents;
 use azalea::inventory::operations::SwapClick;
-use azalea::inventory::ItemStackData;
+use azalea::registry::item::ItemStackData;
 use azalea::core::game_type::GameMode;
 use azalea::local_player::TabList;
 use azalea::mining::{MineProgress, StopMiningBlockEvent};
@@ -137,7 +135,7 @@ use azalea::physics::collision::BlockWithShape;
 use azalea::player::GameProfileComponent;
 use azalea::prelude::*;
 use azalea::registry::builtin::{ItemKind, Potion};
-use azalea::world::MinecraftEntityId;
+use azalea::core::entity_id::MinecraftEntityId;
 use azalea::{ClientBuilder, SprintDirection, WalkDirection};
 use bevy_ecs::prelude::{Entity, With, Without};
 use env_logger::fmt::style::AnsiColor;
@@ -512,7 +510,7 @@ pub(crate) struct Observation {
     self_shield_disabled: f64,
     /// Always 0: live heights are reported relative to the ground under the
     /// bot, because the sim's ground sits near y=0 and a real world's doesn't.
-    /// The slopes are the block-top delta one block forward / to the right.
+    /// The slopes are the block-top delta one block forward / to the left (+x).
     self_ground_height: f64,
     self_slope_forward: f64,
     self_slope_right: f64,
@@ -759,7 +757,7 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
             // The bot's own network entity id is only knowable once it's in
             // the world; the tracker needs it to tell its own hurt animation
             // from everyone else's.
-            let id = bot.minecraft_entity_by_ecs_entity(bot.entity);
+            let id = bot.minecraft_id().ok();
             *state.my_id.lock().unwrap() = id;
             info!("{}", paint(AnsiColor::Green, &format!("spawned (entity id {id:?})")));
         }
@@ -868,6 +866,18 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
     Ok(())
 }
 
+/// A copy of one of the bot's own components, `None` if it has none yet.
+pub(crate) fn own_component<T: Component + Clone>(bot: &Client) -> Option<T> {
+    component_of(bot, bot.entity)
+}
+
+/// A copy of one of `e`'s components. azalea hands out a guard that keeps its
+/// whole ECS locked; a copy gives the lock back right away, so the caller can
+/// go on to walk, look or attack without locking itself out.
+pub(crate) fn component_of<T: Component + Clone>(bot: &Client, e: Entity) -> Option<T> {
+    bot.get_entity_component::<T>(e).map(|c| T::clone(&c))
+}
+
 /// What `self_dist_from_center` reports: a live server has no arena centre, so
 /// this is a typical mid-arena value from training rather than the distance to
 /// the world origin.
@@ -893,13 +903,13 @@ fn sim_vertical_velocity(vel_y: f64, on_ground: bool) -> f64 {
 
 fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
     let c = *state.consts;
-    let self_pos = azalea::Vec3::from(&bot.get_component::<Position>()?);
-    let self_physics = bot.get_component::<azalea::entity::Physics>()?;
+    let self_pos = azalea::Vec3::from(&own_component::<Position>(bot)?);
+    let self_physics = own_component::<azalea::entity::Physics>(bot)?;
     let self_vel = self_physics.velocity;
     let self_on_ground = self_physics.on_ground();
     let (self_yaw, self_pitch) = *state.look.lock().unwrap();
 
-    let using_item = bot.get_component::<AbstractLivingUsingItem>().map(|u| u.0).unwrap_or(false);
+    let using_item = own_component::<AbstractLivingUsingItem>(bot).map(|u| u.0).unwrap_or(false);
     let (inventory, hotbar, arrows, selected_slot, held_id) = read_inventory(bot);
     let held = Item::from_id(held_id);
 
@@ -987,7 +997,7 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
     let projectiles = nearest_arrows(bot, self_pos, &rot, c.max_observed_projectiles);
     let block_view = block_column_view(bot, self_pos, self_yaw, c.block_view_size, c.terrain_max_amplitude);
 
-    // The four fields the 1.21.11 protocol doesn't hand a client directly,
+    // The four fields the 26.4.1 protocol doesn't hand a client directly,
     // reconstructed by `mod tracker` (packets + the bot's own inputs).
     let (t_hurt, t_shield_disabled, t_bow_draw, t_swap_lockout) = {
         let trk = state.trk.lock().unwrap();
@@ -999,8 +1009,11 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
         )
     };
 
+    // Looked up first: it takes the same lock the tab list below holds.
+    let my_uuid = bot.uuid();
+
     Some(Observation {
-        self_hp: bot.get_component::<Health>()?.0 as f64,
+        self_hp: own_component::<Health>(bot)?.0 as f64,
         self_vel_x: self_vrx,
         self_vel_y: sim_vertical_velocity(self_vel.y, self_on_ground),
         self_vel_z: self_vrz,
@@ -1012,22 +1025,21 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
             .clamp(0.0, 1.0),
         self_ping_ms: bot
             .component::<TabList>()
-            .get(&bot.uuid())
-            .map(|info| info.latency as f64)
+            .ok()
+            .and_then(|tab| tab.get(&my_uuid).map(|info| info.latency as f64))
             .unwrap_or(0.0),
         self_shield: if using_item && held.is_shieldish() { 1.0 } else { 0.0 },
         self_hurt: t_hurt,
-        self_food: bot.get_component::<azalea::local_player::Hunger>().map(|h| h.food as f64).unwrap_or(20.0),
+        self_food: own_component::<azalea::local_player::Hunger>(bot).map(|h| h.food as f64).unwrap_or(20.0),
         self_sneaking: if bot.crouching() { 1.0 } else { 0.0 },
         self_dist_from_center: NEUTRAL_DIST_FROM_CENTER,
         self_held: held_id as f64,
-        self_absorption: bot
-            .get_component::<PlayerAbsorption>()
+        self_absorption: own_component::<PlayerAbsorption>(bot)
             .map(|a| a.0 as f64)
             .unwrap_or(0.0),
         self_eating: if using_item && held.is_food() { 1.0 } else { 0.0 },
         self_bow_draw: t_bow_draw,
-        self_burning: if bot.get_component::<OnFire>().map(|f| f.0).unwrap_or(false) {
+        self_burning: if own_component::<OnFire>(bot).map(|f| f.0).unwrap_or(false) {
             1.0
         } else {
             0.0
@@ -1039,7 +1051,7 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
         self_arrows: arrows as f64,
         self_slot: selected_slot as f64,
         self_swap_lockout: t_swap_lockout,
-        self_mining: bot.get_component::<MineProgress>().map(|p| p.0 as f64).unwrap_or(0.0),
+        self_mining: own_component::<MineProgress>(bot).map(|p| p.0 as f64).unwrap_or(0.0),
         self_effects: read_effects(bot),
         inventory,
         hotbar,
@@ -1203,9 +1215,8 @@ impl Item {
 /// unlike the sim's closed arena where every minable block came from a
 /// player's own hand.
 pub(crate) fn is_minable_placed_block(bs: BlockState) -> bool {
-    use azalea::block::BlockTrait;
     matches!(
-        Box::<dyn BlockTrait>::from(bs).id(),
+        bs.to_trait().id(),
         "cobweb"
             | "oak_planks"
             | "spruce_planks"
@@ -1230,7 +1241,7 @@ fn is_arrow_item(kind: ItemKind) -> bool {
 /// InstantDamage, FireResistance), else 0. Instant effects never persist.
 fn read_effects(bot: &Client) -> Vec<f64> {
     use azalea::registry::builtin::MobEffect;
-    let active = bot.get_component::<azalea::entity::ActiveEffects>();
+    let active = own_component::<azalea::entity::ActiveEffects>(bot);
     let lvl = |e: MobEffect| -> f64 {
         active
             .as_ref()
@@ -1257,11 +1268,11 @@ fn read_inventory(bot: &Client) -> (Vec<f64>, Vec<f64>, u32, usize, usize) {
     let mut hotbar = vec![0.0f64; HOTBAR_SLOTS];
     let mut arrows = 0u32;
 
-    let inv = match bot.get_component::<azalea::entity::inventory::Inventory>() {
-        Some(inv) => inv,
-        None => return (counts, hotbar, 0, 0, 0),
+    let inv = match bot.component::<azalea::entity::inventory::Inventory>() {
+        Ok(inv) => inv,
+        Err(_) => return (counts, hotbar, 0, 0, 0),
     };
-    let menu = inv.inventory_menu;
+    let menu = &inv.inventory_menu;
     let selected = inv.selected_hotbar_slot as usize;
 
     // Whole-inventory pass: per-kit item counts + arrows. `Item::from_stack`
@@ -1308,7 +1319,7 @@ fn read_inventory(bot: &Client) -> (Vec<f64>, Vec<f64>, u32, usize, usize) {
 /// `feet_y` - the sim's `support_y` (its terrain observation fields are
 /// integer block tops now, so match that here rather than reporting 0).
 fn surface_y_at(bot: &Client, x: f64, z: f64, feet_y: f64) -> f64 {
-    let world = bot.world();
+    let Ok(world) = bot.world() else { return feet_y.floor() - 8.0 };
     let world = world.read();
     let (bx, bz) = (x.floor() as i32, z.floor() as i32);
     let fy = feet_y.floor() as i32;
@@ -1330,28 +1341,26 @@ fn surface_y_at(bot: &Client, x: f64, z: f64, feet_y: f64) -> f64 {
 /// entity's shift-key-down metadata bit; `using_item` is the broadcast
 /// "hand active" bit.
 fn nearest_players(bot: &Client, state: &State) -> Vec<PlayerSnapshot> {
-    bot.nearest_entities_by::<&Position, (With<PlayerMarker>, Without<LocalEntity>)>(|_: &Position| {
+    bot.nearest_entity_ids_by::<&Position, (With<PlayerMarker>, Without<LocalEntity>)>(|_: &Position| {
         true
     })
+    .unwrap_or_default()
+    .into_vec()
     .into_iter()
     .filter_map(|e| {
-        let pos = bot.get_entity_component::<Position>(e)?;
-        let on_ground = bot.get_entity_component::<azalea::entity::Physics>(e)?.on_ground();
-        let mc_id = bot.minecraft_entity_by_ecs_entity(e);
-        let hp = bot
-            .get_entity_component::<Health>(e)
+        let pos = component_of::<Position>(bot, e)?;
+        let on_ground = component_of::<azalea::entity::Physics>(bot, e)?.on_ground();
+        let mc_id = component_of::<MinecraftEntityId>(bot, e);
+        let hp = component_of::<Health>(bot, e)
             .map(|h| h.0 as f64)
             .unwrap_or(20.0);
-        let sneaking = bot
-            .get_entity_component::<AbstractEntityShiftKeyDown>(e)
+        let sneaking = component_of::<AbstractEntityShiftKeyDown>(bot, e)
             .map(|s| s.0)
             .unwrap_or(false);
-        let using_item = bot
-            .get_entity_component::<AbstractLivingUsingItem>(e)
+        let using_item = component_of::<AbstractLivingUsingItem>(bot, e)
             .map(|u| u.0)
             .unwrap_or(false);
-        let name = bot
-            .get_entity_component::<GameProfileComponent>(e)
+        let name = component_of::<GameProfileComponent>(bot, e)
             .map(|p| p.name.clone())
             .unwrap_or_default();
         if hp <= 0.0 || !can_be_fought(game_mode_of(bot, e)) {
@@ -1374,8 +1383,8 @@ fn nearest_players(bot: &Client, state: &State) -> Vec<PlayerSnapshot> {
 
 /// A player's game mode from the tab list (`None` if it isn't listed).
 fn game_mode_of(bot: &Client, e: Entity) -> Option<GameMode> {
-    let uuid = bot.get_entity_component::<GameProfileComponent>(e)?.uuid;
-    bot.get_component::<TabList>()?.get(&uuid).map(|p| p.gamemode)
+    let uuid = component_of::<GameProfileComponent>(bot, e)?.uuid;
+    bot.component::<TabList>().ok()?.get(&uuid).map(|p| p.gamemode)
 }
 
 /// Creative and spectator players can't be hurt and may fly. No policy trains
@@ -1415,11 +1424,13 @@ fn nearest_arrows(
     max: usize,
 ) -> Vec<ProjectileObs> {
     let mut out: Vec<ProjectileObs> = bot
-        .nearest_entities_by::<&Position, With<AbstractArrow>>(|_: &Position| true)
+        .nearest_entity_ids_by::<&Position, With<AbstractArrow>>(|_: &Position| true)
+        .unwrap_or_default()
+        .into_vec()
         .into_iter()
         .filter_map(|e| {
-            let pos = azalea::Vec3::from(&bot.get_entity_component::<Position>(e)?);
-            let vel = bot.get_entity_component::<azalea::entity::Physics>(e)?.velocity;
+            let pos = azalea::Vec3::from(&component_of::<Position>(bot, e)?);
+            let vel = component_of::<azalea::entity::Physics>(bot, e)?.velocity;
             let (rx, rz) = rot(pos.x - self_pos.x, pos.z - self_pos.z);
             let (vrx, vrz) = rot(vel.x, vel.z);
             Some(ProjectileObs {
@@ -1439,7 +1450,7 @@ fn nearest_arrows(
 }
 
 /// Port of `sim/src/blocks.rs::column_view` against the client's loaded
-/// world: a `size` x `size` yaw-rotated grid (`col` = the player's right,
+/// world: a `size` x `size` yaw-rotated grid (`col` = the sim's +x, the player's left,
 /// `row` = forward), one `[top_rel, water, lava, cobweb]` per column, in the
 /// same row-major order the sim emits. `top_rel` is `(surface_y - pos.y)`
 /// normalised by `terrain_max_amplitude`.
@@ -1453,7 +1464,9 @@ fn block_column_view(
     if size == 0 {
         return Vec::new();
     }
-    let world = bot.world();
+    let Ok(world) = bot.world() else {
+        return vec![BlockColumnObs::default(); size * size];
+    };
     let world = world.read();
     let (sin_y, cos_y) = yaw.sin_cos();
     let half = (size / 2) as i32;
@@ -1510,8 +1523,7 @@ fn block_column_view(
 }
 
 fn is_cobweb(bs: BlockState) -> bool {
-    use azalea::block::BlockTrait;
-    Box::<dyn BlockTrait>::from(bs).id() == "cobweb"
+    bs.to_trait().id() == "cobweb"
 }
 
 /// `AZALEA_TRACE=1`: log one line per tick with the position, velocity and
@@ -1524,12 +1536,12 @@ fn trace_enabled() -> bool {
 
 fn trace_tick(bot: &Client, tick: u64, safe: &SafeAction) {
     let (Some(pos), Some(phys)) = (
-        bot.get_component::<Position>(),
-        bot.get_component::<azalea::entity::Physics>(),
+        own_component::<Position>(bot),
+        own_component::<azalea::entity::Physics>(bot),
     ) else {
         return;
     };
-    let using = bot.get_component::<AbstractLivingUsingItem>().map(|u| u.0).unwrap_or(false);
+    let using = own_component::<AbstractLivingUsingItem>(bot).map(|u| u.0).unwrap_or(false);
     info!(
         target: "azalea_trace",
         "t={tick} pos=({:.3},{:.3},{:.3}) vel=({:.4},{:.4},{:.4}) ground={} walk={:?} sprint={:?} jump={} sneak={} use={} srv_using={using} attack={} yaw={:.2} pitch={:.2}",
@@ -1541,7 +1553,7 @@ fn trace_tick(bot: &Client, tick: u64, safe: &SafeAction) {
 
 /// Whether the client's own crosshair pick currently lands on an entity.
 fn crosshair_on_entity(bot: &Client) -> bool {
-    bot.get_component::<HitResultComponent>()
+    own_component::<HitResultComponent>(bot)
         .is_some_and(|h| h.as_entity_hit_result().is_some())
 }
 
@@ -1550,11 +1562,12 @@ fn crosshair_on_entity(bot: &Client) -> bool {
 fn send_plain_use_item(bot: &Client) {
     let seq = bot
         .ecs
-        .lock()
+        .write()
         .get_mut::<BlockStatePredictionHandler>(bot.entity)
         .map(|mut h| h.start_predicting())
         .unwrap_or(0);
-    let (y_rot, x_rot) = bot.direction();
+    let Ok(look) = bot.direction() else { return };
+    let (y_rot, x_rot) = (look.y_rot(), look.x_rot());
     bot.write_packet(ServerboundUseItem { hand: InteractionHand::MainHand, seq, x_rot, y_rot });
 }
 
@@ -1600,7 +1613,7 @@ fn apply_action(bot: &Client, state: &State, safe: &SafeAction, tick: u64) {
         // unconditionally unwraps the mine-target component, so firing it
         // while nothing is being mined would panic the ECS.
         if state.is_mining.swap(false, Ordering::Relaxed) {
-            bot.ecs.lock().write_message(StopMiningBlockEvent { entity: bot.entity });
+            bot.ecs.write().write_message(StopMiningBlockEvent { entity: bot.entity });
         }
         if let Some(entity) = safe.attack {
             bot.attack(entity);
@@ -1627,13 +1640,14 @@ fn apply_action(bot: &Client, state: &State, safe: &SafeAction, tick: u64) {
 /// nearest first, as raw entity ids for `bot.attack`. The legality guard
 /// only ever swings at these, so the bot can't friendly-fire.
 pub(crate) fn nearest_player_entities(bot: &Client, state: &State) -> Vec<Entity> {
-    bot.nearest_entities_by::<&Position, (With<PlayerMarker>, Without<LocalEntity>)>(|_: &Position| {
+    bot.nearest_entity_ids_by::<&Position, (With<PlayerMarker>, Without<LocalEntity>)>(|_: &Position| {
         true
     })
+    .unwrap_or_default()
+    .into_vec()
     .into_iter()
     .filter(|&e| {
-        let name = bot
-            .get_entity_component::<GameProfileComponent>(e)
+        let name = component_of::<GameProfileComponent>(bot, e)
             .map(|p| p.name.clone())
             .unwrap_or_default();
         state.trk.lock().unwrap().relation(&name) == Relation::Enemy && can_be_fought(game_mode_of(bot, e))
@@ -1659,8 +1673,7 @@ const HOTKEY_MIN_GAP_TICKS: u64 = 10;
 /// change starts the modern input-order swap lock-out via the tracker.
 fn apply_held_slot(bot: &Client, state: &State, held_slot: i64, tick: u64) {
     let selected_now = bot
-        .get_component::<azalea::entity::inventory::Inventory>()
-        .map(|inv| inv.selected_hotbar_slot)
+        .selected_hotbar_slot()
         .unwrap_or(0);
 
     let note_swap = |to: u8| {
@@ -1695,7 +1708,7 @@ fn apply_held_slot(bot: &Client, state: &State, held_slot: i64, tick: u64) {
                 .map(|d| Item::from_stack(d.kind, d))
                 == Some(want)
         })
-    }) {
+    }).ok().flatten() {
         let slot = slot as u8;
         if slot != selected_now {
             bot.set_selected_hotbar_slot(slot);
@@ -1717,9 +1730,9 @@ fn apply_held_slot(bot: &Client, state: &State, held_slot: i64, tick: u64) {
             .position(|s| s.as_present().map(|d| Item::from_stack(d.kind, d)) == Some(want))
             .filter(|&s| s != selected_menu_slot)
     });
-    let Some(source_slot) = source_slot else { return };
+    let Ok(Some(source_slot)) = source_slot else { return };
 
-    if let Some(handle) = bot.open_inventory() {
+    if let Ok(handle) = bot.open_inventory() {
         handle.click(SwapClick {
             source_slot: source_slot as u16,
             target_slot: selected_now,
@@ -1736,12 +1749,17 @@ fn apply_held_slot(bot: &Client, state: &State, held_slot: i64, tick: u64) {
 /// Azalea's movement API is 8-directional (+ none), not a continuous
 /// vector, so we discretize the policy's continuous move_x/move_z output
 /// into the nearest of those 9 states.
+///
+/// The sim's `+x` is `(cos yaw, sin yaw)`, which is the player's *left* (at yaw
+/// 0 you look along +z with +x on your left), so a positive `move_x` is the A key.
+/// azalea before 0.17 walked the wrong way for `Left` / `Right`, so there it had to be
+/// the other way round.
 pub(crate) fn discretize_walk_direction(move_x: f64, move_z: f64) -> WalkDirection {
     const DEAD_ZONE: f64 = 0.25;
     let forward = move_z > DEAD_ZONE;
     let backward = move_z < -DEAD_ZONE;
-    let right = move_x > DEAD_ZONE;
-    let left = move_x < -DEAD_ZONE;
+    let left = move_x > DEAD_ZONE;
+    let right = move_x < -DEAD_ZONE;
 
     match (forward, backward, left, right) {
         (true, _, true, _) => WalkDirection::ForwardLeft,
@@ -1800,8 +1818,15 @@ mod tests {
             let (x, z) = world_to_yaw_frame(-sin_y * 3.0, cos_y * 3.0, sin_y, cos_y);
             assert!(x.abs() < 1e-9 && (z - 3.0).abs() < 1e-9, "ahead -> ({x}, {z})");
             let (x, z) = world_to_yaw_frame(cos_y * 3.0, sin_y * 3.0, sin_y, cos_y);
-            assert!((x - 3.0).abs() < 1e-9 && z.abs() < 1e-9, "right -> ({x}, {z})");
+            assert!((x - 3.0).abs() < 1e-9 && z.abs() < 1e-9, "left -> ({x}, {z})");
         }
+    }
+
+    #[test]
+    fn a_positive_move_x_is_the_players_left() {
+        assert_eq!(discretize_walk_direction(1.0, 0.0), WalkDirection::Left);
+        assert_eq!(discretize_walk_direction(-1.0, 1.0), WalkDirection::ForwardRight);
+        assert_eq!(discretize_walk_direction(0.2, -1.0), WalkDirection::Backward);
     }
 
     #[test]

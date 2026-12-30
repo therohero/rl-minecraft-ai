@@ -1,13 +1,9 @@
-mod blocks;
-mod discrete_voxel_shape;
 pub mod entity_collisions;
-mod mergers;
-mod shape;
 pub mod world_collisions;
 
 use std::{ops::Add, sync::LazyLock};
 
-use azalea_block::{BlockState, BlockTrait, fluid_state::FluidState};
+use azalea_block::{BlockState, fluid_state::FluidState};
 use azalea_core::{
     aabb::Aabb,
     direction::Axis,
@@ -18,18 +14,20 @@ use azalea_entity::{
     Attributes, Jumping, LookDirection, OnClimbable, Physics, PlayerAbilities, Pose, Position,
     metadata::Sprinting,
 };
+use azalea_physics_collision::{
+    BlockWithShape,
+    shape::{BLOCK_SHAPE, EMPTY_SHAPE, Shapes, VoxelShape, box_shape},
+};
 use azalea_registry::builtin::BlockKind;
-use azalea_world::{ChunkStorage, Instance};
+use azalea_world::{ChunkStorage, World};
 use bevy_ecs::{entity::Entity, world::Mut};
-pub use blocks::BlockWithShape;
-pub use discrete_voxel_shape::*;
 use entity_collisions::{CollidableEntityQuery, get_entity_collisions};
-pub use shape::*;
 use tracing::warn;
 
 use self::world_collisions::get_block_collisions;
 use crate::{
-    collision::entity_collisions::AabbQuery, local_player::PhysicsState, travel::no_collision,
+    client_movement::ClientMovementState, collision_impl::entity_collisions::AabbQuery,
+    travel::no_collision,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,13 +108,13 @@ fn collide(ctx: &MoveCtx, movement: Vec3) -> Vec3 {
 
 pub struct MoveCtx<'world, 'state, 'a, 'b> {
     pub mover_type: MoverType,
-    pub world: &'a Instance,
+    pub world: &'a World,
     pub position: Mut<'a, Position>,
     pub physics: &'a mut Physics,
     pub source_entity: Entity,
     pub aabb_query: &'a AabbQuery<'world, 'state, 'b>,
     pub collidable_entity_query: &'a CollidableEntityQuery<'world, 'state>,
-    pub physics_state: Option<&'a PhysicsState>,
+    pub physics_state: Option<&'a ClientMovementState>,
     pub attributes: &'a Attributes,
     pub abilities: Option<&'a PlayerAbilities>,
 
@@ -127,11 +125,9 @@ pub struct MoveCtx<'world, 'state, 'a, 'b> {
     pub jumping: Jumping,
 }
 
-/// Move an entity by a given delta, checking for collisions.
-///
-/// In Mojmap, this is `Entity.move`.
-/// The slowdown of the "stuck" block the entity's bounding box is inside, if
-/// any - currently just the cobweb's `(0.25, 0.05, 0.25)`.
+/// rl-minecraft-ai patch: the slowdown of the "stuck" block the entity's
+/// bounding box is inside, if any - currently just the cobweb's
+/// `(0.25, 0.05, 0.25)`.
 fn stuck_speed_multiplier(ctx: &MoveCtx) -> Option<Vec3> {
     // Vanilla checks the box shrunk by 1e-5 against each block it overlaps.
     const SHRINK: f64 = 1.0e-5;
@@ -152,6 +148,9 @@ fn stuck_speed_multiplier(ctx: &MoveCtx) -> Option<Vec3> {
     None
 }
 
+/// Move an entity by a given delta, checking for collisions.
+///
+/// In Mojmap, this is `Entity.move`.
 pub fn move_colliding(ctx: &mut MoveCtx, mut movement: Vec3) {
     // TODO: do all these
 
@@ -166,12 +165,11 @@ pub fn move_colliding(ctx: &mut MoveCtx, mut movement: Vec3) {
     //     }
     // }
 
-    // Vanilla: `stuckSpeedMultiplier` is set by a block's `entityInside` at
-    // the end of the previous move and consumed here. The position hasn't
-    // changed in between, so checking the box at the start of this move is
-    // equivalent. (azalea-bot patch: upstream leaves this as a TODO, which
-    // makes the client move at full speed inside a cobweb while the server
-    // slows it - GrimAC flags that as Simulation / AntiKB.)
+    // rl-minecraft-ai patch: vanilla's `stuckSpeedMultiplier` is set by a block's
+    // `entityInside` at the end of the previous move and consumed here. The
+    // position hasn't changed in between, so checking the box at the start of this
+    // move is equivalent. Upstream leaves it as a TODO, which makes the client move
+    // at full speed inside a cobweb while the server slows it (GrimAC flags that).
     if let Some(multiplier) = stuck_speed_multiplier(ctx) {
         movement = Vec3::new(
             movement.x * multiplier.x,
@@ -241,8 +239,8 @@ pub fn move_colliding(ctx: &mut MoveCtx, mut movement: Vec3) {
 
     if vertical_collision {
         // blockBelow.updateEntityAfterFallOn(this.level, this);
-        // the default implementation of updateEntityAfterFallOn sets the y movement to
-        // 0
+        // the default implementation of updateEntityAfterFallOn sets the y
+        // movement to 0
         physics.velocity.y = 0.;
     }
 
@@ -369,7 +367,7 @@ fn is_above_ground(ctx: &CanFallAtLeastCtx, max_up_step: f32) -> bool {
 
 pub struct CanFallAtLeastCtx<'world, 'state, 'a, 'b> {
     physics: &'a Physics,
-    world: &'a Instance,
+    world: &'a World,
     source_entity: Entity,
     aabb_query: &'a AabbQuery<'world, 'state, 'b>,
     collidable_entity_query: &'a CollidableEntityQuery<'world, 'state>,
@@ -408,7 +406,7 @@ fn can_fall_at_least(
 fn collide_bounding_box(
     movement: Vec3,
     entity_bounding_box: &Aabb,
-    world: &Instance,
+    world: &World,
     entity_collisions: &[VoxelShape],
 ) -> Vec3 {
     let mut collision_boxes: Vec<VoxelShape> = Vec::with_capacity(entity_collisions.len() + 1);
@@ -468,7 +466,7 @@ fn collide_with_shapes(
 
 /// Get the [`VoxelShape`] for the given fluid state.
 ///
-/// The instance and position are required so it can check if the block above is
+/// The world and position are required so it can check if the block above is
 /// also the same fluid type.
 pub fn fluid_shape(fluid: &FluidState, world: &ChunkStorage, pos: BlockPos) -> &'static VoxelShape {
     if fluid.amount == 9 {
@@ -523,12 +521,11 @@ pub fn legacy_blocks_motion(block: BlockState) -> bool {
 
 pub fn legacy_calculate_solid(block: BlockState) -> bool {
     // force_solid has to be checked before anything else
-    let block_trait = Box::<dyn BlockTrait>::from(block);
-    if let Some(solid) = block_trait.behavior().force_solid {
+    if let Some(solid) = block.behavior().force_solid {
         return solid;
     }
 
-    let shape = block.collision_shape();
+    let shape = block.base_collision_shape();
     if shape.is_empty() {
         return false;
     }

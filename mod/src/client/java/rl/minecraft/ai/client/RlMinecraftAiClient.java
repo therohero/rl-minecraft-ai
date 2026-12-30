@@ -2,18 +2,15 @@ package rl.minecraft.ai.client;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+import net.minecraft.resources.Identifier;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 
 import com.mojang.brigadier.arguments.StringArgumentType;
-
-import net.minecraft.util.Identifier;
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -56,12 +53,13 @@ public class RlMinecraftAiClient implements ClientModInitializer {
 
         // Per-frame: glide the aim rotation to the framerate (the per-tick
         // plan is doled out here) so turns don't step 20x/s.
-        HudRenderCallback.EVENT.register((ctx, tickCounter) -> controller.onRenderFrame());
+        HudElementRegistry.addFirst(Identifier.fromNamespaceAndPath(MOD_ID, "aim_glide"),
+            ctx -> controller.onRenderFrame());
 
         // Small on-screen mode / kit / target / latency readout while fighting.
         if (config.hudEnabled) {
             HudElementRegistry.addLast(
-                Identifier.of(MOD_ID, "fight_hud"), new FightHud(controller)::render);
+                Identifier.fromNamespaceAndPath(MOD_ID, "fight_hud"), new FightHud(controller)::render);
         }
 
         // Never keep mind-controlling a player across a disconnect.
@@ -69,38 +67,38 @@ public class RlMinecraftAiClient implements ClientModInitializer {
             controller.stop(t -> LOGGER.info("fight stopped: {}", t.getString())));
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) ->
-            dispatcher.register(ClientCommandManager.literal("fight")
+            dispatcher.register(ClientCommands.literal("fight")
                 .executes(ctx -> {
                     controller.start(false, false, ctx.getSource()::sendFeedback);
                     return 1;
                 })
-                .then(ClientCommandManager.literal("train")
+                .then(ClientCommands.literal("train")
                     .executes(ctx -> {
                         controller.start(true, false, ctx.getSource()::sendFeedback);
                         return 1;
                     })
-                    .then(ClientCommandManager.literal("practice").executes(ctx -> {
+                    .then(ClientCommands.literal("practice").executes(ctx -> {
                         controller.start(true, true, ctx.getSource()::sendFeedback);
                         return 1;
                     })))
-                .then(ClientCommandManager.literal("stop").executes(ctx -> {
+                .then(ClientCommands.literal("stop").executes(ctx -> {
                     controller.stop(ctx.getSource()::sendFeedback);
                     return 1;
                 }))
-                .then(ClientCommandManager.literal("status").executes(ctx -> {
+                .then(ClientCommands.literal("status").executes(ctx -> {
                     controller.status(ctx.getSource()::sendFeedback);
                     return 1;
                 }))
-                .then(ClientCommandManager.literal("stopfightingtoggle").executes(ctx -> {
+                .then(ClientCommands.literal("stopfightingtoggle").executes(ctx -> {
                     controller.toggleFightThroughDeath(ctx.getSource()::sendFeedback);
                     return 1;
                 }))
-                .then(ClientCommandManager.literal("target")
+                .then(ClientCommands.literal("target")
                     .executes(ctx -> {
                         controller.describeTarget(ctx.getSource()::sendFeedback);
                         return 1;
                     })
-                    .then(ClientCommandManager.argument("spec", StringArgumentType.greedyString())
+                    .then(ClientCommands.argument("spec", StringArgumentType.greedyString())
                         .executes(ctx -> {
                             controller.setTarget(StringArgumentType.getString(ctx, "spec"),
                                 ctx.getSource()::sendFeedback);

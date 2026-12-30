@@ -5,14 +5,15 @@ use azalea_protocol::packets::{
     Packet,
     game::{ClientboundGamePacket, ClientboundPlayerCombatKill, ServerboundGamePacket},
 };
-use azalea_registry::identifier::Identifier;
-use azalea_world::Instance;
+use azalea_world::{World, WorldName};
 use bevy_ecs::prelude::*;
 use parking_lot::RwLock;
 use tracing::{error, trace};
 use uuid::Uuid;
 
-use crate::{client::InGameState, connection::RawConnection, player::PlayerInfo};
+use crate::{
+    client::InGameState, connection::RawConnection, local_player::WorldHolder, player::PlayerInfo,
+};
 
 /// An event that's sent when we receive a packet.
 /// ```
@@ -54,26 +55,33 @@ impl SendGamePacketEvent {
 }
 
 pub fn handle_outgoing_packets_observer(
-    trigger: On<SendGamePacketEvent>,
-    mut query: Query<(&mut RawConnection, Option<&InGameState>)>,
+    e: On<SendGamePacketEvent>,
+    mut query: Query<(
+        &mut RawConnection,
+        Option<&WorldHolder>,
+        Option<&InGameState>,
+    )>,
 ) {
-    let event = trigger.event();
+    let packet = &e.packet;
+    let Ok((mut raw_conn, world, in_game_state)) = query.get_mut(e.sent_by) else {
+        trace!("Not sending game packet: {packet:?}");
+        return;
+    };
+    if in_game_state.is_none() {
+        error!("Tried to send a game packet {packet:?} while not in game state");
+        return;
+    }
 
-    if let Ok((mut raw_connection, in_game_state)) = query.get_mut(event.sent_by) {
-        if in_game_state.is_none() {
-            error!(
-                "Tried to send a game packet {:?} while not in game state",
-                event.packet
-            );
-            return;
-        }
-
-        trace!("Sending game packet: {:?}", event.packet);
-        if let Err(e) = raw_connection.write(event.packet.clone()) {
+    trace!("Sending game packet: {packet:?}");
+    let mut write_fn = |ctx: azalea_buf::Ctx| {
+        if let Err(e) = raw_conn.write(ctx, packet.clone()) {
             error!("Failed to send packet: {e}");
         }
+    };
+    if let Some(world) = world {
+        write_fn(azalea_buf::Ctx::new(&world.shared.read().registries));
     } else {
-        trace!("Not sending game packet: {:?}", event.packet);
+        write_fn(azalea_buf::Ctx::default());
     }
 }
 
@@ -114,7 +122,7 @@ pub struct DeathEvent {
 
 /// A KeepAlive packet is sent from the server to verify that the client is
 /// still connected.
-#[derive(Clone, Debug, Message)]
+#[derive(Clone, Debug, EntityEvent)]
 pub struct KeepAliveEvent {
     pub entity: Entity,
     /// The ID of the keepalive.
@@ -138,16 +146,18 @@ pub struct ResourcePackEvent {
     pub prompt: Option<FormattedText>,
 }
 
-/// An instance (aka world, dimension) was loaded by a client.
+/// A world instance (aka dimension) was loaded by a client.
 ///
-/// Since the instance is given to you as a weak reference, it won't be able to
-/// be `upgrade`d if all local players leave it.
+/// Since the world is given to you as a weak reference, it won't be able to be
+/// `upgrade`d if all local players unload it.
 #[derive(Clone, Debug, Message)]
-pub struct InstanceLoadedEvent {
+pub struct WorldLoadedEvent {
     pub entity: Entity,
-    pub name: Identifier,
-    pub instance: Weak<RwLock<Instance>>,
+    pub name: WorldName,
+    pub world: Weak<RwLock<World>>,
 }
+#[deprecated = "renamed to `WorldLoadedEvent`."]
+pub type InstanceLoadedEvent = WorldLoadedEvent;
 
 /// A Bevy trigger that's sent when our client receives a [`ClientboundPing`]
 /// packet in the game state.

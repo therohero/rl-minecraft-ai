@@ -1,9 +1,12 @@
 use std::time::{Duration, Instant};
 
 use azalea_auth::certs::{Certificates, FetchCertificatesError};
-use azalea_protocol::packets::game::{
-    ServerboundChatSessionUpdate,
-    s_chat_session_update::{ProfilePublicKeyData, RemoteChatSessionData},
+use azalea_protocol::{
+    account::Account,
+    packets::game::{
+        ServerboundChatSessionUpdate,
+        s_chat_session_update::{ProfilePublicKeyData, RemoteChatSessionData},
+    },
 };
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
@@ -12,8 +15,8 @@ use chrono::Utc;
 use tracing::{debug, error};
 use uuid::Uuid;
 
-use super::{chat, login::IsAuthenticated, packet::game::SendGamePacketEvent};
-use crate::{Account, InGameState};
+use super::{client_chat, login::IsAuthenticated, packet::game::SendGamePacketEvent};
+use crate::InGameState;
 
 pub struct ChatSigningPlugin;
 impl Plugin for ChatSigningPlugin {
@@ -26,7 +29,7 @@ impl Plugin for ChatSigningPlugin {
                 handle_queued_certs_to_send,
             )
                 .chain()
-                .before(chat::handler::handle_send_chat_kind_event),
+                .before(client_chat::handler::handle_send_chat_kind_event),
         );
     }
 }
@@ -70,7 +73,7 @@ pub fn poll_request_certs_task(
                     commands.entity(entity).insert(QueuedCertsToSend {
                         certs: certs.clone(),
                     });
-                    *account.certs.lock() = Some(certs);
+                    account.set_certs(certs);
                 }
                 Err(err) => {
                     error!("Error requesting certs: {err:?}. Retrying in an hour.");
@@ -108,12 +111,13 @@ pub fn request_certs_if_needed(
             continue;
         }
 
-        let certs = account.certs.lock();
-        let should_refresh = if let Some(certs) = &*certs {
-            // certs were already requested and we're waiting for them to refresh
+        let certs = account.certs();
+        let should_refresh = if let Some(certs) = certs {
+            // certs were already requested and we're waiting for them to
+            // refresh
 
-            // but maybe they weren't sent yet, in which case we still want to send the
-            // certs
+            // but maybe they weren't sent yet, in which case we still want to
+            // send the certs
             if chat_signing_session.is_none() {
                 true
             } else {
@@ -122,12 +126,10 @@ pub fn request_certs_if_needed(
         } else {
             true
         };
-        drop(certs);
 
-        if should_refresh && let Some(access_token) = &account.access_token {
+        if should_refresh && let Some(access_token) = account.access_token() {
             let task_pool = IoTaskPool::get();
 
-            let access_token = access_token.lock().clone();
             debug!("Started task to fetch certs");
             let task = task_pool.spawn(async_compat::Compat::new(async move {
                 azalea_auth::certs::fetch_certificates(&access_token).await

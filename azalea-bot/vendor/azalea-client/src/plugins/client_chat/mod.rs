@@ -14,8 +14,6 @@ use bevy_ecs::prelude::*;
 use handler::{SendChatKindEvent, handle_send_chat_kind_event};
 use uuid::Uuid;
 
-use crate::client::Client;
-
 pub struct ChatPlugin;
 impl Plugin for ChatPlugin {
     fn build(&self, app: &mut App) {
@@ -81,24 +79,33 @@ impl ChatPacket {
                     return (None, message);
                 }
 
-                // it's a system message, so we'll have to match the content with regex
+                // it's a system message, so we'll have to match the content
+                // with regex
 
-                // username surrounded by angle brackets (vanilla-like chat), and allow username
-                // prefixes like [Owner]
+                // username surrounded by angle brackets (vanilla-like chat),
+                // and allow username prefixes like [Owner]
                 if let Some(m) = regex!(r"^<(?:\[[^\]]+?\] )?(\w{1,16})> (.+)$").captures(&message)
                 {
                     return (Some(m[1].to_string()), m[2].to_string());
                 }
-                // username surrounded by square brackets (essentials whispers, vanilla-like
-                // /say), and allow username prefixes
+                // username surrounded by square brackets (essentials whispers,
+                // vanilla-like /say), and allow username
+                // prefixes
                 if let Some(m) =
                     regex!(r"^\[(?:\[[^\]]+?\] )?(\w{1,16})(?: -> me)?\] (.+)$").captures(&message)
                 {
                     return (Some(m[1].to_string()), m[2].to_string());
                 }
-                // username without angle brackets (2b2t whispers, vanilla-like whispers)
+                // username without angle brackets (2b2t whispers, vanilla-like
+                // whispers)
                 if let Some(m) =
                     regex!(r"^(\w{1,16}) whispers(?: to you)?: (.+)$").captures(&message)
+                {
+                    return (Some(m[1].to_string()), m[2].to_string());
+                }
+                // hypixel whispers
+                if let Some(m) =
+                    regex!(r"^From (?:\[[^\]]+\] )(\w{1,16}): (.+)$").captures(&message)
                 {
                     return (Some(m[1].to_string()), m[2].to_string());
                 }
@@ -112,8 +119,8 @@ impl ChatPacket {
                 p.body.content.clone(),
             ),
             ChatPacket::Disguised(p) => (
-                // disguised chat packets are basically the same as player chat packets but without
-                // the chat signing things
+                // disguised chat packets are basically the same as player chat
+                // packets but without the chat signing things
                 Some(p.chat_type.name.to_string()),
                 p.message.to_string(),
             ),
@@ -173,63 +180,21 @@ impl ChatPacket {
                 if p.overlay {
                     return false;
                 }
-                if regex!("^(-> me|[a-zA-Z_0-9]{1,16} whispers: )").is_match(&message) {
+                if regex!(r"^(-> me|\w{1,16} whispers: )").is_match(&message) {
+                    return true;
+                }
+                // hypixel
+                if regex!(r"^From (?:\[[^\]]+\] )?\w{1,16}: ").is_match(&message) {
                     return true;
                 }
 
                 false
             }
             _ => match self.message() {
-                FormattedText::Text(_) => false,
                 FormattedText::Translatable(t) => t.key == "commands.message.display.incoming",
+                _ => false,
             },
         }
-    }
-}
-
-impl Client {
-    /// Send a chat message to the server.
-    ///
-    /// This only sends the chat packet and not the command packet, which means
-    /// on some servers you can use this to send chat messages that start
-    /// with a `/`. The [`Client::chat`] function handles checking whether
-    /// the message is a command and using the proper packet for you, so you
-    /// should use that instead.
-    pub fn write_chat_packet(&self, message: &str) {
-        self.ecs.lock().write_message(SendChatKindEvent {
-            entity: self.entity,
-            content: message.to_owned(),
-            kind: ChatKind::Message,
-        });
-    }
-
-    /// Send a command packet to the server. The `command` argument should not
-    /// include the slash at the front.
-    ///
-    /// You can also just use [`Client::chat`] and start your message with a `/`
-    /// to send a command.
-    pub fn write_command_packet(&self, command: &str) {
-        self.ecs.lock().write_message(SendChatKindEvent {
-            entity: self.entity,
-            content: command.to_owned(),
-            kind: ChatKind::Command,
-        });
-    }
-
-    /// Send a message in chat.
-    ///
-    /// ```rust,no_run
-    /// # use azalea_client::Client;
-    /// # async fn example(bot: Client) -> anyhow::Result<()> {
-    /// bot.chat("Hello, world!");
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn chat(&self, content: impl Into<String>) {
-        self.ecs.lock().write_message(SendChatEvent {
-            entity: self.entity,
-            content: content.into(),
-        });
     }
 }
 

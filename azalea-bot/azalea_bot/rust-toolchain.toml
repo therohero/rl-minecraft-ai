@@ -1,4 +1,4 @@
-# azalea needs nightly, but azalea-entity 0.15 fails to compile on newer ones
-# (E0284 / a rustc panic), so stay on one it is known to build with.
+# azalea needs nightly Rust. Pinned so a new nightly can't break the build; this one
+# is from the day before the azalea commit in Cargo.toml.
 [toolchain]
-channel = "nightly-2025-09-15"
+channel = "nightly-2026-12-28"

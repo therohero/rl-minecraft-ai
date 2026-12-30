@@ -46,13 +46,13 @@ use azalea::entity::metadata::AbstractLivingUsingItem;
 use azalea::entity::{LookDirection, Physics, Position};
 use azalea::interact::pick::pick_block;
 use azalea::physics::collision::BlockWithShape;
-use azalea::world::Instance;
+use azalea::world::World;
 use azalea::{BlockPos, SprintDirection, WalkDirection};
 use log::info;
 
 use crate::{
-    discretize_walk_direction, is_minable_placed_block, nearest_player_entities,
-    sprint_direction_for, Action, State,
+    component_of, discretize_walk_direction, is_minable_placed_block, nearest_player_entities,
+    own_component, sprint_direction_for, Action, State,
 };
 
 /// Vanilla eye height (standing) - the crosshair ray starts here.
@@ -104,10 +104,8 @@ pub(crate) struct GuardConfig {
     /// if GrimAC's Reach check flags, set 0.35.
     pub reach_margin: f64,
     /// Allow diagonal walk directions (`ForwardLeft`, ...). On by default:
-    /// policies are trained with them and fight much worse without. Constant
-    /// diagonal input makes GrimAC's Simulation check flag, so turn this off
-    /// there; the guard then collapses a diagonal to its dominant axis. See
-    /// [`cardinal_walk`].
+    /// policies are trained with them and fight much worse without. Off, the
+    /// guard collapses a diagonal to its dominant axis. See [`cardinal_walk`].
     pub allow_diagonal: bool,
     /// Block-interaction reach for mining a placed block (`uhc` kit) and for
     /// item placement (blocks). Mirrors `sim/src/config.rs::CombatConfig`'s
@@ -115,7 +113,7 @@ pub(crate) struct GuardConfig {
     /// range, distinct from melee `reach`.
     pub mine_reach: f64,
     /// Hitbox inflation for the crosshair test (blocks) - 0 like vanilla
-    /// 1.21.11 (`AttackRange` hitbox margin of a normal weapon).
+    /// (`AttackRange` hitbox margin of a normal weapon).
     pub hitbox_expansion: f64,
     /// Require an unobstructed line of sight to the target before attacking.
     pub require_line_of_sight: bool,
@@ -220,10 +218,10 @@ fn cardinal_walk(move_x: f64, move_z: f64) -> WalkDirection {
     let fb_wins = move_z.abs() >= move_x.abs();
     match discretize_walk_direction(move_x, move_z) {
         ForwardLeft | ForwardRight => {
-            if fb_wins { Forward } else if move_x < 0.0 { Left } else { Right }
+            if fb_wins { Forward } else if move_x > 0.0 { Left } else { Right }
         }
         BackwardLeft | BackwardRight => {
-            if fb_wins { Backward } else if move_x < 0.0 { Left } else { Right }
+            if fb_wins { Backward } else if move_x > 0.0 { Left } else { Right }
         }
         other => other,
     }
@@ -371,12 +369,11 @@ impl Guard {
             cardinal_walk(raw.move_x, raw.move_z)
         };
         // The server's own view of whether an item is in use (drawing a
-        // bow, eating). azalea 0.15 doesn't model the 0.2x movement
+        // bow, eating). azalea doesn't model the 0.2x movement
         // slowdown that comes with it (`local_player_ai_step` has a
         // `TODO: using items`), so moving at all while it's set is what
         // GrimAC's NoSlow / Simulation checks flag.
-        let server_using_item = bot
-            .get_component::<AbstractLivingUsingItem>()
+        let server_using_item = own_component::<AbstractLivingUsingItem>(bot)
             .map(|u| u.0)
             .unwrap_or(false);
         let using_item = (raw.use_item && !raw.attack) || server_using_item;
@@ -476,11 +473,11 @@ impl Guard {
     /// stale `HitResultComponent`), the same way `resolve_attack` raycasts
     /// entities against it rather than relying on stale ECS state.
     fn resolve_mine_target(&self, bot: &azalea::Client, yaw: f64, pitch: f64) -> Option<BlockPos> {
-        let self_pos = bot.get_component::<Position>()?;
+        let self_pos = own_component::<Position>(bot)?;
         let eye = azalea::Vec3::new(self_pos.x, self_pos.y + EYE_HEIGHT, self_pos.z);
         let look = LookDirection::new(yaw.to_degrees() as f32, pitch.to_degrees() as f32);
 
-        let world = bot.world();
+        let world = bot.world().ok()?;
         let world = world.read();
         let hit = pick_block(look, eye, &world.chunks, self.cfg.mine_reach);
         if hit.miss {
@@ -550,8 +547,7 @@ impl Guard {
         if !raw.sprint {
             return None;
         }
-        let food = bot
-            .get_component::<azalea::local_player::Hunger>()
+        let food = own_component::<azalea::local_player::Hunger>(bot)
             .map(|h| h.food as f64)
             .unwrap_or(20.0);
         let legal = self.cfg.disabled
@@ -574,7 +570,7 @@ impl Guard {
         if self.cfg.disabled {
             return true;
         }
-        let on_ground = bot.get_component::<Physics>().map(|p| p.on_ground()).unwrap_or(false);
+        let on_ground = own_component::<Physics>(bot).map(|p| p.on_ground()).unwrap_or(false);
         if !on_ground {
             self.suppressed_jumps += 1;
         }
@@ -615,7 +611,7 @@ impl Guard {
             return None;
         }
 
-        let self_pos = bot.get_component::<Position>()?;
+        let self_pos = own_component::<Position>(bot)?;
         let eye = [self_pos.x, self_pos.y + EYE_HEIGHT, self_pos.z];
         let dir = look_direction(yaw, pitch);
 
@@ -623,7 +619,7 @@ impl Guard {
         let candidates: Vec<(Entity, [f64; 3])> = nearest_player_entities(bot, state)
             .into_iter()
             .filter_map(|e| {
-                let p = bot.get_entity_component::<Position>(e)?;
+                let p = component_of::<Position>(bot, e)?;
                 Some((e, [p.x, p.y, p.z]))
             })
             .collect();
@@ -632,7 +628,7 @@ impl Guard {
             return None;
         }
 
-        let world = bot.world();
+        let world = bot.world().ok()?;
         let world = world.read();
         let exp = self.cfg.hitbox_expansion;
 
@@ -787,7 +783,7 @@ fn ray_aabb(origin: [f64; 3], dir: [f64; 3], min: [f64; 3], max: [f64; 3]) -> Op
 /// between the eye and distance `max_t` along `dir` (unit)? Ignores the
 /// voxel the eye sits in. Only full cubes block sight, matching the sim's
 /// "full blocks only" world.
-fn segment_hits_block(world: &Instance, origin: [f64; 3], dir: [f64; 3], max_t: f64) -> bool {
+fn segment_hits_block(world: &World, origin: [f64; 3], dir: [f64; 3], max_t: f64) -> bool {
     let mut cell = [
         origin[0].floor() as i32,
         origin[1].floor() as i32,
@@ -843,8 +839,8 @@ mod tests {
     #[test]
     fn diagonals_collapse_to_the_dominant_axis() {
         assert!(matches!(cardinal_walk(-0.4, 0.9), WalkDirection::Forward));
-        assert!(matches!(cardinal_walk(-0.9, 0.4), WalkDirection::Left));
-        assert!(matches!(cardinal_walk(0.9, -0.4), WalkDirection::Right));
+        assert!(matches!(cardinal_walk(-0.9, 0.4), WalkDirection::Right));
+        assert!(matches!(cardinal_walk(0.9, -0.4), WalkDirection::Left));
         assert!(matches!(cardinal_walk(0.4, -0.9), WalkDirection::Backward));
         assert!(matches!(cardinal_walk(0.6, 0.6), WalkDirection::Forward), "tie: forward/back wins");
         assert!(matches!(cardinal_walk(0.0, 0.0), WalkDirection::None));

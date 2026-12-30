@@ -1,12 +1,11 @@
 package rl.minecraft.ai.client.combat;
 
-import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.client.world.ClientWorld;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Box;
-
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.AABB;
 import rl.minecraft.ai.client.RlConfig;
 
 /**
@@ -33,7 +32,7 @@ public final class TargetLock {
     private Kind kind = Kind.PASSIVE;
     private String name;
     private int entityId = -1;
-    private Box region;
+    private AABB region;
     private BlockPos regionCorner;
 
     public Kind kind() {
@@ -72,7 +71,7 @@ public final class TargetLock {
             regionCorner = p;
             return false;
         }
-        region = new Box(regionCorner).union(new Box(p)).expand(1.0);
+        region = new AABB(regionCorner).minmax(new AABB(p)).inflate(1.0);
         regionCorner = null;
         kind = Kind.REGION;
         entityId = -1;
@@ -95,13 +94,13 @@ public final class TargetLock {
      * The player to fight this tick, or {@code null}. {@code attacker} is
      * whoever last damaged us (only used in {@link Kind#PASSIVE}).
      */
-    public PlayerEntity resolve(ClientWorld world, ClientPlayerEntity self, RlConfig cfg, PlayerEntity attacker) {
+    public Player resolve(ClientLevel world, LocalPlayer self, RlConfig cfg, Player attacker) {
         return switch (kind) {
             case PASSIVE -> TargetSelector.targetable(self, attacker) ? attacker : null;
             case NAME -> TargetSelector.byName(world, self, name);
             case ENTITY -> {
-                Entity e = world.getEntityById(entityId);
-                yield TargetSelector.targetable(self, e) ? (PlayerEntity) e : null;
+                Entity e = world.getEntity(entityId);
+                yield TargetSelector.targetable(self, e) ? (Player) e : null;
             }
             case REGION -> TargetSelector.nearestInBox(world, self, region);
             case AUTO -> TargetSelector.nearest(world, self, cfg.engageRange);
@@ -118,7 +117,7 @@ public final class TargetLock {
         };
     }
 
-    private static String fmt(Box b) {
+    private static String fmt(AABB b) {
         return String.format("[%.0f,%.0f,%.0f]..[%.0f,%.0f,%.0f]",
             b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ);
     }

@@ -1,13 +1,12 @@
 package rl.minecraft.ai.client.combat;
 
-import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.util.math.MathHelper;
-
 import rl.minecraft.ai.client.RlConfig;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Random;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.util.Mth;
 
 /**
  * Per-fight "personal anticheat" between the policy's raw action and the real
@@ -107,7 +106,7 @@ public final class ClientGuard {
     public ClientGuard(RlConfig cfg, double mouseSensitivity, long tremorSeed) {
         this.cfg = cfg;
         this.rng = new Random(tremorSeed);
-        double s = MathHelper.clamp(mouseSensitivity, 0.0, 1.0);
+        double s = Math.clamp(mouseSensitivity, 0.0, 1.0);
         double d = s * 0.6 + 0.2;
         this.sensFactor = d * d * d * 8.0;
         this.quantum = this.sensFactor * 0.15;
@@ -125,7 +124,7 @@ public final class ClientGuard {
      * previous tick's plan are flushed onto {@code self} first, so every
      * tick's rotation lands in full before its movement packet.
      */
-    public void planLook(ClientPlayerEntity self, double rawYawDeltaDeg, double rawPitchDeltaDeg) {
+    public void planLook(LocalPlayer self, double rawYawDeltaDeg, double rawPitchDeltaDeg) {
         flushPlan(self);
         lastRawYawDeg = rawYawDeltaDeg;
         lastRawPitchDeg = rawPitchDeltaDeg;
@@ -175,32 +174,32 @@ public final class ClientGuard {
      * plan proportional to how far through the tick we are, so the camera
      * moves smoothly at the framerate rather than in one lump per tick.
      */
-    public void applyFrame(ClientPlayerEntity self) {
+    public void applyFrame(LocalPlayer self) {
         double p = clamp01((System.nanoTime() - planStartNanos) / TICK_NANOS);
         step(self, Math.round(planCountsX * p), Math.round(planCountsY * p));
     }
 
-    private void flushPlan(ClientPlayerEntity self) {
+    private void flushPlan(LocalPlayer self) {
         step(self, planCountsX, planCountsY);
     }
 
-    private void step(ClientPlayerEntity self, long wantX, long wantY) {
+    private void step(LocalPlayer self, long wantX, long wantY) {
         long dx = wantX - appliedCountsX;
         long dy = wantY - appliedCountsY;
         if (dx == 0 && dy == 0) return;
 
         // clamp pitch the way vanilla does, in counts.
-        double targetPitch = self.getPitch() + dy * quantum;
-        if (targetPitch > 90.0) dy = (long) ((90.0 - self.getPitch()) / quantum);
-        else if (targetPitch < -90.0) dy = (long) ((-90.0 - self.getPitch()) / quantum);
+        double targetPitch = self.getXRot() + dy * quantum;
+        if (targetPitch > 90.0) dy = (long) ((90.0 - self.getXRot()) / quantum);
+        else if (targetPitch < -90.0) dy = (long) ((-90.0 - self.getXRot()) / quantum);
 
-        self.lastYaw = self.getYaw();
-        self.lastPitch = self.getPitch();
+        self.yRotO = self.getYRot();
+        self.xRotO = self.getXRot();
         // changeLookDirection multiplies by 0.15 only; pre-scale by the
         // sensitivity factor so the total is counts * quantum.
-        self.changeLookDirection(dx * sensFactor, dy * sensFactor);
-        self.setHeadYaw(self.getYaw());
-        self.setBodyYaw(self.getYaw());
+        self.turn(dx * sensFactor, dy * sensFactor);
+        self.setYHeadRot(self.getYRot());
+        self.setYBodyRot(self.getYRot());
 
         appliedCountsX += dx;
         appliedCountsY += dy;

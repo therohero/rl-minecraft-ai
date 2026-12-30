@@ -1,16 +1,16 @@
 package rl.minecraft.ai.client.obs;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.client.option.KeyBinding;
-import net.minecraft.entity.Entity;
-import net.minecraft.screen.slot.SlotActionType;
-import net.minecraft.util.Hand;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.hit.HitResult;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.RaycastContext;
-
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.protocol.game.ServerboundPunchPacket;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import rl.minecraft.ai.client.RlConfig;
 import rl.minecraft.ai.client.combat.ClientGuard;
 import rl.minecraft.ai.client.combat.KitItem;
@@ -41,9 +41,9 @@ public final class ActionApplier {
      * caller folds that into the reconstructed {@code self_swap_lockout}
      * observation timer, mirroring the modern input-order lock-out.
      */
-    public static boolean apply(MinecraftClient client, Action a, Entity target, RlConfig cfg,
+    public static boolean apply(Minecraft client, Action a, Entity target, RlConfig cfg,
                                  ClientGuard guard, long tick) {
-        ClientPlayerEntity self = client.player;
+        LocalPlayer self = client.player;
         if (self == null) return false;
 
         // --- look: plan this tick's virtual-mouse turn (applied per-frame by the guard) ---
@@ -52,19 +52,20 @@ public final class ActionApplier {
         // --- movement keys ---
         boolean forward = a.moveZ() > MOVE_DEAD_ZONE;
         boolean back = a.moveZ() < -MOVE_DEAD_ZONE;
-        boolean right = a.moveX() > MOVE_DEAD_ZONE;
-        boolean left = a.moveX() < -MOVE_DEAD_ZONE;
-        press(client.options.forwardKey, forward);
-        press(client.options.backKey, back);
-        press(client.options.leftKey, left);
-        press(client.options.rightKey, right);
-        press(client.options.jumpKey, a.jump());
+        // The sim's +x is (cos yaw, sin yaw), which is the player's left.
+        boolean left = a.moveX() > MOVE_DEAD_ZONE;
+        boolean right = a.moveX() < -MOVE_DEAD_ZONE;
+        press(client.options.keyUp, forward);
+        press(client.options.keyDown, back);
+        press(client.options.keyLeft, left);
+        press(client.options.keyRight, right);
+        press(client.options.keyJump, a.jump());
         boolean sneak = guard.resolveSneak(a.sneak());
-        press(client.options.sneakKey, sneak);
+        press(client.options.keyShift, sneak);
 
         boolean canSprint = a.sprint() && forward && !sneak
-            && self.getHungerManager().getFoodLevel() > 6;
-        press(client.options.sprintKey, canSprint);
+            && self.getFoodData().getFoodLevel() > 6;
+        press(client.options.keySprint, canSprint);
         self.setSprinting(canSprint);
 
         // --- hotbar selection (including a buried-item swap) ---
@@ -72,27 +73,30 @@ public final class ActionApplier {
 
         // --- attack vs use (mutually exclusive, like the sim) ---
         boolean attacked = false;
-        if (a.attack() && target != null && client.interactionManager != null && guard.aimSettled()) {
-            if (self.getAttackCooldownProgress(0.5f) >= 1.0f
+        if (a.attack() && target != null && client.gameMode != null && guard.aimSettled()) {
+            if (self.getAttackStrengthScale(0.5f) >= 1.0f
                 && crosshairOn(client, self, target, cfg)
                 && guard.tryAttack()) {
-                client.interactionManager.attackEntity(self, target);
-                self.swingHand(Hand.MAIN_HAND);
+                client.gameMode.attack(self, target);
+                // Vanilla's order (Minecraft.startAttack): the swing is drawn here
+                // and the server is told with a packet of its own.
+                self.swing(InteractionHand.MAIN_HAND, self.getMainHandItem().getAttackAnimation(), false);
+                self.connection.send(ServerboundPunchPacket.INSTANCE);
                 attacked = true;
             }
         }
-        press(client.options.attackKey, false);
-        press(client.options.useKey, !attacked && a.useItem());
+        press(client.options.keyAttack, false);
+        press(client.options.keyUse, !attacked && a.useItem());
         return hotbarChanged;
     }
 
     /** Release every input the mod drives - call when the controller stops. */
-    public static void releaseAll(MinecraftClient client) {
+    public static void releaseAll(Minecraft client) {
         if (client.options == null) return;
-        for (KeyBinding k : new KeyBinding[] {
-            client.options.forwardKey, client.options.backKey, client.options.leftKey,
-            client.options.rightKey, client.options.jumpKey, client.options.sneakKey,
-            client.options.sprintKey, client.options.attackKey, client.options.useKey
+        for (KeyMapping k : new KeyMapping[] {
+            client.options.keyUp, client.options.keyDown, client.options.keyLeft,
+            client.options.keyRight, client.options.keyJump, client.options.keyShift,
+            client.options.keySprint, client.options.keyAttack, client.options.keyUse
         }) {
             press(k, false);
         }
@@ -109,7 +113,7 @@ public final class ActionApplier {
      * other container screen is open). Returns whether the held item's
      * identity changed this tick.
      */
-    private static boolean applyHeldSlot(MinecraftClient client, ClientPlayerEntity self, int heldSlot,
+    private static boolean applyHeldSlot(Minecraft client, LocalPlayer self, int heldSlot,
                                           ClientGuard guard, long tick) {
         int hotbarSlots = 9;
         if (heldSlot < 0) return false;
@@ -126,7 +130,7 @@ public final class ActionApplier {
         KitItem want = KitItem.values()[wantId];
 
         for (int i = 0; i < hotbarSlots; i++) {
-            if (KitItem.of(inv.getStack(i)) == want) {
+            if (KitItem.of(inv.getItem(i)) == want) {
                 if (selectedBefore != i) inv.setSelectedSlot(i);
                 return selectedBefore != i;
             }
@@ -136,14 +140,14 @@ public final class ActionApplier {
         // hotbar slot via the player's own (always-open, syncId 0) screen
         // handler - the same trick a vanilla client uses to drag an item
         // onto a number key, just without an InventoryScreen actually shown.
-        if (self.currentScreenHandler != self.playerScreenHandler) return false; // some other GUI is open
+        if (self.containerMenu != self.inventoryMenu) return false; // some other GUI is open
         if (!guard.tryHotkeySwap(tick)) return false;
         // Main-inventory PlayerInventory indices (9..36) line up 1:1 with
         // PlayerScreenHandler slot ids; the hotbar range was already checked above.
         for (int i = hotbarSlots; i < MAIN_INVENTORY_SLOTS; i++) {
-            if (KitItem.of(inv.getStack(i)) != want) continue;
-            client.interactionManager.clickSlot(self.playerScreenHandler.syncId, i,
-                selectedBefore, SlotActionType.SWAP, self);
+            if (KitItem.of(inv.getItem(i)) != want) continue;
+            client.gameMode.handleContainerInput(self.inventoryMenu.containerId, i,
+                selectedBefore, ContainerInput.SWAP, self);
             return true;
         }
         return false;
@@ -153,20 +157,20 @@ public final class ActionApplier {
      * The vanilla (and sim) hit rule: the view ray has to enter the target's
      * hitbox within reach of our eyes, with no block in the way first.
      */
-    private static boolean crosshairOn(MinecraftClient client, ClientPlayerEntity self, Entity target,
+    private static boolean crosshairOn(Minecraft client, LocalPlayer self, Entity target,
                                        RlConfig cfg) {
-        Vec3d eye = self.getEyePos();
-        Vec3d end = eye.add(self.getRotationVec(1.0f).multiply(cfg.reach));
-        Vec3d hit = target.getBoundingBox().contains(eye) ? eye
-            : target.getBoundingBox().raycast(eye, end).orElse(null);
+        Vec3 eye = self.getEyePosition();
+        Vec3 end = eye.add(self.getViewVector(1.0f).scale(cfg.reach));
+        Vec3 hit = target.getBoundingBox().contains(eye) ? eye
+            : target.getBoundingBox().clip(eye, end).orElse(null);
         if (hit == null) return false;
-        if (!cfg.requireLineOfSight || client.world == null) return true;
-        BlockHitResult block = client.world.raycast(new RaycastContext(
-            eye, hit, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, self));
+        if (!cfg.requireLineOfSight || client.level == null) return true;
+        BlockHitResult block = client.level.clip(new ClipContext(
+            eye, hit, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, self));
         return block.getType() == HitResult.Type.MISS;
     }
 
-    private static void press(KeyBinding key, boolean pressed) {
-        if (key != null) key.setPressed(pressed);
+    private static void press(KeyMapping key, boolean pressed) {
+        if (key != null) key.setDown(pressed);
     }
 }

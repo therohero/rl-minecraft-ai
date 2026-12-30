@@ -19,7 +19,7 @@ jobs:
       # for why it is pinned).
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly-2025-09-15
+          toolchain: nightly-2026-12-28
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -71,6 +71,6 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
       - uses: gradle/actions/setup-gradle@v4
       - run: cd mod && ./gradlew build --no-daemon --stacktrace

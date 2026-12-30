@@ -1,16 +1,14 @@
 package rl.minecraft.ai.client.hud;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.DrawContext;
-import net.minecraft.client.render.RenderTickCounter;
-import net.minecraft.text.Text;
-import net.minecraft.util.Formatting;
-
 import rl.minecraft.ai.client.combat.FightController;
 import rl.minecraft.ai.client.net.InferenceClient;
 
 import java.util.ArrayList;
 import java.util.List;
+import net.minecraft.ChatFormatting;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.network.chat.Component;
 
 /**
  * A small top-left readout shown while {@code /fight} is active: mode
@@ -36,18 +34,18 @@ public final class FightHud {
     }
 
     /** Fabric {@code HudElement} entrypoint. */
-    public void render(DrawContext ctx, RenderTickCounter tickCounter) {
+    public void render(GuiGraphicsExtractor ctx) {
         FightController.Mode mode = controller.mode();
         if (mode == FightController.Mode.IDLE) return;
 
-        MinecraftClient mc = MinecraftClient.getInstance();
-        if (mc.player == null || mc.options.hudHidden) return;
-        if (mc.inGameHud.getDebugHud().shouldShowDebugHud()) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.gui.hud.isHidden()) return;
+        if (mc.gui.hud.getDebugOverlay().showDebugScreen()) return;
 
         boolean training = mode == FightController.Mode.TRAINING;
-        List<Text> lines = new ArrayList<>(5);
-        lines.add(Text.literal(training ? "● RL TRAIN" : "● RL FIGHT")
-            .formatted(training ? Formatting.LIGHT_PURPLE : Formatting.GREEN));
+        List<Component> lines = new ArrayList<>(5);
+        lines.add(Component.literal(training ? "● RL TRAIN" : "● RL FIGHT")
+            .withStyle(training ? ChatFormatting.LIGHT_PURPLE : ChatFormatting.GREEN));
         lines.add(kv("kit", controller.kitId()));
         String target = controller.targetLabel();
         lines.add(kv("target", target == null ? "none" : target));
@@ -58,8 +56,8 @@ public final class FightHud {
         }
 
         int textW = 0;
-        for (Text line : lines) textW = Math.max(textW, mc.textRenderer.getWidth(line));
-        int lineH = mc.textRenderer.fontHeight + LINE_GAP;
+        for (Component line : lines) textW = Math.max(textW, mc.font.width(line));
+        int lineH = mc.font.lineHeight + LINE_GAP;
         int panelW = textW + PAD * 2;
         int panelH = lineH * lines.size() - LINE_GAP + PAD * 2;
 
@@ -67,32 +65,32 @@ public final class FightHud {
         int y = MARGIN;
         ctx.fill(x, y, x + panelW, y + panelH, PANEL_ARGB);
         int ty = y + PAD;
-        for (Text line : lines) {
-            ctx.drawTextWithShadow(mc.textRenderer, line, x + PAD, ty, TEXT_ARGB);
+        for (Component line : lines) {
+            ctx.text(mc.font, line, x + PAD, ty, TEXT_ARGB);
             ty += lineH;
         }
     }
 
-    private static Text kv(String key, String value) {
-        return Text.literal(key + " ").formatted(Formatting.GRAY)
-            .append(Text.literal(value).formatted(Formatting.WHITE));
+    private static Component kv(String key, String value) {
+        return Component.literal(key + " ").withStyle(ChatFormatting.GRAY)
+            .append(Component.literal(value).withStyle(ChatFormatting.WHITE));
     }
 
-    private static Text serverLine(InferenceClient inference) {
+    private static Component serverLine(InferenceClient inference) {
         if (inference == null) return kv("server", "-");
         if (!inference.seenServer()) {
             String err = inference.lastError();
             String what = (err == null || err.isEmpty()) ? "connecting…" : "unreachable";
-            return Text.literal("server ").formatted(Formatting.GRAY)
-                .append(Text.literal(what).formatted(Formatting.RED));
+            return Component.literal("server ").withStyle(ChatFormatting.GRAY)
+                .append(Component.literal(what).withStyle(ChatFormatting.RED));
         }
         double ms = inference.latencyMs();
         if (ms < 0) {
-            return Text.literal("server ").formatted(Formatting.GRAY)
-                .append(Text.literal("ok").formatted(Formatting.GREEN));
+            return Component.literal("server ").withStyle(ChatFormatting.GRAY)
+                .append(Component.literal("ok").withStyle(ChatFormatting.GREEN));
         }
-        Formatting colour = ms < 40 ? Formatting.GREEN : ms < 90 ? Formatting.YELLOW : Formatting.RED;
-        return Text.literal("server ").formatted(Formatting.GRAY)
-            .append(Text.literal(String.format("%.0fms", ms)).formatted(colour));
+        ChatFormatting colour = ms < 40 ? ChatFormatting.GREEN : ms < 90 ? ChatFormatting.YELLOW : ChatFormatting.RED;
+        return Component.literal("server ").withStyle(ChatFormatting.GRAY)
+            .append(Component.literal(String.format("%.0fms", ms)).withStyle(colour));
     }
 }

@@ -1,15 +1,14 @@
 #![doc = include_str!("../README.md")]
-#![feature(trait_alias)]
 
+pub mod client_movement;
 pub mod clip;
-pub mod collision;
+pub mod collision_impl;
 pub mod fluids;
-pub mod local_player;
 pub mod travel;
 
 use std::collections::HashSet;
 
-use azalea_block::{BlockState, BlockTrait, fluid_state::FluidState, properties};
+use azalea_block::{BlockState, fluid_state::FluidState, properties};
 use azalea_core::{
     math,
     position::{BlockPos, Vec3},
@@ -20,14 +19,45 @@ use azalea_entity::{
     LookDirection, OnClimbable, Physics, Pose, Position, dimensions::EntityDimensions,
     metadata::Sprinting, move_relative,
 };
+use azalea_physics_collision::{
+    BlockWithShape,
+    shape::{BLOCK_SHAPE, VoxelShape},
+};
 use azalea_registry::builtin::{BlockKind, EntityKind, MobEffect};
-use azalea_world::{Instance, InstanceContainer, InstanceName};
+use azalea_world::{World, WorldName, Worlds};
 use bevy_app::{App, Plugin, Update};
 use bevy_ecs::prelude::*;
 use clip::box_traverse_blocks;
-use collision::{BLOCK_SHAPE, BlockWithShape, VoxelShape, move_colliding};
 
-use crate::collision::{MoveCtx, entity_collisions::update_last_bounding_box};
+use crate::{
+    client_movement::ClientMovementState,
+    collision_impl::{MoveCtx, entity_collisions::update_last_bounding_box, move_colliding},
+};
+
+// pub use azalea_physics_collision as collision;
+pub mod collision {
+    pub use azalea_physics_collision::*;
+
+    #[doc(hidden)]
+    #[deprecated = "moved to `collision_impl::world_collisions`."]
+    pub mod world_collisions {
+        use std::collections::HashSet;
+
+        use azalea_core::{aabb::Aabb, position::ChunkPos};
+        use azalea_world::World;
+        use bevy_ecs::entity::Entity;
+
+        pub fn for_entities_in_chunks_colliding_with(
+            world: &World,
+            aabb: &Aabb,
+            consumer: impl FnMut(ChunkPos, &HashSet<Entity>),
+        ) {
+            crate::collision_impl::world_collisions::for_entities_in_chunks_colliding_with(
+                world, aabb, consumer,
+            );
+        }
+    }
+}
 
 /// A Bevy [`SystemSet`] for running physics that makes entities do things.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, SystemSet)]
@@ -71,12 +101,13 @@ pub fn ai_step(
             &LookDirection,
             &Sprinting,
             &ActiveEffects,
-            &InstanceName,
+            &WorldName,
             &EntityKindComponent,
+            &ClientMovementState,
         ),
         (With<LocalEntity>, With<HasClientLoaded>),
     >,
-    instance_container: Res<InstanceContainer>,
+    worlds: Res<Worlds>,
 ) {
     for (
         mut physics,
@@ -85,14 +116,15 @@ pub fn ai_step(
         look_direction,
         sprinting,
         active_effects,
-        instance_name,
+        world_name,
         entity_kind,
+        client_movement,
     ) in &mut query
     {
         let is_player = **entity_kind == EntityKind::Player;
 
-        // vanilla does movement interpolation here, doesn't really matter much for a
-        // bot though
+        // vanilla does movement interpolation here, doesn't really matter much
+        // for a bot though
 
         if physics.no_jump_delay > 0 {
             physics.no_jump_delay -= 1;
@@ -123,6 +155,10 @@ pub fn ai_step(
             physics.z_acceleration *= 0.98;
         }
 
+        if client_movement.trying_to_crouch && physics.is_in_water() {
+            go_down_in_water(&mut physics);
+        }
+
         if jumping == Some(&Jumping(true)) {
             let fluid_height = if physics.is_in_lava() {
                 physics.lava_fluid_height
@@ -147,8 +183,8 @@ pub fn ai_step(
                             *position,
                             *look_direction,
                             *sprinting,
-                            instance_name,
-                            &instance_container,
+                            world_name,
+                            &worlds,
                             active_effects,
                         );
                         physics.no_jump_delay = 10;
@@ -169,20 +205,24 @@ pub fn ai_step(
 }
 
 fn jump_in_liquid(physics: &mut Physics) {
-    physics.velocity.y += 0.04;
+    physics.velocity.y += 0.04f32 as f64;
+}
+
+fn go_down_in_water(physics: &mut Physics) {
+    physics.velocity.y -= 0.04f32 as f64;
 }
 
 // in minecraft, this is done as part of aiStep immediately after travel
 #[allow(clippy::type_complexity)]
 pub fn apply_effects_from_blocks(
     mut query: Query<
-        (&mut Physics, &Position, &EntityDimensions, &InstanceName),
+        (&mut Physics, &Position, &EntityDimensions, &WorldName),
         (With<LocalEntity>, With<HasClientLoaded>),
     >,
-    instance_container: Res<InstanceContainer>,
+    worlds: Res<Worlds>,
 ) {
     for (mut physics, position, dimensions, world_name) in &mut query {
-        let Some(world_lock) = instance_container.get(world_name) else {
+        let Some(world_lock) = worlds.get(world_name) else {
             continue;
         };
         let world = world_lock.read();
@@ -197,8 +237,8 @@ pub fn apply_effects_from_blocks(
         //     var4.getBlock().stepOn(this.level(), var3, var4, this);
         //  }
 
-        // minecraft adds more entries to the list when the code is running on the
-        // server
+        // minecraft adds more entries to the list when the code is running on
+        // the server
         let movement_this_tick = [EntityMovement {
             from: physics.old_position,
             to: **position,
@@ -211,7 +251,7 @@ pub fn apply_effects_from_blocks(
 fn check_inside_blocks(
     physics: &mut Physics,
     dimensions: &EntityDimensions,
-    world: &Instance,
+    world: &World,
     movements: &[EntityMovement],
 ) -> Vec<BlockState> {
     let mut blocks_inside = Vec::new();
@@ -247,8 +287,8 @@ fn check_inside_blocks(
             this.onInsideBlock(traversedBlockState);
             */
 
-            // this is different for end portal frames and tripwire hooks, i don't think it
-            // actually matters for a client though
+            // this is different for end portal frames and tripwire hooks, i
+            // don't think it actually matters for a client though
             let entity_inside_collision_shape = &*BLOCK_SHAPE;
 
             if entity_inside_collision_shape != &*BLOCK_SHAPE
@@ -291,7 +331,7 @@ fn collided_with_shape_moving_from(
 
 // BlockBehavior.entityInside
 fn handle_entity_inside_block(
-    world: &Instance,
+    world: &World,
     block: BlockState,
     block_pos: BlockPos,
     physics: &mut Physics,
@@ -339,12 +379,12 @@ pub fn jump_from_ground(
     position: Position,
     look_direction: LookDirection,
     sprinting: Sprinting,
-    instance_name: &InstanceName,
-    instance_container: &InstanceContainer,
+    world_name: &WorldName,
+    worlds: &Worlds,
     active_effects: &ActiveEffects,
 ) {
-    let world_lock = instance_container
-        .get(instance_name)
+    let world_lock = worlds
+        .get(world_name)
         .expect("All entities should be in a valid world");
     let world = world_lock.read();
 
@@ -409,13 +449,8 @@ fn handle_relative_friction_and_calculate_movement(ctx: &mut MoveCtx, block_fric
     );
 
     move_colliding(ctx, ctx.physics.velocity);
-    // let delta_movement = entity.delta;
-    // ladders
-    //   if ((entity.horizontalCollision || entity.jumping) && (entity.onClimbable()
-    // || entity.getFeetBlockState().is(Blocks.POWDER_SNOW) &&
-    // PowderSnowBlock.canEntityWalkOnPowderSnow(entity))) {      var3 = new
-    // Vec3(var3.x, 0.2D, var3.z);   }
 
+    // ladders
     if ctx.physics.horizontal_collision || *ctx.jumping {
         let block_at_feet: BlockKind = ctx
             .world
@@ -436,7 +471,7 @@ fn handle_on_climbable(
     velocity: Vec3,
     on_climbable: OnClimbable,
     position: Position,
-    world: &Instance,
+    world: &World,
     pose: Option<Pose>,
 ) -> Vec3 {
     if !*on_climbable {
@@ -488,14 +523,14 @@ fn get_friction_influenced_speed(
 
 /// Returns the what the entity's jump should be multiplied by based on the
 /// block they're standing on.
-fn block_jump_factor(world: &Instance, position: Position) -> f32 {
+fn block_jump_factor(world: &World, position: Position) -> f32 {
     let block_at_pos = world.chunks.get_block_state(position.into());
     let block_below = world
         .chunks
         .get_block_state(get_block_pos_below_that_affects_movement(position));
 
     let block_at_pos_jump_factor = if let Some(block) = block_at_pos {
-        Box::<dyn BlockTrait>::from(block).behavior().jump_factor
+        block.behavior().jump_factor
     } else {
         1.
     };
@@ -504,7 +539,7 @@ fn block_jump_factor(world: &Instance, position: Position) -> f32 {
     }
 
     if let Some(block) = block_below {
-        Box::<dyn BlockTrait>::from(block).behavior().jump_factor
+        block.behavior().jump_factor
     } else {
         1.
     }
@@ -516,7 +551,7 @@ fn block_jump_factor(world: &Instance, position: Position) -> f32 {
 // public double getJumpBoostPower() {
 //     return this.hasEffect(MobEffects.JUMP) ? (double)(0.1F *
 // (float)(this.getEffect(MobEffects.JUMP).getAmplifier() + 1)) : 0.0D; }
-fn jump_power(world: &Instance, position: Position) -> f32 {
+fn jump_power(world: &World, position: Position) -> f32 {
     0.42 * block_jump_factor(world, position)
 }
 

@@ -513,11 +513,12 @@ pub enum Kit {
 /// Which order the client resolves a tick's inputs in - the single knob
 /// behind both "attribute swapping" and the "tick lockout".
 ///
-/// - `Legacy` (`hotbar -> attack -> use`): the pre-26.2 order shipped in
-///   1.21.11 and every release before it. A slot switch on the same tick as
+/// - `Legacy` (`hotbar -> attack -> use`): the order in 26.4.1 and
+///   the releases before it (checked in the client's bytecode). A slot switch on the same tick as
 ///   an attack resolves the hit with the *previous* item's attributes
 ///   (MC-28289 attribute swapping), and a switch costs nothing.
-/// - `Modern` (`attack -> use -> hotbar`): the 26.2-pre-2 order. Attribute
+/// - `Modern` (`attack -> use -> hotbar`): the order of snapshot 26.2-pre-2, which
+///   26.4.1 doesn't have. Attribute
 ///   swapping is impossible (the switch happens after the hit is resolved),
 ///   and every switch imposes a `combat.swap_lockout_seconds` lockout on the
 ///   next attack / use.
@@ -632,14 +633,14 @@ pub struct SimConfig {
     /// switching the held hotbar slot on the *same tick* as an attack makes
     /// the hit use the previously held item's damage, attack speed and
     /// on-hit traits (e.g. the axe's shield-disable) while still costing the
-    /// new item's charge. This is a load-bearing modern-PvP mechanic (only
-    /// patched in 26.2+), and the `axe` / `uhc` kits are built around it.
+    /// new item's charge. This is a load-bearing modern-PvP mechanic (it
+    /// still works in 26.4.1), and the `axe` / `uhc` kits are built around it.
     ///
     /// Forced `false` by `normalize()` when `input_order = "modern"` - that
     /// input order resolves the switch after the hit, so the bug can't occur.
     pub attribute_swapping: bool,
     /// Which order the client resolves a tick's inputs in (`legacy` =
-    /// 1.21.11 `hotbar -> attack -> use`, the default; `modern` = 26.2-pre-2
+    /// 26.4.1's `hotbar -> attack -> use`, the default; `modern` = 26.2-pre-2
     /// `attack -> use -> hotbar`). See `InputOrder`.
     pub input_order: InputOrder,
     /// Vanilla's `naturalRegeneration` gamerule: when on, a well-fed player

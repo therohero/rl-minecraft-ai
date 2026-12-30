@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use azalea_block::BlockState;
 use azalea_core::{
+    delta::LpVec3,
     direction::Direction,
     game_type::GameMode,
     hit_result::{BlockHitResult, HitResult},
@@ -19,29 +20,26 @@ use azalea_entity::{
     indexing::EntityIdIndex,
     inventory::Inventory,
 };
-use azalea_inventory::{ItemStack, ItemStackData, components};
 use azalea_physics::{
-    PhysicsSystems, collision::entity_collisions::update_last_bounding_box,
-    local_player::PhysicsState,
+    PhysicsSystems, client_movement::ClientMovementState,
+    collision_impl::entity_collisions::update_last_bounding_box,
 };
 use azalea_protocol::packets::game::{
-    ServerboundInteract, ServerboundUseItem,
-    s_interact::{self, InteractionHand},
-    s_swing::ServerboundSwing,
+    ServerboundInteract, ServerboundPunch, ServerboundUseItem, s_interact::InteractionHand,
     s_use_item_on::ServerboundUseItemOn,
 };
-use azalea_world::Instance;
+use azalea_registry::item::{ItemComponentsExt, ItemStack, ItemStackData, components};
+use azalea_world::World;
 use bevy_app::{App, Plugin, Update};
 use bevy_ecs::prelude::*;
 use tracing::warn;
 
 use super::mining::Mining;
 use crate::{
-    Client,
     attack::handle_attack_event,
+    client_inventory::InventorySystems,
     interact::pick::{HitResultComponent, update_hit_result_component},
-    inventory::InventorySystems,
-    local_player::{LocalGameMode, PermissionLevel},
+    local_player::PermissionLevel,
     movement::MoveEventsSystems,
     packet::game::SendGamePacketEvent,
     respawn::perform_respawn,
@@ -73,52 +71,6 @@ impl Plugin for InteractPlugin {
             )
             .add_observer(handle_entity_interact)
             .add_observer(handle_swing_arm_trigger);
-    }
-}
-
-impl Client {
-    /// Right-click a block.
-    ///
-    /// The behavior of this depends on the target block,
-    /// and it'll either place the block you're holding in your hand or use the
-    /// block you clicked (like toggling a lever).
-    ///
-    /// Note that this may trigger anticheats as it doesn't take into account
-    /// whether you're actually looking at the block.
-    pub fn block_interact(&self, position: BlockPos) {
-        self.ecs.lock().write_message(StartUseItemEvent {
-            entity: self.entity,
-            hand: InteractionHand::MainHand,
-            force_block: Some(position),
-        });
-    }
-
-    /// Right-click an entity.
-    ///
-    /// This can click through walls, which may trigger anticheats. If that
-    /// behavior isn't desired, consider using [`Client::start_use_item`]
-    /// instead.
-    pub fn entity_interact(&self, entity: Entity) {
-        self.ecs.lock().trigger(EntityInteractEvent {
-            client: self.entity,
-            target: entity,
-            location: None,
-        });
-    }
-
-    /// Right-click the currently held item.
-    ///
-    /// If the item is consumable, then it'll act as if right-click was held
-    /// until the item finishes being consumed. You can use this to eat food.
-    ///
-    /// If we're looking at a block or entity, then it will be clicked. Also see
-    /// [`Client::block_interact`] and [`Client::entity_interact`].
-    pub fn start_use_item(&self) {
-        self.ecs.lock().write_message(StartUseItemEvent {
-            entity: self.entity,
-            hand: InteractionHand::MainHand,
-            force_block: None,
-        });
     }
 }
 
@@ -187,7 +139,7 @@ impl BlockStatePredictionHandler {
         }
     }
 
-    pub fn end_prediction_up_to(&mut self, seq: u32, world: &Instance) {
+    pub fn end_prediction_up_to(&mut self, seq: u32, world: &World) {
         let mut to_remove = Vec::new();
         for (pos, state) in &self.server_state {
             if state.seq > seq {
@@ -276,8 +228,8 @@ pub fn handle_start_use_item_queued(
             warn!("Got a StartUseItemEvent for a client that was mining");
         }
 
-        // TODO: this also skips if LocalPlayer.handsBusy is true, which is used when
-        // rowing a boat
+        // TODO: this also skips if LocalPlayer.handsBusy is true, which is used
+        // when rowing a boat
 
         let mut hit_result = (**hit_result).clone();
 
@@ -360,7 +312,7 @@ pub struct EntityInteractEvent {
 pub fn handle_entity_interact(
     trigger: On<EntityInteractEvent>,
     mut commands: Commands,
-    client_query: Query<(&PhysicsState, &EntityIdIndex, &HitResultComponent)>,
+    client_query: Query<(&ClientMovementState, &EntityIdIndex, &HitResultComponent)>,
     target_query: Query<&Position>,
 ) {
     let Some((physics_state, entity_id_index, hit_result)) = client_query.get(trigger.client).ok()
@@ -387,8 +339,8 @@ pub fn handle_entity_interact(
         {
             entity_hit_result.location
         } else {
-            // if we're not looking at the entity, make up a value that's good enough by
-            // using the entity's position
+            // if we're not looking at the entity, make up a value that's good
+            // enough by using the entity's position
             let Ok(target_position) = target_query.get(trigger.target) else {
                 warn!("tried to look at an entity without the entity having a position");
                 return;
@@ -397,25 +349,20 @@ pub fn handle_entity_interact(
         }
     };
 
-    let mut interact = ServerboundInteract {
+    let interact = ServerboundInteract {
         entity_id,
-        action: s_interact::ActionType::InteractAt {
-            location,
-            hand: InteractionHand::MainHand,
-        },
+        hand: InteractionHand::MainHand,
+        location: LpVec3::from(location),
         using_secondary_action: physics_state.trying_to_crouch,
     };
     commands.trigger(SendGamePacketEvent::new(trigger.client, interact.clone()));
 
-    // TODO: this is true if the interaction failed, which i think can only happen
-    // in certain cases when interacting with armor stands
+    // TODO: this is true if the interaction failed, which i think can only
+    // happen in certain cases when interacting with armor stands
     let consumes_action = false;
     if !consumes_action {
-        // but yes, most of the time vanilla really does send two interact packets like
-        // this
-        interact.action = s_interact::ActionType::Interact {
-            hand: InteractionHand::MainHand,
-        };
+        // but yes, most of the time vanilla really does send two identical
+        // interact packets like this
         commands.trigger(SendGamePacketEvent::new(trigger.client, interact));
     }
 }
@@ -424,10 +371,10 @@ pub fn handle_entity_interact(
 ///
 /// If this is false, then we can interact with the block.
 ///
-/// Passing the inventory, block position, and instance is necessary for the
-/// adventure mode check.
+/// The world, block position, and inventory are used for the adventure mode
+/// check.
 pub fn check_is_interaction_restricted(
-    instance: &Instance,
+    world: &World,
     block_pos: BlockPos,
     game_mode: &GameMode,
     inventory: &Inventory,
@@ -440,7 +387,7 @@ pub fn check_is_interaction_restricted(
             let held_item = inventory.held_item();
             match &held_item {
                 ItemStack::Present(item) => {
-                    let block = instance.chunks.get_block_state(block_pos);
+                    let block = world.chunks.get_block_state(block_pos);
                     let Some(block) = block else {
                         // block isn't loaded so just say that it is restricted
                         return true;
@@ -494,20 +441,15 @@ pub struct SwingArmEvent {
     pub entity: Entity,
 }
 pub fn handle_swing_arm_trigger(swing_arm: On<SwingArmEvent>, mut commands: Commands) {
-    commands.trigger(SendGamePacketEvent::new(
-        swing_arm.entity,
-        ServerboundSwing {
-            hand: InteractionHand::MainHand,
-        },
-    ));
+    commands.trigger(SendGamePacketEvent::new(swing_arm.entity, ServerboundPunch));
 }
 
 #[allow(clippy::type_complexity)]
 fn update_attributes_for_gamemode(
-    query: Query<(&mut Attributes, &LocalGameMode), (With<LocalEntity>, Changed<LocalGameMode>)>,
+    query: Query<(&mut Attributes, &GameMode), (With<LocalEntity>, Changed<GameMode>)>,
 ) {
-    for (mut attributes, game_mode) in query {
-        if game_mode.current == GameMode::Creative {
+    for (mut attributes, &game_mode) in query {
+        if game_mode == GameMode::Creative {
             attributes
                 .block_interaction_range
                 .insert(creative_block_interaction_range_modifier());

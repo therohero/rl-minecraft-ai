@@ -2,9 +2,9 @@
 
 use azalea_chat::FormattedText;
 use azalea_entity::{
-    EntityBundle, HasClientLoaded, InLoadedChunk, LocalEntity, metadata::PlayerMetadataBundle,
+    EntityBundle, HasClientLoaded, InLoadedChunk, LocalEntity, indexing::LoadedByQuery,
+    metadata::PlayerMetadataBundle,
 };
-use azalea_world::MinecraftEntityId;
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_ecs::prelude::*;
 use derive_more::Deref;
@@ -14,7 +14,7 @@ use super::login::IsAuthenticated;
 #[cfg(feature = "online-mode")]
 use crate::chat_signing;
 use crate::{
-    client::JoinedClientBundle, connection::RawConnection, local_player::InstanceHolder, mining,
+    client::JoinedClientBundle, connection::RawConnection, local_player::WorldHolder, mining,
     tick_counter::TicksConnected,
 };
 
@@ -26,7 +26,8 @@ impl Plugin for DisconnectPlugin {
             (
                 update_read_packets_task_running_component,
                 remove_components_from_disconnected_players,
-                // this happens after `remove_components_from_disconnected_players` since that
+                // this happens after
+                // `remove_components_from_disconnected_players` since that
                 // system removes `IsConnectionAlive`, which ensures that
                 // `DisconnectEvent` won't get called again from
                 // `disconnect_on_connection_dead`
@@ -46,7 +47,6 @@ impl Plugin for DisconnectPlugin {
 /// failed, for that see [`ConnectionFailedEvent`].
 ///
 /// [`ConnectionFailedEvent`]: crate::join::ConnectionFailedEvent
-
 #[derive(Message)]
 pub struct DisconnectEvent {
     pub entity: Entity,
@@ -62,8 +62,7 @@ pub struct RemoveOnDisconnectBundle {
     pub joined_client: JoinedClientBundle,
 
     pub entity: EntityBundle,
-    pub minecraft_entity_id: MinecraftEntityId,
-    pub instance_holder: InstanceHolder,
+    pub world_holder: WorldHolder,
     pub player_metadata: PlayerMetadataBundle,
     pub in_loaded_chunk: InLoadedChunk,
     //// This makes it close the TCP connection.
@@ -80,8 +79,8 @@ pub struct RemoveOnDisconnectBundle {
     // TickCounter is reset on reconnect
     pub ticks_alive: TicksConnected,
 
-    // the rest of the mining components are already removed, as JoinedClientBundle includes
-    // MineBundle
+    // the rest of the mining components are already removed, as
+    // JoinedClientBundle includes MineBundle
     pub mining: mining::Mining,
 }
 
@@ -90,11 +89,15 @@ pub struct RemoveOnDisconnectBundle {
 pub fn remove_components_from_disconnected_players(
     mut commands: Commands,
     mut events: MessageReader<DisconnectEvent>,
-    mut loaded_by_query: Query<&mut azalea_entity::LoadedBy>,
+    loaded_by_query: LoadedByQuery,
 ) {
-    for DisconnectEvent { entity, reason } in events.read() {
+    for DisconnectEvent {
+        entity: player_entity,
+        reason,
+    } in events.read()
+    {
         info!(
-            "A client {entity:?} was disconnected{}",
+            "A client {player_entity:?} was disconnected{}",
             if let Some(reason) = reason {
                 format!(": {reason}")
             } else {
@@ -102,17 +105,19 @@ pub fn remove_components_from_disconnected_players(
             }
         );
         commands
-            .entity(*entity)
+            .entity(*player_entity)
             .remove::<RemoveOnDisconnectBundle>();
         // note that we don't remove the client from the ECS, so if they decide
         // to reconnect they'll keep their state
 
         // now we have to remove ourselves from the LoadedBy for every entity.
-        // in theory this could be inefficient if we have massive swarms... but in
-        // practice this is fine.
-        for mut loaded_by in &mut loaded_by_query.iter_mut() {
-            loaded_by.remove(entity);
-        }
+        // in theory this could be inefficient if we have massive swarms... but
+        // in practice this is fine.
+        azalea_entity::indexing::unload_all_entities_for_client(
+            &mut commands,
+            &loaded_by_query,
+            *player_entity,
+        );
     }
 }
 

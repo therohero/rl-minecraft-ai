@@ -3,13 +3,12 @@ package rl.minecraft.ai.client.debug;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.TitleScreen;
-import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
-import net.minecraft.client.network.ServerAddress;
-import net.minecraft.client.network.ServerInfo;
-import net.minecraft.text.Text;
-
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.network.chat.Component;
 import rl.minecraft.ai.client.RlConfig;
 import rl.minecraft.ai.client.RlMinecraftAiClient;
 import rl.minecraft.ai.client.combat.FightController;
@@ -44,6 +43,7 @@ public final class DebugHarness {
 
     private static boolean autorunSelftest;
     private static boolean autorunWorldTriggered;
+    private static String autorunLastScreen = "";
     private static boolean autorunCreatePressed;
     private static boolean autorunJoined;
     private static boolean autorunTestLaunched;
@@ -111,15 +111,15 @@ public final class DebugHarness {
         return log;
     }
 
-    public static void startSelfTest(Consumer<Text> chat, boolean autorun) {
+    public static void startSelfTest(Consumer<Component> chat, boolean autorun) {
         if (activeTest != null && !activeTest.finished()) {
-            chat.accept(Text.literal("§eselftest already running"));
+            chat.accept(Component.literal("§eselftest already running"));
             return;
         }
         activeTest = new SelfTest(cfg, controller, log, chat, autorun);
     }
 
-    private static void onEndTick(MinecraftClient mc) {
+    private static void onEndTick(Minecraft mc) {
         lifeTicks++;
 
         SelfTest t = activeTest;
@@ -147,13 +147,13 @@ public final class DebugHarness {
                     r.abort();
                     activeRealServerRun = null;
                     log.flushAndClose();
-                    mc.scheduleStop();
+                    mc.stop();
                 }
             } else {
                 activeRealServerRun = null;
                 RlMinecraftAiClient.LOGGER.info("autorun: realserver run finished - closing client");
                 log.flushAndClose();
-                mc.scheduleStop();
+                mc.stop();
             }
         }
 
@@ -166,8 +166,8 @@ public final class DebugHarness {
 
         // 1. no world yet: open the vanilla test-world screen once the title
         //    screen settles, then click its "Create New World" button for it.
-        if (mc.world == null) {
-            if (!autorunWorldTriggered && lifeTicks > 60 && mc.currentScreen instanceof TitleScreen) {
+        if (mc.level == null) {
+            if (!autorunWorldTriggered && lifeTicks > 60 && mc.gui.screen() instanceof TitleScreen) {
                 autorunWorldTriggered = true;
                 RlMinecraftAiClient.LOGGER.info("autorun: opening test-world screen");
                 TestWorld.createOrLoad(mc, m ->
@@ -175,6 +175,13 @@ public final class DebugHarness {
             }
             if (autorunWorldTriggered && !autorunCreatePressed && TestWorld.pressCreateButton(mc)) {
                 autorunCreatePressed = true;
+            } else if (autorunCreatePressed) {
+                TestWorld.confirmExperimental(mc);
+            }
+            String screen = String.valueOf(mc.gui.screen());
+            if (autorunWorldTriggered && !screen.equals(autorunLastScreen)) {
+                autorunLastScreen = screen;
+                RlMinecraftAiClient.LOGGER.info("autorun: waiting on screen {}", screen);
             }
             return;
         }
@@ -191,17 +198,17 @@ public final class DebugHarness {
 
     /** Drives the -Drl.minecraft.ai.debug.autorun=realserver flow: connect once the title
      * screen settles, then launch {@link RealServerRun} once the join has had time to settle. */
-    private static void onRealserverAutorunTick(MinecraftClient mc) {
+    private static void onRealserverAutorunTick(Minecraft mc) {
         if (realserverLaunched) return;  // launched exactly once - even after it finishes
 
-        if (mc.world == null) {
-            if (!realserverConnectTriggered && lifeTicks > 60 && mc.currentScreen instanceof TitleScreen) {
+        if (mc.level == null) {
+            if (!realserverConnectTriggered && lifeTicks > 60 && mc.gui.screen() instanceof TitleScreen) {
                 realserverConnectTriggered = true;
                 RlMinecraftAiClient.LOGGER.info("autorun: connecting to {}", realserverAddress);
                 mc.execute(() -> {
-                    ServerAddress addr = ServerAddress.parse(realserverAddress);
-                    ServerInfo info = new ServerInfo("rl-debug", realserverAddress, ServerInfo.ServerType.OTHER);
-                    ConnectScreen.connect(mc.currentScreen, mc, addr, info, false, null);
+                    ServerAddress addr = ServerAddress.parseString(realserverAddress);
+                    ServerData info = new ServerData("rl-debug", realserverAddress, ServerData.Type.OTHER);
+                    ConnectScreen.startConnecting(mc.gui.screen(), mc, addr, info, false, null);
                 });
             }
             return;

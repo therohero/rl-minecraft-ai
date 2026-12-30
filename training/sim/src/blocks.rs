@@ -722,7 +722,7 @@ impl BlockWorld {
         let mut out = Vec::with_capacity(size * size);
         for row in 0..size as i32 {
             for col in 0..size as i32 {
-                // local: col across (= player's right), row = forward.
+                // local: col across (+x = player's left), row = forward.
                 let ox = (col - half) as f32;
                 let oz = (row - half) as f32;
                 // world offset = ox * right(yaw) + oz * forward(yaw),
