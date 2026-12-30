@@ -4,6 +4,21 @@ Features and improvements to build. Derived from gaps and `// not implemented`
 notes in the code — prune / reprioritise freely. An item leaves this list in the
 commit that finishes it.
 
+## All MCTiers kits (`feature/all-kits`)
+
+The sim gets every MCTiers mode (sword, axe, uhc, pot, nethop, smp, mace, spear, vanilla = crystal),
+with rules read from the decompiled 26.4.1 game. One policy per kit. Stages, each with tests:
+
+- [ ] Items, kits, netherite armour, Blast Protection (also its explosion knockback resistance), Feather Falling,
+  damage in vanilla's order (hurt timer on the raw damage, then armour), charge reset on a weapon switch.
+- [ ] Off-hand and the swap key, totems, steak, ender pearls, wind charges, mace (Density, Breach, Wind Burst), spear
+  (stab, Lunge, charge).
+- [ ] Explosions (exposure, knockback, broken blocks and ground), end crystals, obsidian, respawn anchors, glowstone.
+- [ ] Observation and action for all of it: wire version 13, `features.py`, `export_model.py`, checkpoint conversion, the mod.
+- [ ] Elytra and rockets, slow falling arrows.
+- [ ] Live clients: use the new items in `azalea_bot` and the mod.
+- [ ] Scripted opponents that play the new kits.
+
 ## Training (`training/`)
 
 - [ ] **Confirm reward shaping actually breaks the from-scratch plateau.** The

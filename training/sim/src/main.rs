@@ -21,7 +21,9 @@ mod blocks;
 mod collision;
 mod combat;
 mod config;
+mod crystal;
 mod effects;
+mod explosion;
 mod kit;
 mod observation;
 mod physics;
@@ -29,6 +31,7 @@ mod player;
 mod projectile;
 mod protocol;
 mod server;
+mod spear;
 mod terrain;
 
 use config::{Kit, SimConfig};
@@ -42,7 +45,7 @@ Options:
   -n, --arenas <N>       parallel arenas                  (default 64)
   -s, --seed <SEED>      base RNG seed                    (default: random)
   -t, --team-size <N>    players per team (1 = 1v1 duel)  (default 1)
-  -k, --kit <KIT>        combat kit: sword | axe | uhc     (default sword)
+  -k, --kit <KIT>        sword | axe | uhc | pot | nethop | smp | mace | spear | vanilla  (default sword)
   -c, --config <FILE>    JSON file of SimConfig overrides (default: built-in)
       --dump-config      print the resolved config as JSON and exit
   -h, --help             show this message
@@ -93,12 +96,10 @@ fn parse_args() -> Result<Args, String> {
                     Some(take("--team-size")?.parse().map_err(|e| format!("bad --team-size: {e}"))?)
             }
             "-k" | "--kit" => {
-                kit = Some(match take("--kit")?.to_lowercase().as_str() {
-                    "sword" => Kit::Sword,
-                    "axe" => Kit::Axe,
-                    "uhc" => Kit::Uhc,
-                    other => return Err(format!("bad --kit '{other}' (want sword|axe|uhc)")),
-                })
+                let name = take("--kit")?.to_lowercase();
+                kit = Some(Kit::from_name(&name).ok_or_else(|| {
+                    format!("bad --kit '{name}' (want {})", Kit::ALL.map(Kit::name).join("|"))
+                })?)
             }
             "-c" | "--config" => config_path = Some(take("--config")?),
             "--dump-config" => dump_config = true,

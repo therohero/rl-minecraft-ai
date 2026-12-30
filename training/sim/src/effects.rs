@@ -1,11 +1,8 @@
 //! Status effects - the vanilla potion effect table, ticked once per game
 //! tick on each `Player`.
 //!
-//! Only splash potions apply effects today (`projectile::SplashPotion`), and
-//! they only produce five of the nine effects (Speed, Strength, Poison plus
-//! the two instants). Slowness, Weakness, Regeneration and Fire Resistance
-//! are fully modelled here so a later enchant / environmental / config
-//! source can grant them without touching the effect engine.
+//! They come from splash potions, totems (Regeneration, Fire Resistance) and arrows
+//! tipped with Slow Falling. Nothing grants Slowness or Weakness yet.
 //!
 //! Numbers follow vanilla: Speed +20% move per level, Slowness -15%,
 //! Strength +3 flat melee damage per level, Weakness -4, Regeneration 1 HP
@@ -31,11 +28,12 @@ pub enum Effect {
     InstantHealth = 6,
     InstantDamage = 7,
     FireResistance = 8,
+    SlowFalling = 9,
 }
 
 /// Number of `Effect` variants - width of the effect table and the
 /// `self_effects` observation block.
-pub const EFFECT_COUNT: usize = 9;
+pub const EFFECT_COUNT: usize = 10;
 
 impl Effect {
     pub fn index(self) -> usize {
@@ -57,6 +55,7 @@ impl Effect {
                 | Effect::Regeneration
                 | Effect::InstantHealth
                 | Effect::FireResistance
+                | Effect::SlowFalling
         )
     }
 
@@ -69,6 +68,7 @@ impl Effect {
             Item::SplashHarming => (Effect::InstantDamage, c.potion_harming_amplifier as u8),
             Item::SplashPoison => (Effect::Poison, c.potion_poison_amplifier as u8),
             Item::SplashSpeed => (Effect::Speed, c.potion_speed_amplifier as u8),
+            Item::SplashFireResistance => (Effect::FireResistance, 0),
             Item::SplashStrength => (Effect::Strength, c.potion_strength_amplifier as u8),
             _ => return None,
         })
@@ -83,6 +83,7 @@ impl Effect {
             Effect::Speed => c.potion_speed_seconds,
             Effect::Strength => c.potion_strength_seconds,
             Effect::Poison => c.potion_poison_seconds,
+            Effect::FireResistance => 180.0,
             _ => 0.0,
         }
     }

@@ -8,15 +8,18 @@
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-use crate::blocks::{Block, BlockWorld, FluidKind};
-use crate::combat::{self, Swing};
+use crate::blocks::{Block, BlockWorld, Cell, FluidKind, MAX_ANCHOR_CHARGE};
+use crate::combat::{self, Swing, Target};
 use crate::config::cfg;
+use crate::crystal::{self, Crystal};
+use crate::explosion::{self, Blast, ANCHOR_RADIUS, CRYSTAL_RADIUS};
 use crate::kit::{loadout, Item};
 use crate::observation;
-use crate::physics::{look_direction, pair_mut, Aabb, Vec3, DT, EYE_HEIGHT, PLAYER_HEIGHT};
-use crate::player::{self, Player};
+use crate::physics::{aabb_overlap, look_direction, pair_mut, Aabb, Vec3, DT, EYE_HEIGHT, PLAYER_HEIGHT};
+use crate::player::{self, half_trip_ticks, Player};
 use crate::projectile::{self, Projectile};
 use crate::protocol::{Action, Observation};
+use crate::spear;
 use crate::terrain::Terrain;
 
 pub struct Arena {
@@ -24,6 +27,10 @@ pub struct Arena {
     pub projectiles: Vec<Projectile>,
     /// Melee attacks on their way to the server.
     swings: Vec<Swing>,
+    pub(crate) crystals: Vec<Crystal>,
+    next_crystal_id: u32,
+    /// Uses of crystals and anchors on their way to the server: ticks left, player, what.
+    late_uses: Vec<(u32, usize, LateUse)>,
     pub world: BlockWorld,
     pub time_left: f32,
     pub terrain: Terrain,
@@ -41,6 +48,15 @@ pub struct Arena {
     strafe_avg: Vec<f32>,
     /// Melee hits each slot has landed in a row without being hit back.
     combo: Vec<u32>,
+}
+
+/// A use whose result only the server decides.
+#[derive(Clone, Copy)]
+enum LateUse {
+    /// Put an end crystal on this block.
+    PlaceCrystal(Cell),
+    /// Set off the respawn anchor there.
+    Detonate(Cell),
 }
 
 /// The combo bonus stops growing after this many hits in a row.
@@ -232,6 +248,9 @@ impl Arena {
             players,
             projectiles: Vec::new(),
             swings: Vec::new(),
+            crystals: Vec::new(),
+            next_crystal_id: 0,
+            late_uses: Vec::new(),
             world: BlockWorld::default(),
             time_left: cfg().match_time_seconds,
             terrain,
@@ -295,6 +314,8 @@ impl Arena {
         self.terrain = new_terrain(&mut self.rng);
         self.projectiles.clear();
         self.swings.clear();
+        self.crystals.clear();
+        self.late_uses.clear();
         self.world.clear();
 
         let angle: f32 = self.rng.gen_range(0.0..std::f32::consts::TAU);
@@ -408,7 +429,11 @@ impl Arena {
                 continue;
             }
             let grounded = self.players[i].on_ground;
-            player::apply_use_and_movement(&mut self.players[i], &eff[i]);
+            let mut action = eff[i];
+            if self.players[i].clicks_use(action.use_item) && !action.sneak && self.use_anchor(i) {
+                action.use_item = false;
+            }
+            player::apply_use_and_movement(&mut self.players[i], &action);
             ev[i].jumped = grounded && !self.players[i].on_ground;
 
             if let Some(shot) = self.players[i].pending_shot.take() {
@@ -418,20 +443,18 @@ impl Arena {
                 self.place_from_item(i, item);
             }
             if let Some(item) = self.players[i].pending_throw.take() {
-                projectile::spawn_splash(&mut self.projectiles, &mut self.players[i], i, item);
+                projectile::throw_item(&mut self.projectiles, &mut self.players[i], i, item);
             }
 
             let pre_contact = self.world.player_contact(self.players[i].pos);
-            let fall = player::integrate(
+            let wall_damage = player::integrate(
                 &mut self.players[i],
                 &self.terrain,
                 &self.world,
                 pre_contact,
                 &mut self.collision_scratch,
             );
-            if fall > 0.0 {
-                ev[i].damage_taken += self.players[i].take_damage(fall);
-            }
+            ev[i].damage_taken += wall_damage;
 
             let block_dmg =
                 player::apply_block_effects(&mut self.players[i], &self.world, &self.terrain);
@@ -450,19 +473,31 @@ impl Arena {
             }
         }
         self.land_swings(&mut ev);
+        spear::charge_all(&mut self.players, &self.world, &self.terrain, &mut ev);
+        for (p, e) in self.players.iter_mut().zip(&mut ev) {
+            e.damage_taken += p.land_falls();
+        }
+        self.land_uses(&mut ev);
 
         self.score_combos(&mut ev);
 
-        projectile::step_all(
+        let blasts = projectile::step_all(
             &mut self.projectiles,
             &mut self.players,
+            &mut self.crystals,
             &self.world,
             &self.terrain,
             &mut ev,
         );
+        for blast in blasts {
+            self.explode(&blast, &mut ev);
+        }
 
         for p in &mut self.players {
             p.receive_knockback();
+        }
+        for c in &mut self.crystals {
+            c.age += 1;
         }
 
         // Advance the block grid: decay placed blocks / sources, and every
@@ -514,7 +549,7 @@ impl Arena {
             p.mining_cell = None;
             p.mining_progress = 0.0;
         } else if !self.mine_step(i) {
-            self.swings.extend(combat::swing(i, &mut self.players, &self.world, &self.terrain, ev));
+            self.swings.extend(combat::swing(i, &mut self.players, &self.crystals, &self.world, &self.terrain, ev));
         }
     }
 
@@ -531,8 +566,99 @@ impl Arena {
             arrived.reverse();
         }
         for s in arrived {
-            combat::land(s, &mut self.players, ev);
+            match s.target {
+                Target::Player(j) => combat::land(s, j, &mut self.players, &self.world, &self.terrain, ev),
+                Target::Stab => spear::land_stab(&s, &mut self.players, &self.world, &self.terrain, ev),
+                Target::Crystal(id) => self.hit_crystal(id, &s, ev),
+            }
         }
+    }
+
+    /// Any hit sets a crystal off, however weak.
+    fn hit_crystal(&mut self, id: u32, s: &Swing, ev: &mut [StepEvents]) {
+        let Some(k) = self.crystals.iter().position(|c| c.id == id) else { return };
+        let in_reach = self.crystals[k].hitbox().distance_to_point(s.eye) <= cfg().combat.server_interact_range;
+        if self.players[s.attacker].alive() && in_reach {
+            let crystal = self.crystals.swap_remove(k);
+            self.explode(&Blast::deadly(crystal.pos, CRYSTAL_RADIUS, s.attacker), ev);
+        }
+    }
+
+    /// An explosion hurts and pushes, then breaks blocks. Crystals it reaches are gone
+    /// without exploding themselves.
+    fn explode(&mut self, blast: &Blast, ev: &mut [StepEvents]) {
+        explosion::hit_players(blast, &mut self.players, &self.world, &self.terrain, ev);
+        if blast.is_deadly() {
+            self.crystals.retain(|c| !blast.reaches(c.pos));
+            explosion::break_blocks(blast, &mut self.world, &self.terrain, &mut self.rng);
+        }
+    }
+
+    /// Uses of crystals and anchors that reach the server this tick.
+    fn land_uses(&mut self, ev: &mut [StepEvents]) {
+        for (ticks_left, i, what) in std::mem::take(&mut self.late_uses) {
+            if ticks_left > 0 {
+                self.late_uses.push((ticks_left - 1, i, what));
+                continue;
+            }
+            match what {
+                _ if !self.players[i].alive() => {}
+                LateUse::PlaceCrystal(base) => {
+                    if self.players[i].counts[Item::EndCrystal.index()] > 0 && self.crystal_fits(base) {
+                        self.players[i].consume(Item::EndCrystal);
+                        self.crystals.push(Crystal::on(base, self.next_crystal_id));
+                        self.next_crystal_id = self.next_crystal_id.wrapping_add(1);
+                    }
+                }
+                LateUse::Detonate(cell) => {
+                    if self.world.anchor_charge(cell).is_some_and(|c| c > 0) {
+                        self.world.mine_block(cell);
+                        let (x, z) = cell.center_xz();
+                        let center = Vec3::new(x, cell.y as f32 + 0.5, z);
+                        self.explode(&Blast::deadly(center, ANCHOR_RADIUS, i), ev);
+                    }
+                }
+            }
+        }
+    }
+
+    fn crystal_fits(&self, base: Cell) -> bool {
+        let space = crystal::needed_space(base);
+        self.world.takes_crystal(base, &self.terrain)
+            && !self.players.iter().any(|p| p.alive() && aabb_overlap(&Aabb::player_box(p.pos, p.hitbox_height()), &space))
+            && !self.crystals.iter().any(|c| aabb_overlap(&c.hitbox(), &space))
+    }
+
+    /// The first solid block under player `i`'s crosshair, unless a player or crystal is in
+    /// front of it: a click then goes to them.
+    fn block_under_crosshair(&self, i: usize) -> Option<Cell> {
+        let p = &self.players[i];
+        let eye = Vec3::new(p.pos.x, p.pos.y + EYE_HEIGHT, p.pos.z);
+        let look = look_direction(p.yaw, p.pitch);
+        let (cell, t, _) = self.world.ray_hit(eye, look, cfg().combat.place_reach, &self.terrain)?;
+        (!self.entity_in_front(i, eye, look, t)).then_some(cell)
+    }
+
+    fn entity_in_front(&self, i: usize, eye: Vec3, look: Vec3, block_distance: f32) -> bool {
+        let reach = block_distance.min(cfg().combat.attack_reach);
+        let hit = |hitbox: Aabb| hitbox.ray_intersect(eye, look).is_some_and(|t| t < reach);
+        let me = &self.players[i];
+        self.crystals.iter().any(|c| c.seen_by(me) && hit(c.hitbox()))
+            || self.players.iter().enumerate().any(|(j, q)| j != i && q.alive() && hit(q.delayed_hitbox(me.delay_ms)))
+    }
+
+    /// Right-click on a respawn anchor: with a charge it explodes, unless the click adds
+    /// more glowstone. `true` if that is what the click did.
+    fn use_anchor(&mut self, i: usize) -> bool {
+        let Some(cell) = self.block_under_crosshair(i) else { return false };
+        let Some(charge) = self.world.anchor_charge(cell) else { return false };
+        let p = &mut self.players[i];
+        let charges = p.held == Item::Glowstone && p.counts[Item::Glowstone.index()] > 0 && charge < MAX_ANCHOR_CHARGE;
+        if charge == 0 || charges {
+            return false;
+        }
+        self.late_uses.push((half_trip_ticks(p.delay_ms), i, LateUse::Detonate(cell)));
+        true
     }
 
     /// Update every slot's hits-in-a-row from this tick's full melee hits and
@@ -630,8 +756,9 @@ impl Arena {
             return false;
         };
         let c = &cfg().combat;
+        let efficiency = if p.held == Item::Axe { p.gear.axe_efficiency } else { p.gear.efficiency };
         let speed = if block.mine_tool() == Some(p.held) {
-            c.mine_correct_tool_speed + p.efficiency as f32 * c.mine_efficiency_speed_per_level
+            c.mine_correct_tool_speed + efficiency as f32 * c.mine_efficiency_speed_per_level
         } else {
             1.0 // wrong tool: hand speed, Efficiency doesn't help
         };
@@ -666,6 +793,20 @@ impl Arena {
         let p = &self.players[owner];
         let eye = Vec3::new(p.pos.x, p.pos.y + EYE_HEIGHT, p.pos.z);
         let look = look_direction(p.yaw, p.pitch);
+        if matches!(item, Item::EndCrystal | Item::Glowstone) {
+            let Some(cell) = self.block_under_crosshair(owner) else { return };
+            if item == Item::EndCrystal {
+                if self.crystal_fits(cell) {
+                    let ticks = half_trip_ticks(self.players[owner].delay_ms);
+                    self.late_uses.push((ticks, owner, LateUse::PlaceCrystal(cell)));
+                }
+                return;
+            }
+            if self.world.charge_anchor(cell) {
+                self.players[owner].consume(item);
+                return;
+            }
+        }
         let is_bucket = matches!(item, Item::WaterBucket | Item::LavaBucket);
         let Some((target, _normal)) = self.world.raycast_place_target(
             eye,
@@ -680,19 +821,22 @@ impl Arena {
         if !is_bucket || matches!(item, Item::LavaBucket) {
             let tbox = target.box_of();
             let blocked = self.players.iter().any(|q| {
-                q.alive() && crate::physics::aabb_overlap(&Aabb::player_at(q.pos), &tbox)
-            });
+                q.alive() && aabb_overlap(&Aabb::player_at(q.pos), &tbox)
+            }) || self.crystals.iter().any(|c| aabb_overlap(&c.hitbox(), &tbox));
             if blocked {
                 return;
             }
         }
         {
             let p = &mut self.players[owner];
-            p.counts[slot] -= 1;
+            p.consume(item);
             p.place_cooldown = cfg().combat.place_cooldown_seconds;
         }
         match item {
             Item::Planks => self.world.place_block(target, Block::Planks, &self.terrain),
+            Item::Obsidian => self.world.place_block(target, Block::Obsidian, &self.terrain),
+            Item::Glowstone => self.world.place_block(target, Block::Glowstone, &self.terrain),
+            Item::RespawnAnchor => self.world.place_block(target, Block::RespawnAnchor(0), &self.terrain),
             Item::Cobweb => self.world.place_block(target, Block::Cobweb, &self.terrain),
             Item::WaterBucket => self.world.place_source(FluidKind::Water, target, &self.terrain),
             Item::LavaBucket => self.world.place_source(FluidKind::Lava, target, &self.terrain),
@@ -714,6 +858,10 @@ fn new_terrain(rng: &mut impl Rng) -> Terrain {
         Terrain::random(rng)
     }
 }
+
+#[cfg(test)]
+#[path = "kit_tests.rs"]
+mod kit_tests;
 
 #[cfg(test)]
 mod tests {
@@ -754,6 +902,11 @@ mod tests {
         arena.players[i].prev_held = it;
     }
 
+    fn give_shield(p: &mut Player) {
+        p.offhand = Item::Shield;
+        p.counts[Item::Shield.index()] = 1;
+    }
+
     fn duel(a_hp: f32, b_hp: f32) -> Arena {
         let l = loadout(cfg().kit);
         let mk = |team: u8, hp: f32, z: f32, yaw: f32| {
@@ -768,17 +921,18 @@ mod tests {
             p.prev_held = Item::Sword;
             p.counts = l.counts;
             p.arrows = l.arrows;
-            p.has_shield = l.has_shield;
+            p.offhand = l.offhand;
             p.crossbow_loaded = l.crossbow_preloaded;
-            p.sharpness = l.sharpness;
-            p.power = l.power;
-            p.piercing = l.piercing;
+            p.gear = l.gear;
             p
         };
         Arena {
             players: vec![mk(0, a_hp, 0.0, 0.0), mk(1, b_hp, 1.0, std::f32::consts::PI)],
             projectiles: Vec::new(),
             swings: Vec::new(),
+            crystals: Vec::new(),
+            next_crystal_id: 0,
+            late_uses: Vec::new(),
             world: BlockWorld::default(),
             time_left: cfg().match_time_seconds,
             terrain: Terrain::flat(),
@@ -889,7 +1043,7 @@ mod tests {
     #[test]
     fn raised_shield_blocks_a_frontal_hit() {
         let mut arena = duel(combat::MAX_HP, combat::MAX_HP);
-        arena.players[1].has_shield = true; // the sword kit has none; the axe/uhc kits do
+        give_shield(&mut arena.players[1]); // the sword kit has none; the axe/uhc kits do
         let raise = Action { use_item: true, ..Action::NOOP };
         for _ in 0..6 {
             arena.step(&[noop(), raise]);
@@ -908,7 +1062,7 @@ mod tests {
         for p in &mut arena.players {
             p.counts[Item::Axe.index()] = 1;
             p.counts[Item::Sword.index()] = 1;
-            p.has_shield = true;
+            give_shield(p);
         }
         arena
     }
@@ -937,26 +1091,25 @@ mod tests {
         assert!(!arena.players[1].shield_up(), "shield no longer blocks while disabled");
     }
 
+    /// Vanilla `getSecondsToDisableBlocking` asks the item in hand, not the attributes the
+    /// hit is resolved with.
     #[test]
-    fn attribute_swap_axe_to_sword_carries_the_disable_trait() {
-        let mut arena = axe_arena();
-        let raise = Action { use_item: true, ..Action::NOOP };
-        for _ in 0..6 {
-            arena.step(&[noop(), raise]);
-            arena.players[0].time_since_last_attack = FULLY_CHARGED;
+    fn a_swapped_hit_disables_the_shield_only_with_the_axe_in_hand() {
+        for (from, to) in [(Item::Sword, Item::Axe), (Item::Axe, Item::Sword)] {
+            for slot in [sel(to), hotkey(to)] {
+                let mut arena = axe_arena();
+                let raise = Action { use_item: true, ..Action::NOOP };
+                for _ in 0..6 {
+                    arena.step(&[noop(), raise]);
+                }
+                assert!(arena.players[1].shield_up());
+                set_held(&mut arena, 0, from);
+                arena.players[0].time_since_last_attack = FULLY_CHARGED;
+                step_now(&mut arena, Action { attack: true, slot, ..Action::NOOP }, raise);
+                assert_eq!(arena.players[0].held, to);
+                assert_eq!(arena.players[1].shield_disabled_time > 0.0, to == Item::Axe, "{from:?} -> {to:?}");
+            }
         }
-        assert!(arena.players[1].shield_up());
-        // Holding the axe; this tick switch axe -> sword AND attack. The hit
-        // should still disable the shield (axe trait carried by MC-28289).
-        set_held(&mut arena, 0, Item::Axe);
-        arena.players[0].time_since_last_attack = FULLY_CHARGED;
-        step_now(
-            &mut arena,
-            Action { attack: true, slot: sel(Item::Sword), ..Action::NOOP },
-            raise,
-        );
-        assert_eq!(arena.players[0].held, Item::Sword, "now holding the sword");
-        assert!(arena.players[1].shield_disabled_time > 0.0, "swapped hit carried the axe disable");
     }
 
     #[test]
@@ -1107,28 +1260,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hotkey_on_the_attack_tick_still_carries_the_swapped_out_attributes() {
-        let mut arena = axe_arena();
-        let raise = Action { use_item: true, ..Action::NOOP };
-        for _ in 0..6 {
-            arena.step(&[noop(), raise]);
-            arena.players[0].time_since_last_attack = FULLY_CHARGED;
-        }
-        assert!(arena.players[1].shield_up());
-        // Holding the axe; hotkey the sword into this slot AND attack. Legacy
-        // input order: the hit still carries the axe's shield-disable.
-        set_held(&mut arena, 0, Item::Axe);
-        arena.players[0].time_since_last_attack = FULLY_CHARGED;
-        step_now(
-            &mut arena,
-            Action { attack: true, slot: hotkey(Item::Sword), ..Action::NOOP },
-            raise,
-        );
-        assert_eq!(arena.players[0].held, Item::Sword);
-        assert!(arena.players[1].shield_disabled_time > 0.0, "hotkey swap carried the axe disable");
-    }
-
-    #[test]
     fn a_drawn_bow_fires_an_arrow_on_release() {
         let mut arena = duel(combat::MAX_HP, combat::MAX_HP);
         for p in &mut arena.players {
@@ -1191,7 +1322,7 @@ mod tests {
         arena.players[0].yaw = 0.0;
         arena.players[0].pitch = 0.62; // look down at the block a couple ahead
         set_held(&mut arena, 0, item);
-        arena.players[0].efficiency = 3;
+        arena.players[0].gear.efficiency = 3;
         arena
             .world
             .place_block_for_test(crate::blocks::Cell::new(0, 0, 2), block);
@@ -1243,7 +1374,7 @@ mod tests {
         arena.players[0].pos = Vec3::new(0.5, 0.0, 0.5);
         arena.players[0].pitch = 0.62;
         set_held(&mut arena, 0, Item::Pickaxe);
-        arena.players[0].efficiency = 0; // slow, so one tick can't finish it
+        arena.players[0].gear.efficiency = 0; // slow, so one tick can't finish it
         arena
             .world
             .place_block_for_test(crate::blocks::Cell::new(0, 0, 2), crate::blocks::Block::Obsidian);

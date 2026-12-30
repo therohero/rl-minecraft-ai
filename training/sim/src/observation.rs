@@ -10,8 +10,9 @@
 
 use crate::arena::{Arena, StepEvents};
 use crate::config::cfg;
-use crate::kit::ITEM_COUNT;
-use crate::protocol::{BlockColumnObs, Observation, OtherPlayer, ProjectileObs};
+use crate::physics::Vec3;
+use crate::kit::{Item, ITEM_COUNT};
+use crate::protocol::{BlockColumnObs, CrystalObs, Observation, OtherPlayer, ProjectileObs};
 
 #[allow(clippy::needless_range_loop)]
 pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation {
@@ -23,6 +24,7 @@ pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation
     // so something dead ahead is (0, +) at every yaw.
     let rot = |dx: f32, dz: f32| (dx * cos_y + dz * sin_y, dz * cos_y - dx * sin_y);
     let c = &cfg().combat;
+    let flag = |on: bool| if on { 1.0 } else { 0.0 };
 
     // Nearest living enemies / teammates, by squared distance.
     let mut enemies: Vec<(f32, usize)> = Vec::new();
@@ -68,9 +70,17 @@ pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation
             ),
             blocking: s.shield,
             eating: s.eating,
-            held_ranged: s.held_ranged,
+            held_ranged: flag(s.held.is_ranged()),
             sneaking: s.sneaking,
             hurt: s.hurt,
+            held_mace: flag(s.held.is_mace()),
+            held_spear: flag(s.held == Item::Spear),
+            held_explosive: flag(matches!(
+                s.held,
+                Item::EndCrystal | Item::Obsidian | Item::RespawnAnchor | Item::Glowstone
+            )),
+            totem: flag(s.held == Item::Totem || s.offhand == Item::Totem),
+            gliding: flag(s.gliding),
         }
     };
     let fill = |src: &[(f32, usize)], count: usize| -> Vec<OtherPlayer> {
@@ -106,26 +116,52 @@ pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation
                 vel_x: vrx,
                 vel_y: pvel.y,
                 vel_z: vrz,
+                kind: arena.projectiles[k].kind.wire_id(),
             }
         })
         .collect();
     proj_blocks.resize(cfg().max_observed_projectiles, ProjectileObs::default());
 
+    let mut crystals: Vec<Vec3> = Vec::new();
+    if cfg().max_observed_crystals > 0 {
+        crystals.extend(arena.crystals.iter().filter(|c| c.seen_by(me)).map(|c| {
+            Vec3::new(c.pos.x - me.pos.x, c.pos.y - me.pos.y, c.pos.z - me.pos.z)
+        }));
+        crystals.sort_by(|a, b| a.length().total_cmp(&b.length()));
+    }
+    let mut crystals: Vec<CrystalObs> = crystals
+        .into_iter()
+        .take(cfg().max_observed_crystals)
+        .map(|d| {
+            let (rel_x, rel_z) = rot(d.x, d.z);
+            CrystalObs { present: true, rel_x, rel_y: d.y, rel_z }
+        })
+        .collect();
+    crystals.resize(cfg().max_observed_crystals, CrystalObs::default());
+
     // Yaw-rotated block-grid view around the player.
     let bv = cfg().block_view_size;
-    let block_view: Vec<BlockColumnObs> = if bv > 0 {
+    let mut block_view: Vec<BlockColumnObs> = if bv > 0 {
         let inv_amp = 1.0 / cfg().terrain_max_amplitude.max(1e-3);
         arena
             .world
             .column_view(me.pos, me.yaw, &arena.terrain, bv)
             .into_iter()
-            .map(|[h, w, l, cw]| BlockColumnObs { top_rel: h * inv_amp, water: w, lava: l, cobweb: cw })
+            .map(|[h, w, l, cw]| BlockColumnObs { top_rel: h * inv_amp, water: w, lava: l, cobweb: cw, obsidian: 0.0, anchor: 0.0 })
             .collect()
     } else {
         Vec::new()
     };
 
-    // Per-item inventory counts (Sword..GoldenHead) + the kit's slot->item
+    if cfg().max_observed_crystals > 0 {
+        let special = arena.world.crystal_view(me.pos, me.yaw, &arena.terrain, bv);
+        for (col, [obsidian, anchor]) in block_view.iter_mut().zip(special) {
+            col.obsidian = obsidian;
+            col.anchor = anchor;
+        }
+    }
+
+    // Per-item inventory counts + the kit's slot->item
     // hotbar layout, so the policy can learn what it can switch to.
     let inventory: Vec<f32> = (1..ITEM_COUNT).map(|k| me.counts[k] as f32).collect();
     let hotbar: Vec<f32> = me.hotbar.iter().map(|it| it.index() as f32).collect();
@@ -177,12 +213,21 @@ pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation
         self_swap_lockout: (me.swap_lockout / swap_lockout_max).clamp(0.0, 1.0),
         self_mining: me.mining_progress.clamp(0.0, 1.0),
         self_sprint_ready: if me.sprint_hit_ready() { 1.0 } else { 0.0 },
+        self_offhand: me.offhand.index() as f32,
+        self_fall_distance: me.fall_distance,
+        self_pearl_cooldown: me.pearl_cooldown / crate::projectile::PEARL_COOLDOWN,
+        self_wind_cooldown: me.wind_cooldown / crate::projectile::WIND_CHARGE_COOLDOWN,
+        self_spear_charge: crate::spear::charge_fraction(me),
+        self_crossbow_loaded: flag(me.crossbow_loaded),
+        self_elytra: flag(me.elytra_on),
+        self_gliding: flag(me.gliding),
         self_effects: me.effects.levels().to_vec(),
         inventory,
         hotbar,
         enemies: fill(&enemies, cfg().max_observed_enemies),
         teammates: fill(&mates, cfg().max_observed_teammates),
         projectiles: proj_blocks,
+        crystals,
         block_view,
         time_left: arena.time_left,
         enemies_alive: enemies.len() as f32,

@@ -1,7 +1,8 @@
 //! In-flight arrows and crossbow bolts: spawning from a released bow /
 //! fired crossbow, per-tick ballistic flight (gravity + drag), swept-ray
 //! collision against players and blocks, damage through armour / shields /
-//! i-frames, Piercing, and knockback.
+//! i-frames, Piercing, and knockback. Splash potions, ender pearls and wind charges
+//! share the flight and do their own thing where they hit.
 
 use std::collections::VecDeque;
 
@@ -10,9 +11,11 @@ use rand::Rng;
 
 use crate::arena::StepEvents;
 use crate::blocks::BlockWorld;
-use crate::combat::{self, MAX_HP};
+use crate::combat::{self, Damage};
 use crate::config::cfg;
+use crate::crystal::Crystal;
 use crate::effects::Effect;
+use crate::explosion::{Blast, CRYSTAL_RADIUS};
 use crate::kit::Item;
 use crate::physics::{look_direction, Aabb, Vec3, DT, EYE_HEIGHT};
 use crate::player::{delay_back, Player, MAX_DELAY_TICKS};
@@ -27,6 +30,22 @@ pub enum ProjectileKind {
     /// and applies `effect` (at `amplifier`) to every player within
     /// `cfg().combat.splash_radius`, scaled by distance.
     SplashPotion { effect: Effect, amplifier: u8 },
+    /// Takes its owner to where it was a tick before it hit.
+    EnderPearl,
+    /// Flies straight and bursts, see `Blast::wind_charge`.
+    WindCharge,
+}
+
+impl ProjectileKind {
+    /// How dangerous it is, for the observation: 1 arrow, 2 potion, 3 pearl, 4 wind charge.
+    pub fn wire_id(self) -> f32 {
+        match self {
+            ProjectileKind::Arrow => 1.0,
+            ProjectileKind::SplashPotion { .. } => 2.0,
+            ProjectileKind::EnderPearl => 3.0,
+            ProjectileKind::WindCharge => 4.0,
+        }
+    }
 }
 
 /// A shot the policy queued this tick (a released bow / fired crossbow),
@@ -60,6 +79,8 @@ pub struct Projectile {
     pub flame: bool,
     /// Punch (bow): extra knockback levels applied on hit.
     pub punch: u32,
+    /// Tipped with Slow Falling.
+    slow_falling: bool,
     pub hit: Vec<usize>,
     pub life_ticks: u32,
     /// Last `MAX_DELAY_TICKS + 1` (pos, vel) snapshots so a laggy observer
@@ -107,80 +128,88 @@ pub(crate) fn spawn(
     } else {
         shooter.arrows -= 1;
     }
-    let eye = Vec3::new(shooter.pos.x, shooter.pos.y + EYE_HEIGHT, shooter.pos.z);
-    let dir = look_direction(shooter.yaw, shooter.pitch);
+    // Multishot adds an arrow 10 degrees to either side.
+    let fan: &[f32] = if shot.crossbow && shooter.gear.multishot { &[0.0, -10.0, 10.0] } else { &[0.0] };
     // Vanilla `AbstractArrow::shoot`: normalized aim + a per-axis triangular
     // deviation of `0.0172275 * inaccuracy`, then scaled by speed.
     let spread = 0.0172275 * cfg().combat.projectile_inaccuracy;
-    let mut vel = Vec3::new(
-        (dir.x + triangle(rng, spread)) * shot.speed,
-        (dir.y + triangle(rng, spread)) * shot.speed,
-        (dir.z + triangle(rng, spread)) * shot.speed,
-    );
-    // Vanilla `Projectile::shootFromRotation` inherits the shooter's motion -
-    // horizontally always, vertically only while the shooter is airborne.
-    vel.x += shooter.vel.x;
-    vel.z += shooter.vel.z;
-    if !shooter.on_ground {
-        vel.y += shooter.vel.y;
+    for turn in fan {
+        let dir = look_direction(shooter.yaw + turn.to_radians(), shooter.pitch);
+        let aim = Vec3::new(
+            dir.x + triangle(rng, spread),
+            dir.y + triangle(rng, spread),
+            dir.z + triangle(rng, spread),
+        );
+        projectiles.push(Projectile {
+            base_damage: shot.base_damage,
+            piercing_left: shot.piercing,
+            flame: shot.flame,
+            punch: shot.punch,
+            slow_falling: shooter.gear.slow_falling_arrows,
+            ..launch(ProjectileKind::Arrow, shooter, owner, aim, shot.speed)
+        });
     }
-    projectiles.push(Projectile {
-        kind: ProjectileKind::Arrow,
-        pos: eye,
-        vel,
-        owner,
-        owner_team: shooter.team,
-        base_damage: shot.base_damage,
-        piercing_left: shot.piercing,
-        flame: shot.flame,
-        punch: shot.punch,
-        hit: Vec::new(),
-        life_ticks: 0,
-        history: VecDeque::new(),
-    });
 }
 
-/// Throw a splash potion `item` from `thrower`'s eye, consuming one from
-/// `counts`. A no-op if none are left or the item isn't a splash potion.
-pub(crate) fn spawn_splash(
-    projectiles: &mut Vec<Projectile>,
-    thrower: &mut Player,
-    owner: usize,
-    item: Item,
-) {
-    let Some((effect, amplifier)) = Effect::from_splash_item(item) else {
-        return;
-    };
-    if thrower.counts[item.index()] == 0 {
-        return;
-    }
-    thrower.counts[item.index()] -= 1;
-
-    let c = &cfg().combat;
-    let eye = Vec3::new(thrower.pos.x, thrower.pos.y + EYE_HEIGHT, thrower.pos.z);
-    let dir = look_direction(thrower.yaw, thrower.pitch);
-    // Vanilla thrown potions launch at a modest speed with a slight downward
-    // bias (`-20deg` pitch offset); model it as a plain look-direction throw.
-    let mut vel = Vec3::new(dir.x * c.splash_potion_speed, dir.y * c.splash_potion_speed, dir.z * c.splash_potion_speed);
-    vel.x += thrower.vel.x;
-    vel.z += thrower.vel.z;
-    if !thrower.on_ground {
-        vel.y += thrower.vel.y;
-    }
-    projectiles.push(Projectile {
-        kind: ProjectileKind::SplashPotion { effect, amplifier },
-        pos: eye,
-        vel,
+/// A projectile leaving `shooter`'s eye along `aim`. Vanilla
+/// `Projectile::shootFromRotation` inherits the shooter's motion - horizontally always,
+/// vertically only while the shooter is airborne.
+fn launch(kind: ProjectileKind, shooter: &Player, owner: usize, aim: Vec3, speed: f32) -> Projectile {
+    let fall = if shooter.on_ground { 0.0 } else { shooter.vel.y };
+    Projectile {
+        kind,
+        pos: Vec3::new(shooter.pos.x, shooter.pos.y + EYE_HEIGHT, shooter.pos.z),
+        vel: Vec3::new(
+            aim.x * speed + shooter.vel.x,
+            aim.y * speed + fall,
+            aim.z * speed + shooter.vel.z,
+        ),
         owner,
-        owner_team: thrower.team,
+        owner_team: shooter.team,
         base_damage: 0.0,
         piercing_left: 0,
         flame: false,
         punch: 0,
+        slow_falling: false,
         hit: Vec::new(),
         life_ticks: 0,
         history: VecDeque::new(),
-    });
+    }
+}
+
+/// Launch speed of an ender pearl or wind charge, and seconds until the next one.
+const THROW_SPEED: f32 = 1.5;
+pub(crate) const PEARL_COOLDOWN: f32 = 1.0;
+pub(crate) const WIND_CHARGE_COOLDOWN: f32 = 0.5;
+/// Splash potions are thrown this much higher than the thrower looks.
+const POTION_LOB: f32 = 20.0;
+
+/// Throw a splash potion, ender pearl or wind charge, consuming one. A no-op if none are
+/// left or `item` can't be thrown.
+pub(crate) fn throw_item(projectiles: &mut Vec<Projectile>, thrower: &mut Player, owner: usize, item: Item) {
+    if thrower.counts[item.index()] == 0 {
+        return;
+    }
+    let mut aim = look_direction(thrower.yaw, thrower.pitch);
+    let (kind, speed) = match item {
+        Item::EnderPearl => {
+            thrower.pearl_cooldown = PEARL_COOLDOWN;
+            (ProjectileKind::EnderPearl, THROW_SPEED)
+        }
+        Item::WindCharge => {
+            thrower.wind_cooldown = WIND_CHARGE_COOLDOWN;
+            (ProjectileKind::WindCharge, THROW_SPEED)
+        }
+        _ => {
+            let Some((effect, amplifier)) = Effect::from_splash_item(item) else { return };
+            aim.y = -(thrower.pitch - POTION_LOB.to_radians()).sin();
+            let len = aim.length();
+            aim = Vec3::new(aim.x / len, aim.y / len, aim.z / len);
+            (ProjectileKind::SplashPotion { effect, amplifier }, cfg().combat.splash_potion_speed)
+        }
+    };
+    projectiles.push(launch(kind, thrower, owner, aim, speed));
+    thrower.consume(item);
 }
 
 /// Apply a broken splash potion's `effect` at `center` to every living
@@ -201,12 +230,7 @@ fn apply_splash(
         if !players[j].alive() {
             continue;
         }
-        let d = Vec3::new(
-            players[j].pos.x - center.x,
-            players[j].pos.y - center.y,
-            players[j].pos.z - center.z,
-        );
-        let dist = (d.x * d.x + d.y * d.y + d.z * d.z).sqrt();
+        let dist = Aabb::player_box(players[j].pos, players[j].hitbox_height()).distance_to_point(center);
         if dist > radius {
             continue;
         }
@@ -222,23 +246,10 @@ fn apply_splash(
 
         if effect.is_instant() {
             let mag = effect.instant_magnitude(amplifier) * scale;
-            match effect {
-                Effect::InstantHealth => {
-                    players[j].hp = (players[j].hp + mag).min(MAX_HP);
-                }
-                Effect::InstantDamage => {
-                    // Magic damage: ignores armour, still runs the i-frame rule.
-                    let applied = players[j].take_damage(mag);
-                    if applied > 0.0 {
-                        ev[j].damage_taken += applied;
-                        if !same_team {
-                            ev[owner].damage_dealt += applied;
-                        } else if !is_self {
-                            ev[owner].friendly_damage += applied;
-                        }
-                    }
-                }
-                _ => {}
+            if effect == Effect::InstantHealth {
+                players[j].heal(mag);
+            } else {
+                combat::hurt_by(owner, j, mag, Damage::Magic, players, ev);
             }
         } else {
             let ticks = (effect.splash_seconds() * scale / DT) as u32;
@@ -248,15 +259,18 @@ fn apply_splash(
 }
 
 /// Advance every projectile one tick and resolve any hits. Dead projectiles
-/// (grounded, off-platform, expired, spent) are removed.
+/// (grounded, off-platform, expired, spent) are removed. Returns the explosions they set
+/// off: wind charges, and crystals hit by arrows (which are taken out of `crystals`).
 #[allow(clippy::needless_range_loop)]
 pub(crate) fn step_all(
     projectiles: &mut Vec<Projectile>,
     players: &mut [Player],
+    crystals: &mut Vec<Crystal>,
     world: &BlockWorld,
     terrain: &Terrain,
     ev: &mut [StepEvents],
-) {
+) -> Vec<Blast> {
+    let mut blasts = Vec::new();
     let n = players.len();
     let c = &cfg().combat;
     let arena_r = cfg().arena_radius + 2.0;
@@ -265,6 +279,8 @@ pub(crate) fn step_all(
         let (grav, drag) = match projectiles[idx].kind {
             ProjectileKind::Arrow => (c.arrow_gravity, c.arrow_drag),
             ProjectileKind::SplashPotion { .. } => (c.splash_potion_gravity, c.splash_potion_drag),
+            ProjectileKind::EnderPearl => (0.03, 0.99),
+            ProjectileKind::WindCharge => (0.0, 1.0),
         };
         let (old, new_pos) = {
             let pr = &mut projectiles[idx];
@@ -286,32 +302,64 @@ pub(crate) fn step_all(
             || projectiles[idx].life_ticks > 200
             || world.ray_blocked(old, seg, 1.0, terrain);
 
-        // A splash potion breaks on the first solid or entity contact, dumps
-        // its cloud, and is done - no per-target damage loop.
-        if let ProjectileKind::SplashPotion { effect, amplifier } = projectiles[idx].kind {
+        let at = |t: f32| Vec3::new(old.x + seg.x * t, old.y + seg.y * t, old.z + seg.z * t);
+
+        // Everything but an arrow is gone after the first thing it touches.
+        if !matches!(projectiles[idx].kind, ProjectileKind::Arrow) {
             let owner = projectiles[idx].owner;
-            let mut impact = if dead { Some(old) } else { None };
-            if impact.is_none() {
-                for j in 0..n {
-                    if j == owner || !players[j].alive() {
-                        continue;
-                    }
-                    let box_j = Aabb::player_at(players[j].pos).inflate(0.3);
-                    if let Some(t) = box_j.ray_intersect(old, seg) {
-                        if t <= 1.0 {
-                            impact = Some(Vec3::new(old.x + seg.x * t, old.y + seg.y * t, old.z + seg.z * t));
-                            break;
+            let hit = (0..n)
+                .filter(|&j| j != owner && players[j].alive())
+                .filter_map(|j| {
+                    let t = Aabb::player_at(players[j].pos).inflate(0.3).ray_intersect(old, seg)?;
+                    (t <= 1.0 && !world.ray_blocked(old, seg, t, terrain)).then_some((j, t))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if hit.is_none() && !dead {
+                idx += 1;
+                continue;
+            }
+            let pr = projectiles.swap_remove(idx);
+            let wall = world.ray_hit(old, seg, 1.0, terrain);
+            let point = match (hit, wall) {
+                (Some((_, t)), _) | (None, Some((_, t, _))) => at(t),
+                _ => old,
+            };
+            match pr.kind {
+                ProjectileKind::SplashPotion { effect, amplifier } => {
+                    apply_splash(effect, amplifier, point, owner, pr.owner_team, players, ev);
+                }
+                ProjectileKind::EnderPearl if players[owner].alive() => {
+                    let hurt = players[owner].teleport(old);
+                    let p = &mut players[owner];
+                    let height = p.hitbox_height();
+                    crate::collision::push_out_of_solids(&mut p.pos, &mut p.vel, height, world, terrain);
+                    ev[owner].damage_taken += hurt.lost;
+                }
+                ProjectileKind::WindCharge => {
+                    if let Some((j, _)) = hit {
+                        let hurt = combat::hurt_by(owner, j, 1.0, Damage::Projectile, players, ev);
+                        let speed = seg.horizontal_length();
+                        if hurt.full && speed > 1e-4 {
+                            combat::knock_back(&mut players[j], &[(c.base_knockback, seg.x / speed, seg.z / speed)]);
                         }
+                        blasts.push(Blast::wind_charge(point, owner));
+                    } else if let Some((_, _, n)) = wall {
+                        let out = Vec3::new(point.x + 0.25 * n.x, point.y + 0.25 * n.y, point.z + 0.25 * n.z);
+                        blasts.push(Blast::wind_charge(out, owner));
                     }
                 }
+                _ => {}
             }
-            if let Some(pt) = impact {
-                let team = projectiles[idx].owner_team;
-                apply_splash(effect, amplifier, pt, owner, team, players, ev);
-                projectiles.swap_remove(idx);
-            } else {
-                idx += 1;
-            }
+            continue;
+        }
+
+        let struck = crystals.iter().position(|c| {
+            c.hitbox().inflate(0.3).ray_intersect(old, seg).is_some_and(|t| t <= 1.0 && !world.ray_blocked(old, seg, t, terrain))
+        });
+        if let Some(k) = struck {
+            let crystal = crystals.swap_remove(k);
+            blasts.push(Blast::deadly(crystal.pos, CRYSTAL_RADIUS, projectiles[idx].owner));
+            projectiles.swap_remove(idx);
             continue;
         }
 
@@ -334,32 +382,21 @@ pub(crate) fn step_all(
                 let v = projectiles[idx].vel;
                 let speed = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
                 let pr_dmg = (speed * projectiles[idx].base_damage).ceil().max(0.0);
-                let pr_team = projectiles[idx].owner_team;
-                let same_team = players[j].team == pr_team;
-                let ff = cfg().friendly_fire;
-                if !same_team || ff {
-                    let ts = players[j].target_state();
+                let same_team = players[j].team == projectiles[idx].owner_team;
+                if !same_team || cfg().friendly_fire {
                     // Shields catch arrows within the frontal arc too.
                     let src = projectiles[idx].pos;
                     let arrow_from = Vec3::new(src.x - seg.x, src.y - seg.y, src.z - seg.z);
-                    let blocked = combat::shield_blocks(&ts, arrow_from);
-                    let mut raw = combat::apply_armor_reduction(pr_dmg, ts.armor);
-                    if blocked {
-                        raw *= 1.0 - c.shield_damage_block;
-                    }
-                    let (applied, nl, refresh) =
-                        combat::apply_iframes(raw, ts.hurt_time_left, ts.last_damage);
-                    if applied > 0.0 {
-                        players[j].apply_hit(applied, nl, refresh);
-                        if same_team {
-                            ev[owner].friendly_damage += applied;
-                        } else {
-                            ev[owner].damage_dealt += applied;
-                        }
-                        ev[j].damage_taken += applied;
+                    let blocked = combat::shield_blocks(&players[j].target_state(), arrow_from);
+                    let raw = if blocked { pr_dmg * (1.0 - c.shield_damage_block) } else { pr_dmg };
+                    let hurt = combat::hurt_by(owner, j, raw, Damage::Projectile, players, ev);
+                    if hurt.landed {
                         // Flame (bow): the arrow ignites the target.
                         if projectiles[idx].flame {
                             players[j].burn_time_left = players[j].burn_time_left.max(c.flame_seconds);
+                        }
+                        if projectiles[idx].slow_falling {
+                            players[j].effects.apply(Effect::SlowFalling, 0, SLOW_FALLING_ARROW_TICKS);
                         }
                         if !blocked {
                             // Base arrow knockback + Punch, scaled by the
@@ -368,7 +405,7 @@ pub(crate) fn step_all(
                             let resist = (1.0 - players[j].armor.knockback_resistance).clamp(0.0, 1.0);
                             let sp = (v.x * v.x + v.z * v.z).sqrt().max(1e-4);
                             let p = &mut players[j];
-                            if refresh {
+                            if hurt.full {
                                 combat::knock_back(p, &[(c.base_knockback, v.x / sp, v.z / sp)]);
                             }
                             if let Some((_, vel)) = p.incoming_knockback.last_mut().filter(|_| punch > 0.0) {
@@ -393,7 +430,11 @@ pub(crate) fn step_all(
             idx += 1;
         }
     }
+    blasts
 }
+
+/// An arrow carries an eighth of the long Slow Falling potion's 4 minutes.
+const SLOW_FALLING_ARROW_TICKS: u32 = 600;
 
 #[cfg(test)]
 mod tests {
@@ -460,7 +501,7 @@ mod tests {
         let mut target = Player::new(1);
         target.pos = Vec3::new(0.0, 0.0, 3.0); // straight ahead, inside the cloud
         let mut ps = Vec::new();
-        spawn_splash(&mut ps, &mut thrower, 0, Item::SplashPoison);
+        throw_item(&mut ps, &mut thrower, 0, Item::SplashPoison);
         assert_eq!(thrower.counts[Item::SplashPoison.index()], 1, "one potion consumed");
         assert_eq!(ps.len(), 1);
 
@@ -469,7 +510,7 @@ mod tests {
         let world = BlockWorld::default();
         let mut ev = [StepEvents::default(); 2];
         for _ in 0..30 {
-            step_all(&mut ps, &mut players, &world, &terrain, &mut ev);
+            step_all(&mut ps, &mut players, &mut Vec::new(), &world, &terrain, &mut ev);
             if ps.is_empty() {
                 break;
             }
@@ -496,13 +537,13 @@ mod tests {
         p.counts[Item::SplashSpeed.index()] = 1;
         p.pitch = 1.4; // look almost straight down so it lands at our feet
         let mut ps = Vec::new();
-        spawn_splash(&mut ps, &mut p, 0, Item::SplashSpeed);
+        throw_item(&mut ps, &mut p, 0, Item::SplashSpeed);
         let mut players = [p];
         let terrain = Terrain::flat();
         let world = BlockWorld::default();
         let mut ev = [StepEvents::default(); 1];
         for _ in 0..20 {
-            step_all(&mut ps, &mut players, &world, &terrain, &mut ev);
+            step_all(&mut ps, &mut players, &mut Vec::new(), &world, &terrain, &mut ev);
             if ps.is_empty() {
                 break;
             }
@@ -528,7 +569,7 @@ mod tests {
             let world = BlockWorld::default();
             let mut ev = [StepEvents::default(); 2];
             for _ in 0..40 {
-                step_all(&mut ps, &mut players, &world, &terrain, &mut ev);
+                step_all(&mut ps, &mut players, &mut Vec::new(), &world, &terrain, &mut ev);
             }
             players[1].receive_knockback();
             (players[1].burn_time_left, players[1].vel.z.abs())
@@ -560,7 +601,7 @@ mod tests {
             let world = BlockWorld::default();
             let mut ev = [StepEvents::default(); 2];
             for _ in 0..40 {
-                step_all(&mut ps, &mut players, &world, &terrain, &mut ev);
+                step_all(&mut ps, &mut players, &mut Vec::new(), &world, &terrain, &mut ev);
             }
             ev[1].damage_taken
         };

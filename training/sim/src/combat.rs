@@ -7,8 +7,8 @@
 //! An attack has two halves, as over a real connection. `swing` is the client's:
 //! an eye-ray target pick and the sprint-hit sprint-reset. `land` is the server's,
 //! half a ping later: the damage / knockback math (`resolve_attack` +
-//! `apply_*_knockback`), attack exhaustion and the sweep AoE. Bows/crossbows
-//! live in `projectile.rs`.
+//! `apply_*_knockback`), attack exhaustion, the sweep AoE and the mace's smash.
+//! The spear is in `spear.rs`, bows/crossbows in `projectile.rs`.
 
 pub const MAX_HP: f32 = 20.0;
 /// Vanilla `isSweepAttack`: no sweep at or above 2.5x the walk speed attribute
@@ -18,7 +18,9 @@ const SWEEP_MAX_MOVE_PER_TICK: f32 = 2.5 * crate::physics::WALK_ACCEL_PER_TICK;
 use crate::arena::StepEvents;
 use crate::blocks::BlockWorld;
 use crate::config::cfg;
-use crate::kit::Item;
+use crate::crystal::Crystal;
+use crate::explosion;
+use crate::kit::{Gear, Item};
 use crate::physics::{aabb_overlap, look_direction, Aabb, Vec3, EYE_HEIGHT, PLAYER_HEIGHT, PLAYER_RADIUS};
 use crate::player::{add_exhaustion, half_trip_ticks, Player};
 use crate::terrain::Terrain;
@@ -33,20 +35,74 @@ pub enum HitType {
 }
 
 /// The victim's armour profile (from their kit's `Loadout`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Armor {
     pub points: f32,
     pub toughness: f32,
+    /// Protection: 1 point per level, against everything but starving.
     pub protection_epf: f32,
+    /// Blast Protection: 2 more points per level, against explosions only.
+    pub blast_epf: f32,
+    /// Feather Falling: 3 more points per level, against falls and ender pearls.
+    pub fall_epf: f32,
     /// Knockback Resistance attribute, 0..1: fraction of an incoming
-    /// knockback impulse ignored (0 unless a config's `enchants` sets it).
+    /// knockback impulse ignored (netherite, or a config's `enchants`).
     pub knockback_resistance: f32,
+    /// The same for the push of explosions (Blast Protection, 0.15 per level).
+    pub explosion_knockback_resistance: f32,
 }
 
-/// The stats of the weapon a melee hit is resolved with. When attribute
-/// swapping is in play this is the *previously* held weapon, not the one
-/// now in hand (see `swing`).
-#[derive(Debug, Clone, Copy)]
+/// What hurts a player, which decides what of their armour helps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Damage {
+    /// A hit, with the attacker's Breach level.
+    Melee { breach: u32 },
+    Projectile,
+    Explosion,
+    Lava,
+    /// Being on fire.
+    Burn,
+    Fall,
+    EnderPearl,
+    Magic,
+    /// Flying into a wall with an elytra.
+    Wall,
+    Starve,
+}
+
+impl Damage {
+    pub fn is_fire(self) -> bool {
+        matches!(self, Damage::Lava | Damage::Burn)
+    }
+
+    /// `damage` after armour points and the protection enchantments.
+    pub fn after_armor(self, damage: f32, armor: &Armor) -> f32 {
+        let after_points = match self {
+            Damage::Melee { breach } => after_armor_points(damage, armor, 0.15 * breach as f32),
+            Damage::Projectile | Damage::Explosion | Damage::Lava => after_armor_points(damage, armor, 0.0),
+            _ => damage,
+        };
+        let epf = match self {
+            Damage::Starve => return after_points,
+            Damage::Explosion => armor.protection_epf + armor.blast_epf,
+            Damage::Fall | Damage::EnderPearl => armor.protection_epf + armor.fall_epf,
+            _ => armor.protection_epf,
+        };
+        after_points * (1.0 - epf.clamp(0.0, 20.0) / 25.0)
+    }
+}
+
+/// Vanilla `CombatRules.getDamageAfterAbsorb`. `breach` is taken off the share that
+/// the armour absorbs.
+fn after_armor_points(damage: f32, armor: &Armor, breach: f32) -> f32 {
+    let g = (armor.points - 4.0 * damage / (8.0 + armor.toughness)).clamp(armor.points * 0.2, 20.0);
+    damage * (1.0 - (g / 25.0 - breach).clamp(0.0, 1.0))
+}
+
+/// The stats of the weapon a melee hit is resolved with. Damage and speed are
+/// attributes, so under attribute swapping they are the *previously* held weapon's;
+/// everything else belongs to the item now in hand (see `swing`).
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Weapon {
     pub base_damage: f32,
     pub sharpness_bonus: f32,
@@ -56,12 +112,22 @@ pub struct Weapon {
     /// A full-charge, near-stationary, grounded swing with this weapon
     /// triggers the sweep AoE. Vanilla: swords only.
     pub sweeps: bool,
+    /// Share of the hit that Sweeping Edge adds to a sweep.
+    pub sweep_ratio: f32,
+    pub knockback: u32,
+    pub fire_aspect: u32,
+    pub is_mace: bool,
+    pub density: u32,
+    pub wind_burst: u32,
+    pub breach: u32,
 }
 
 pub struct AttackResult {
-    /// Damage after armor and shield but *before* the hurt-invulnerability /
-    /// last-damage rule - the caller applies that (see `apply_iframes`).
-    pub full_damage: f32,
+    /// Damage after the shield but before the hurt timer and armour, which
+    /// `Player::hurt` applies in vanilla's order.
+    pub damage: f32,
+    /// The part of it a sweep's Sweeping Edge scales with (no enchantment damage).
+    pub base_damage: f32,
     pub hit_type: HitType,
     /// The target's raised shield caught this hit (from within the frontal
     /// arc): damage reduced, no knockback.
@@ -93,6 +159,8 @@ pub struct AttackerState {
     /// Flat melee-damage delta from Strength / Weakness (see `effects`),
     /// added to the weapon base before the attack-charge multiplier.
     pub effect_damage_add: f32,
+    pub fall_distance: f32,
+    pub gliding: bool,
 }
 
 /// The subset of target state needed to resolve a melee attack.
@@ -101,9 +169,6 @@ pub struct TargetState {
     pub yaw: f32,
     /// Shield raised far enough to block *and* not currently axe-disabled.
     pub shield_up: bool,
-    pub hurt_time_left: f32,
-    pub last_damage: f32,
-    pub armor: Armor,
 }
 
 /// Vanilla's "attack strength scale" for a weapon with the given recharge
@@ -194,9 +259,13 @@ pub fn resolve_attack(
         (weapon.base_damage + attacker.effect_damage_add).max(0.0) * damage_multiplier(strength);
     let charged = strength > combat.charged_hit_threshold;
     let hit_type = hit_type(attacker, weapon);
+    if weapon.is_mace && attacker.can_smash() {
+        damage += smash_damage(attacker.fall_distance, weapon.density);
+    }
     if hit_type == HitType::Critical {
         damage *= combat.crit_damage_multiplier;
     }
+    let base_damage = damage;
     // Enchantment damage scales linearly with charge and is not crit-boosted.
     damage += weapon.sharpness_bonus * strength;
 
@@ -206,8 +275,6 @@ pub fn resolve_attack(
         && charged
         && attacker.dist_moved_last_tick < SWEEP_MAX_MOVE_PER_TICK;
 
-    let mut damage = apply_armor_reduction(damage, target.armor);
-
     let blocked = shield_blocks(target, attacker.pos);
     // An axe hit (or attribute-swapped axe trait) that lands on a *raised*
     // shield disables it - whether or not the block itself succeeds.
@@ -216,57 +283,85 @@ pub fn resolve_attack(
         damage *= 1.0 - combat.shield_damage_block;
     }
 
-    AttackResult { full_damage: damage, hit_type, blocked, disable_shield, triggers_sweep }
+    AttackResult { damage, base_damage, hit_type, blocked, disable_shield, triggers_sweep }
 }
 
-/// Pre-i-frame damage a secondary sweep victim takes.
-pub fn resolve_sweep_hit(armor: Armor) -> f32 {
-    apply_armor_reduction(cfg().combat.sweep_damage, armor)
-}
-
-/// Applies armor points + Protection to incoming damage, in vanilla's two
-/// steps (`CombatRules.getDamageAfterAbsorb` then `getDamageAfterMagicAbsorb`).
-/// The pre-1.9 `nextFloat()*0.5+0.5` roll on the enchantment factor is gone:
-/// modern Java Edition sums the EPF, clamps to 20, and reduces by `epf/25`
-/// deterministically.
-pub fn apply_armor_reduction(damage: f32, armor: Armor) -> f32 {
-    let g = (armor.points - 4.0 * damage / (8.0 + armor.toughness)).clamp(armor.points * 0.2, 20.0);
-    apply_epf_only(damage * (1.0 - g / 25.0), armor)
-}
-
-/// The Protection half of the formula only - for damage that bypasses armor
-/// points (`#minecraft:bypasses_armor`: fall, magic, ...), where the generic
-/// Protection enchantment still applies via its EPF.
-pub fn apply_epf_only(damage: f32, armor: Armor) -> f32 {
-    let epf = armor.protection_epf.clamp(0.0, 20.0);
-    damage * (1.0 - epf / 25.0)
-}
-
-/// Weapon stats for a melee hit. `base_item` is what the game resolves the
-/// hit *with* (the previously held item under attribute swapping); `held`
-/// is what is in hand now and provides the enchantment bonus.
-pub(crate) fn weapon_for(base_item: Item, held: Item, sharpness: u32) -> Weapon {
-    let c = &cfg().combat;
-    let (base, recharge, disables, sweeps) = match base_item {
-        Item::Sword => (c.sword_base_damage, c.attack_recharge_seconds, false, true),
-        Item::Axe => (c.axe_base_damage, c.axe_attack_recharge_seconds, true, false),
-        Item::Pickaxe => (c.pickaxe_base_damage, 1.0 / 1.2, false, false),
-        // fist / bow / anything else
-        _ => (1.0, 0.25, false, false),
-    };
-    // Sharpness lives on the sword only (the UHC axe/pick carry Efficiency).
-    let sharpness_bonus = if held == Item::Sword && sharpness > 0 {
-        c.sharpness_per_level * sharpness as f32 + 0.5
-    } else {
-        0.0
-    };
-    Weapon {
-        base_damage: base,
-        sharpness_bonus,
-        recharge_seconds: recharge,
-        disables_shield: disables,
-        sweeps,
+impl AttackerState {
+    /// Vanilla `MaceItem.canSmashAttack`.
+    fn can_smash(&self) -> bool {
+        self.fall_distance > SMASH_MIN_FALL && !self.gliding
     }
+}
+
+/// How far to fall for a mace to smash, and for the shove around it to double.
+const SMASH_MIN_FALL: f32 = 1.5;
+const HEAVY_SMASH_FALL: f32 = 5.0;
+/// Reach and strength of that shove.
+const SMASH_SHOVE_RADIUS: f32 = 3.5;
+const SMASH_SHOVE_POWER: f32 = 0.7;
+
+/// What a mace adds after falling `fall` blocks: 4 a block for the first 3, 2 for the
+/// next 5, 1 after that, and 0.5 a block per Density level.
+fn smash_damage(fall: f32, density: u32) -> f32 {
+    let bonus = if fall <= 3.0 {
+        4.0 * fall
+    } else if fall <= 8.0 {
+        12.0 + 2.0 * (fall - 3.0)
+    } else {
+        22.0 + fall - 8.0
+    };
+    bonus + 0.5 * density as f32 * fall
+}
+
+/// Weapon stats for a melee hit. `base_item` is whose attributes the game resolves the
+/// hit with (the previously held item under attribute swapping); `held` is what is in
+/// hand now: its enchantments, and whether it sweeps, smashes or disables shields.
+pub(crate) fn weapon_for(base_item: Item, held: Item, gear: &Gear) -> Weapon {
+    let c = &cfg().combat;
+    let tier = if gear.netherite { 1.0 } else { 0.0 };
+    let (base, recharge) = match base_item {
+        Item::Sword => (c.sword_base_damage + tier, c.attack_recharge_seconds),
+        Item::Axe => (c.axe_base_damage + tier, c.axe_attack_recharge_seconds),
+        Item::Pickaxe => (c.pickaxe_base_damage + tier, 1.0 / 1.2),
+        Item::Mace | Item::BreachMace => (6.0, 1.0 / 0.6),
+        Item::Spear => (4.0 + tier, crate::spear::stats(gear).recharge_seconds),
+        // fist / bow / anything else
+        _ => (1.0, 0.25),
+    };
+    let sharpness = match held {
+        Item::Sword => gear.sharpness,
+        Item::Axe => gear.axe_sharpness,
+        Item::Spear => gear.spear_sharpness,
+        _ => 0,
+    };
+    let weapon = Weapon {
+        base_damage: base,
+        sharpness_bonus: if sharpness > 0 { c.sharpness_per_level * sharpness as f32 + 0.5 } else { 0.0 },
+        recharge_seconds: recharge,
+        disables_shield: held == Item::Axe,
+        ..Weapon::default()
+    };
+    match held {
+        Item::Sword => Weapon {
+            sweeps: true,
+            sweep_ratio: if gear.sweeping > 0 { gear.sweeping as f32 / (gear.sweeping + 1) as f32 } else { 0.0 },
+            knockback: gear.knockback,
+            fire_aspect: gear.fire_aspect,
+            ..weapon
+        },
+        Item::Mace => Weapon { is_mace: true, density: gear.density, wind_burst: gear.wind_burst, ..weapon },
+        Item::BreachMace => Weapon { is_mace: true, breach: gear.breach, ..weapon },
+        _ => weapon,
+    }
+}
+
+/// Who or what a swing goes for.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Target {
+    Player(usize),
+    Crystal(u32),
+    /// Everything along the spear, which the server finds out itself.
+    Stab,
 }
 
 /// A melee attack on its way to the server, with everything the server knows
@@ -274,12 +369,13 @@ pub(crate) fn weapon_for(base_item: Item, held: Item, sharpness: u32) -> Weapon 
 #[derive(Clone)]
 pub(crate) struct Swing {
     pub ticks_left: u32,
-    attacker: usize,
-    target: usize,
-    eye: Vec3,
-    forward: Vec3,
-    state: AttackerState,
-    weapon: Weapon,
+    pub attacker: usize,
+    pub target: Target,
+    pub eye: Vec3,
+    pub look: Vec3,
+    pub forward: Vec3,
+    pub state: AttackerState,
+    pub weapon: Weapon,
 }
 
 /// Player `i` clicks: the client's half of a melee attack. Like both live
@@ -290,6 +386,7 @@ pub(crate) struct Swing {
 pub(crate) fn swing(
     i: usize,
     players: &mut [Player],
+    crystals: &[Crystal],
     world: &BlockWorld,
     terrain: &Terrain,
     ev: &mut [StepEvents],
@@ -300,7 +397,7 @@ pub(crate) fn swing(
     let look = look_direction(atk.yaw, atk.pitch);
     // The attacker raycasts against its own (latency-stale) view of everyone
     // else, so a laggy swing lands where the target *was*.
-    let mut picked: Option<(usize, f32)> = None;
+    let mut picked: Option<(Target, f32)> = None;
     for j in 0..players.len() {
         if j == i || !players[j].alive() {
             continue;
@@ -311,20 +408,37 @@ pub(crate) fn swing(
                 && picked.is_none_or(|(_, bt)| t < bt)
                 && !world.ray_blocked(eye, look, t, terrain)
             {
-                picked = Some((j, t));
+                picked = Some((Target::Player(j), t));
             }
         }
+    }
+    for c in crystals.iter().filter(|c| c.seen_by(atk)) {
+        if let Some(t) = c.hitbox().ray_intersect(eye, look) {
+            if t <= combat_cfg.attack_reach
+                && picked.is_none_or(|(_, bt)| t < bt)
+                && !world.ray_blocked(eye, look, t, terrain)
+            {
+                picked = Some((Target::Crystal(c.id), t));
+            }
+        }
+    }
+
+    // Attribute swap (MC-28289): a same-tick slot switch makes the hit
+    // resolve with the *previously* held item's damage and speed.
+    let swapped = cfg().attribute_swapping && atk.held_changed_this_step;
+    let base_item = if swapped { atk.prev_held } else { atk.held };
+    let weapon = weapon_for(base_item, atk.held, &atk.gear);
+    if atk.held == Item::Spear {
+        // A stab needs a full charge, and works on thin air (for its lunge).
+        if atk.time_since_last_attack < weapon.recharge_seconds - 1e-4 {
+            return None;
+        }
+        picked = Some((Target::Stab, 0.0));
     }
     let Some((target, _)) = picked else {
         ev[i].swing_waste = 1.0;
         return None;
     };
-
-    // Attribute swap (MC-28289): a same-tick slot switch makes the hit
-    // resolve with the *previously* held item's damage / speed / traits.
-    let swapped = cfg().attribute_swapping && atk.held_changed_this_step;
-    let base_item = if swapped { atk.prev_held } else { atk.held };
-    let weapon = weapon_for(base_item, atk.held, atk.sharpness);
     let state = AttackerState {
         pos: atk.pos,
         falling: atk.fall_distance > 0.0,
@@ -334,23 +448,29 @@ pub(crate) fn swing(
         dist_moved_last_tick: atk.dist_moved_last_tick,
         time_since_last_attack: atk.time_since_last_attack,
         effect_damage_add: atk.effects.attack_damage_add(),
+        fall_distance: atk.fall_distance,
+        gliding: atk.gliding,
     };
     let hit_type = hit_type(&state, &weapon);
-    ev[i].swept = hit_type == HitType::Sweep;
-    ev[i].swing_waste = 1.0 - strength_scale(state.time_since_last_attack, weapon.recharge_seconds);
+    if matches!(target, Target::Player(_)) {
+        ev[i].swept = hit_type == HitType::Sweep && !(weapon.is_mace && state.can_smash());
+        ev[i].swing_waste = 1.0 - strength_scale(state.time_since_last_attack, weapon.recharge_seconds);
+    }
 
     let swing = Swing {
         ticks_left: half_trip_ticks(atk.delay_ms),
         attacker: i,
         target,
         eye,
+        look,
         forward: atk.forward(),
         state,
         weapon,
     };
     let atk = &mut players[i];
     atk.time_since_last_attack = 0.0;
-    if hit_type == HitType::SprintKnockback || atk.knockback > 0 {
+    let knocks = hit_type == HitType::SprintKnockback || weapon.knockback > 0;
+    if knocks && matches!(target, Target::Player(_)) {
         atk.vel.x *= 0.6;
         atk.vel.z *= 0.6;
         atk.sprinting = false;
@@ -359,14 +479,20 @@ pub(crate) fn swing(
     Some(swing)
 }
 
-/// The server's half: `s` arrives, is checked against where the target is *now*
-/// (vanilla `handleInteract`) and does its damage, knockback and sweep. The
-/// knockback still has to travel to the victim's client.
+/// The server's half of a hit on a player: `s` arrives, is checked against where the
+/// target is *now* (vanilla `handleInteract`) and does its damage, knockback and sweep.
+/// The knockback still has to travel to the victim's client.
 #[allow(clippy::needless_range_loop)]
-pub(crate) fn land(s: Swing, players: &mut [Player], ev: &mut [StepEvents]) {
-    let n = players.len();
+pub(crate) fn land(
+    s: Swing,
+    tj: usize,
+    players: &mut [Player],
+    world: &BlockWorld,
+    terrain: &Terrain,
+    ev: &mut [StepEvents],
+) {
     let combat_cfg = &cfg().combat;
-    let (i, tj) = (s.attacker, s.target);
+    let i = s.attacker;
     if !players[i].alive() || !players[tj].alive() {
         return;
     }
@@ -376,8 +502,7 @@ pub(crate) fn land(s: Swing, players: &mut [Player], ev: &mut [StepEvents]) {
     }
     let same_team = players[i].team == players[tj].team;
     let friendly_fire = cfg().friendly_fire;
-    let target_state = players[tj].target_state();
-    let result = resolve_attack(&s.state, &s.weapon, &target_state);
+    let result = resolve_attack(&s.state, &s.weapon, &players[tj].target_state());
 
     // Any landed hit costs 0.1 exhaustion.
     add_exhaustion(&mut players[i], combat_cfg.attack_exhaustion);
@@ -392,63 +517,104 @@ pub(crate) fn land(s: Swing, players: &mut [Player], ev: &mut [StepEvents]) {
         tp.shield_time = 0.0;
     }
 
-    let (applied, new_last, refresh) =
-        apply_iframes(result.full_damage, target_state.hurt_time_left, target_state.last_damage);
-    if applied > 0.0 {
-        players[tj].apply_hit(applied, new_last, refresh);
-        if same_team {
-            ev[i].friendly_damage += applied;
-        } else {
-            ev[i].damage_dealt += applied;
+    let hurt = hurt_by(i, tj, result.damage, Damage::Melee { breach: s.weapon.breach }, players, ev);
+    if hurt.landed && !result.blocked {
+        // Fire Aspect (sword): a landed hit ignites the target.
+        if s.weapon.fire_aspect > 0 {
+            let secs = s.weapon.fire_aspect as f32 * combat_cfg.fire_aspect_seconds_per_level;
+            players[tj].burn_time_left = players[tj].burn_time_left.max(secs);
         }
-        ev[tj].damage_taken += applied;
-        if !result.blocked {
-            // Fire Aspect (sword): a landed hit ignites the target.
-            let fa = players[i].fire_aspect;
-            if fa > 0 {
-                let secs = fa as f32 * combat_cfg.fire_aspect_seconds_per_level;
-                players[tj].burn_time_left = players[tj].burn_time_left.max(secs);
-            }
-            let knockback = players[i].knockback;
-            apply_knockback(s.state.pos, s.forward, knockback, &mut players[tj], result.hit_type, refresh);
-            if refresh {
-                ev[i].full_hit_on = Some(tj);
-                ev[i].crit = result.hit_type == HitType::Critical;
-            }
+        apply_knockback(s.state.pos, s.forward, s.weapon.knockback, &mut players[tj], result.hit_type, hurt.full);
+        if hurt.full {
+            ev[i].full_hit_on = Some(tj);
+            ev[i].crit = result.hit_type == HitType::Critical;
+        }
+        if s.weapon.is_mace && s.state.can_smash() {
+            smash(&s, tj, players, world, terrain, ev);
         }
     }
 
     if result.triggers_sweep {
-        let tp = players[tj].pos;
-        let sr = cfg().combat.sweep_range;
-        let sweep_box = Aabb {
-            min: Vec3::new(tp.x - PLAYER_RADIUS - sr, tp.y - 0.25, tp.z - PLAYER_RADIUS - sr),
-            max: Vec3::new(tp.x + PLAYER_RADIUS + sr, tp.y + PLAYER_HEIGHT + 0.25, tp.z + PLAYER_RADIUS + sr),
-        };
-        for k in 0..n {
-            if k == i || k == tj || !players[k].alive() {
-                continue;
-            }
-            let k_ally = players[k].team == players[i].team;
-            if k_ally && !friendly_fire {
-                continue;
-            }
-            if !aabb_overlap(&Aabb::player_at(players[k].pos), &sweep_box) {
-                continue;
-            }
-            let ks = players[k].target_state();
-            let raw = resolve_sweep_hit(ks.armor);
-            let (dmg, nl, refresh) = apply_iframes(raw, ks.hurt_time_left, ks.last_damage);
-            if dmg > 0.0 {
-                players[k].apply_hit(dmg, nl, refresh);
-                if k_ally {
-                    ev[i].friendly_damage += dmg;
-                } else {
-                    ev[i].damage_dealt += dmg;
-                }
-                ev[k].damage_taken += dmg;
-                apply_sweep_knockback(s.state.pos, &mut players[k]);
-            }
+        sweep(&s, tj, &result, players, ev);
+    }
+}
+
+/// `raw` damage from player `i` to player `j`, booked in both players' events.
+pub(crate) fn hurt_by(
+    i: usize,
+    j: usize,
+    raw: f32,
+    kind: Damage,
+    players: &mut [Player],
+    ev: &mut [StepEvents],
+) -> crate::player::Hurt {
+    let hurt = players[j].hurt(raw, kind);
+    ev[j].damage_taken += hurt.lost;
+    if i != j {
+        if players[i].team == players[j].team {
+            ev[i].friendly_damage += hurt.lost;
+        } else {
+            ev[i].damage_dealt += hurt.lost;
+        }
+    }
+    hurt
+}
+
+/// A mace hit out of a fall: it stops the fall, shoves whoever stands around the target,
+/// and with Wind Burst throws the attacker back up.
+fn smash(s: &Swing, tj: usize, players: &mut [Player], world: &BlockWorld, terrain: &Terrain, ev: &mut [StepEvents]) {
+    let i = s.attacker;
+    let center = players[tj].pos;
+    let heavy = if s.state.fall_distance > HEAVY_SMASH_FALL { 2.0 } else { 1.0 };
+    for (k, p) in players.iter_mut().enumerate() {
+        let d = Vec3::new(p.pos.x - center.x, p.pos.y - center.y, p.pos.z - center.z);
+        let dist = d.length();
+        if k == i || k == tj || !p.alive() || dist > SMASH_SHOVE_RADIUS || dist < 1e-4 {
+            continue;
+        }
+        let power = (SMASH_SHOVE_RADIUS - dist) * SMASH_SHOVE_POWER * heavy * (1.0 - p.armor.knockback_resistance);
+        if power > 0.0 {
+            p.shove(Vec3::new(d.x / dist * power, 0.7, d.z / dist * power));
+        }
+    }
+
+    let atk = &mut players[i];
+    let ticks = half_trip_ticks(atk.delay_ms);
+    atk.incoming_knockback.push((ticks, Vec3::new(0.0, 0.01, 0.0)));
+    atk.ignore_fall_from(s.state.pos.y);
+    atk.forget_fall(s.state.fall_distance);
+    if s.weapon.wind_burst > 0 {
+        let multiplier = [1.2, 1.75, 2.2][s.weapon.wind_burst.min(3) as usize - 1];
+        let blast = explosion::Blast::wind(s.state.pos, 3.5, multiplier, i);
+        explosion::hit_players(&blast, players, world, terrain, ev);
+    }
+}
+
+/// The hit on everybody else around the target of a sweep.
+#[allow(clippy::needless_range_loop)]
+fn sweep(s: &Swing, tj: usize, result: &AttackResult, players: &mut [Player], ev: &mut [StepEvents]) {
+    let i = s.attacker;
+    let tp = players[tj].pos;
+    let sr = cfg().combat.sweep_range;
+    let sweep_box = Aabb {
+        min: Vec3::new(tp.x - PLAYER_RADIUS - sr, tp.y - 0.25, tp.z - PLAYER_RADIUS - sr),
+        max: Vec3::new(tp.x + PLAYER_RADIUS + sr, tp.y + PLAYER_HEIGHT + 0.25, tp.z + PLAYER_RADIUS + sr),
+    };
+    let strength = strength_scale(s.state.time_since_last_attack, s.weapon.recharge_seconds);
+    let base = cfg().combat.sweep_damage + s.weapon.sweep_ratio * result.base_damage;
+    for k in 0..players.len() {
+        if k == i || k == tj || !players[k].alive() {
+            continue;
+        }
+        if players[k].team == players[i].team && !cfg().friendly_fire {
+            continue;
+        }
+        if !aabb_overlap(&Aabb::player_at(players[k].pos), &sweep_box) {
+            continue;
+        }
+        let raw = (base + s.weapon.sharpness_bonus) * strength;
+        if hurt_by(i, k, raw, Damage::Melee { breach: 0 }, players, ev).landed {
+            apply_sweep_knockback(s.state.pos, &mut players[k]);
         }
     }
 }
@@ -524,8 +690,9 @@ pub(crate) fn resolve_melee(
     terrain: &Terrain,
     ev: &mut [StepEvents],
 ) {
-    if let Some(s) = swing(i, players, world, terrain, ev) {
-        land(s, players, ev);
+    if let Some(s) = swing(i, players, &[], world, terrain, ev) {
+        let Target::Player(target) = s.target else { return };
+        land(s, target, players, world, terrain, ev);
     }
 }
 
@@ -534,7 +701,7 @@ mod tests {
     use super::*;
 
     fn diamond() -> Armor {
-        Armor { points: 20.0, toughness: 8.0, protection_epf: 0.0, knockback_resistance: 0.0 }
+        Armor { points: 20.0, toughness: 8.0, ..Armor::default() }
     }
 
     fn atk() -> AttackerState {
@@ -547,6 +714,8 @@ mod tests {
             dist_moved_last_tick: 0.0,
             time_since_last_attack: crate::player::FULLY_CHARGED,
             effect_damage_add: 0.0,
+            fall_distance: 0.0,
+            gliding: false,
         }
     }
 
@@ -555,9 +724,6 @@ mod tests {
             pos: Vec3::new(0.0, 0.0, 2.0),
             yaw: 0.0,
             shield_up: false,
-            hurt_time_left: 0.0,
-            last_damage: 0.0,
-            armor: diamond(),
         }
     }
 
@@ -565,8 +731,8 @@ mod tests {
     fn armor_reduction_is_deterministic_and_drops_the_pre_1_9_roll() {
         // Full diamond, no Protection: two identical calls must agree exactly
         // (the old formula rolled `nextFloat()*0.5+0.5` and would not).
-        let a = apply_armor_reduction(10.0, diamond());
-        let b = apply_armor_reduction(10.0, diamond());
+        let a = Damage::Projectile.after_armor(10.0, &diamond());
+        let b = Damage::Projectile.after_armor(10.0, &diamond());
         assert_eq!(a, b);
         assert!(a < 10.0 && a > 0.0);
     }
@@ -575,9 +741,9 @@ mod tests {
     fn epf_only_bypasses_armor_points() {
         let armored = Armor { protection_epf: 10.0, ..diamond() };
         // 10 EPF -> 1 - 10/25 = 0.6
-        assert!((apply_epf_only(5.0, armored) - 3.0).abs() < 1e-4);
+        assert!((Damage::Magic.after_armor(5.0, &armored) - 3.0).abs() < 1e-4);
         // and armor points do nothing here
-        assert_eq!(apply_epf_only(5.0, diamond()), 5.0);
+        assert_eq!(Damage::Magic.after_armor(5.0, &diamond()), 5.0);
     }
 
     #[test]
@@ -596,9 +762,9 @@ mod tests {
 
     #[test]
     fn only_a_sword_triggers_the_sweep_aoe() {
-        let sword = weapon_for(Item::Sword, Item::Sword, 0);
-        let axe = weapon_for(Item::Axe, Item::Axe, 0);
-        let fist = weapon_for(Item::Empty, Item::Empty, 0);
+        let sword = weapon_for(Item::Sword, Item::Sword, &Gear::default());
+        let axe = weapon_for(Item::Axe, Item::Axe, &Gear::default());
+        let fist = weapon_for(Item::Empty, Item::Empty, &Gear::default());
         assert!(resolve_attack(&atk(), &sword, &tgt()).triggers_sweep);
         assert!(!resolve_attack(&atk(), &axe, &tgt()).triggers_sweep);
         assert!(!resolve_attack(&atk(), &fist, &tgt()).triggers_sweep);
@@ -607,7 +773,7 @@ mod tests {
     fn knockback_pair(atk_knockback: u32, target_resist: f32) -> (Player, Player) {
         let mut a = Player::new(0);
         a.pos = Vec3::new(0.0, 0.0, 0.0);
-        a.knockback = atk_knockback;
+        a.gear.knockback = atk_knockback;
         let mut t = Player::new(1);
         t.pos = Vec3::new(0.0, 0.0, 2.0); // 2 blocks in +z from the attacker
         t.vel = Vec3::ZERO;
@@ -618,7 +784,7 @@ mod tests {
 
     /// `a` hits `t`, and the knockback reaches `t` right away.
     fn knock(a: &Player, t: &mut Player, hit_type: HitType, full_hit: bool) {
-        apply_knockback(a.pos, a.forward(), a.knockback, t, hit_type, full_hit);
+        apply_knockback(a.pos, a.forward(), a.gear.knockback, t, hit_type, full_hit);
         t.receive_knockback();
     }
 
@@ -645,7 +811,7 @@ mod tests {
 
     #[test]
     fn a_sprint_hit_needs_a_charged_swing() {
-        let sword = weapon_for(Item::Sword, Item::Sword, 0);
+        let sword = weapon_for(Item::Sword, Item::Sword, &Gear::default());
         let hit = |charge_seconds: f32| {
             let a = AttackerState { sprinting: true, time_since_last_attack: charge_seconds, ..atk() };
             resolve_attack(&a, &sword, &tgt()).hit_type
@@ -656,10 +822,8 @@ mod tests {
 
     #[test]
     fn sharpness_scales_with_charge_and_ignores_the_crit_multiplier() {
-        let bare = Armor { points: 0.0, toughness: 0.0, protection_epf: 0.0, knockback_resistance: 0.0 };
-        let target = TargetState { armor: bare, ..tgt() };
         let damage = |a: &AttackerState, sharp| {
-            resolve_attack(a, &weapon_for(Item::Sword, Item::Sword, sharp), &target).full_damage
+            resolve_attack(a, &weapon_for(Item::Sword, Item::Sword, &Gear { sharpness: sharp, ..Gear::default() }), &tgt()).damage
         };
         let bonus = |a: &AttackerState| damage(a, 3) - damage(a, 0);
         let falling = AttackerState { on_ground: false, falling: true, ..atk() };
@@ -694,7 +858,7 @@ mod tests {
         let mut players = [Player::new(0), Player::new(1)];
         players[0].pos = Vec3::new(0.0, 0.0, 0.0);
         players[0].held = Item::Sword;
-        players[0].fire_aspect = 1;
+        players[0].gear.fire_aspect = 1;
         players[0].time_since_last_attack = crate::player::FULLY_CHARGED;
         players[1].pos = Vec3::new(0.0, 0.0, 2.0);
         players[1].armor = diamond();
