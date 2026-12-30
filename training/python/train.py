@@ -342,6 +342,20 @@ def build_actions(act_out: dict, num_slots: int) -> np.ndarray:
     return rows  # ndarray [num_slots, ACTION_FLOATS_PER_SLOT]; env.step consumes it without a copy
 
 
+def act_for(model: ActorCritic, obs: torch.Tensor, hidden, live: np.ndarray) -> dict:
+    """`model.act`, computed only for the `live` slots. Opponents play the others and
+    those never train, so their lines are left 0. (An LSTM policy does all slots, to
+    keep its state in one piece.)"""
+    if hidden is not None or live.all():
+        return model.act(obs, hidden)
+    rows = torch.as_tensor(np.nonzero(live)[0])
+    full = {}
+    for key, part in model.act(obs[rows]).items():
+        if part is not None:
+            full[key] = part.new_zeros((len(live), *part.shape[1:])).index_copy_(0, rows, part)
+    return {**full, "hidden": None}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -840,10 +854,9 @@ def main():
         type=int,
         default=0,
         help="intra-op CPU threads for torch DURING ROLLOUT COLLECTION (default 0 = auto: "
-        "min(4, cpu_count // 3)). Each rollout step is one small forward pass, so this saturates "
-        "fast - a handful of threads gives ~1.4x, a thread-per-core then regresses by fighting the "
-        "Rust sim's own pool for cores. The PPO update wants far more - see --update-threads. Set 1 "
-        "for the old strictly-single-thread rollout.",
+        "min(4, cpu_count - 1)). The policies and the Rust sim take turns, so torch can have nearly "
+        "every core: with a pool of opponents on a 4-core server, 3 threads were 1.35x faster than 1. "
+        "Set 1 to disable.",
     )
     parser.add_argument(
         "--update-threads",
@@ -902,7 +915,7 @@ def main():
     if args.torch_threads > 0:
         rollout_threads = args.torch_threads
     else:
-        rollout_threads = min(4, max(1, cpu // 3))
+        rollout_threads = min(4, max(1, cpu - 1))
     if args.update_threads > 0:
         update_threads = args.update_threads
     else:
@@ -1195,16 +1208,17 @@ def main():
                 # Locked so a concurrent --pipeline-rollout weight sync
                 # (main thread, after its PPO update) can't race a forward
                 # pass here - a no-op lock when collect_model isn't shared.
+                live_slots = np.ones(num_slots, dtype=bool)
+                if opp_idx.size:
+                    live_slots[opp_idx] = ~opponents.controlled()
                 with model_lock:
-                    act_out = collect_model.act(obs, hidden)
+                    act_out = act_for(collect_model, obs, hidden, live_slots)
                 actions = build_actions(act_out, num_slots)
 
-                live_slots = np.ones(num_slots, dtype=bool)
                 if opp_idx.size:
                     opp_actions = actions[opp_idx]
                     opponents.act(obs[opp_idx], cur_obs_np[opp_idx], opp_actions)
                     actions[opp_idx] = opp_actions
-                    live_slots[opp_idx] = ~opponents.controlled()
                     trained_slots &= live_slots
 
                 next_obs_np, rewards, dones, info = env.step(actions)

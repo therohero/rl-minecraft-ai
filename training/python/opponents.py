@@ -32,6 +32,7 @@ import numpy as np
 import torch
 
 import features
+from ppo_agent import PolicyStack, sample_actions
 
 from logging_setup import get_logger
 
@@ -314,6 +315,11 @@ class OpponentPool:
             self._models[id(state_dict)] = (state_dict, model.eval())
         return self._models[id(state_dict)][1]
 
+    def built_models(self) -> list[torch.nn.Module]:
+        """The nets drawn so far that can be drawn again."""
+        current = {id(sd) for sd in (*self._snapshots, *self._pinned.values())}
+        return [m for k, (_, m) in self._models.items() if k in current]
+
     def report(self, name: str | None, won: bool) -> None:
         """The learner's result of one whole match against the pinned opponent `name`."""
         if name is not None:
@@ -338,11 +344,13 @@ class MatchOpponents:
         self._pool, self._rng, self._scripted_prob = pool, rng, scripted_prob
         self._team_size, self._to_actions, self._zero_hidden = team_size, to_actions, zero_hidden
         self._num_arenas = num_arenas
+        self._stack: PolicyStack | None = None
         self.restart()
 
     def restart(self) -> None:
         """New opponents everywhere (all matches were just reset)."""
         self._playing = [self._draw() for _ in range(self._num_arenas)]
+        self._plan = None
         self._hidden = self._zero_hidden(self._num_arenas * self._team_size)
 
     def _draw(self):
@@ -354,7 +362,36 @@ class MatchOpponents:
 
     def controlled(self) -> np.ndarray:
         """Mask over the rows: `False` where the live policy plays itself."""
-        return self._rows(lambda o: o[0] != "none")
+        return self._current_plan()["controlled"]
+
+    def _current_plan(self) -> dict:
+        """Who plays which rows; worked out again only after a match has ended."""
+        if self._plan is None:
+            models = {id(o[2]): o[2] for o in self._playing if o[0] == "net"}
+            self._plan = {
+                "controlled": self._rows(lambda o: o[0] != "none"),
+                "scripted": self._rows(lambda o: o[0] == "scripted"),
+                "nets": [(m, np.nonzero(self._rows(lambda o, m=m: o[2] is m))[0]) for m in models.values()],
+            }
+            if models and self._hidden is None:
+                self._plan["batch"] = self._batch(self._plan["nets"])
+        return self._plan
+
+    def _batch(self, nets: list) -> tuple[torch.Tensor, torch.Tensor, np.ndarray]:
+        """Lay the rows out as `[model, k]` for a `PolicyStack`: which row each place
+        reads (row 0 where a model has fewer), which places count, and their rows."""
+        known = {id(m) for m in self._stack.models} if self._stack else set()
+        if any(id(m) not in known for m, _ in nets):
+            # Everything the pool can draw, so this is rare, plus who is still playing.
+            wanted = {id(m): m for m in (*self._pool.built_models(), *(m for m, _ in nets))}
+            self._stack = PolicyStack(list(wanted.values()))
+        place = {id(m): i for i, m in enumerate(self._stack.models)}
+        shape = (len(place), max(rows.size for _, rows in nets))
+        index, used = np.zeros(shape, dtype=np.int64), np.zeros(shape, dtype=bool)
+        for model, rows in nets:
+            index[place[id(model)], : rows.size] = rows
+            used[place[id(model)], : rows.size] = True
+        return torch.as_tensor(index), torch.as_tensor(used), index[used]
 
     def scripted_arenas(self) -> np.ndarray:
         return np.array([o[0] == "scripted" for o in self._playing], dtype=bool)
@@ -363,20 +400,25 @@ class MatchOpponents:
     def act(self, obs: torch.Tensor, frame: np.ndarray, actions: np.ndarray) -> None:
         """Overwrite `actions` (one line per row) wherever an opponent plays.
         `obs`: what a policy sees; `frame`: the latest single observation."""
-        scripted = self._rows(lambda o: o[0] == "scripted")
+        plan = self._current_plan()
+        scripted = plan["scripted"]
         if scripted.any():
             # The whole batch, because a row's fighting style follows from its position.
             actions[scripted] = self._pool.scripted.actions(frame)[scripted]
-        for model in {id(o[2]): o[2] for o in self._playing if o[0] == "net"}.values():
-            rows = np.nonzero(self._rows(lambda o, m=model: o[2] is m))[0]
+        if "batch" in plan:
+            index, used, rows = plan["batch"]
+            out = self._stack.forward(obs[index])
+            actions[rows] = self._to_actions(sample_actions(*(o[used] for o in out)), rows.size)
+            return
+        for model, rows in plan["nets"]:  # recurrent policies, one at a time
             h = self._hidden
-            out = model.act(obs[rows], None if h is None else (h[0][:, rows], h[1][:, rows]))
+            out = model.act(obs[rows], (h[0][:, rows], h[1][:, rows]))
             actions[rows] = self._to_actions(out, rows.size)
-            if h is not None:
-                h[0][:, rows], h[1][:, rows] = out["hidden"]
+            h[0][:, rows], h[1][:, rows] = out["hidden"]
 
     def finish(self, arenas: np.ndarray, won: np.ndarray) -> None:
         """These arenas' matches ended (`won`: by the learner): draw new opponents."""
+        self._plan = None
         for arena, learner_won in zip(arenas, won):
             self._pool.report(self._playing[arena][1], bool(learner_won))
             self._playing[arena] = self._draw()

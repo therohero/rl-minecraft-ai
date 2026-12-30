@@ -7,7 +7,7 @@ import torch
 import features
 from features import BINARY_ACTION_DIM, CONTINUOUS_ACTION_DIM, HOTBAR_ACTION_DIM
 from opponents import enemy0_offset
-from ppo_agent import ActorCritic, RolloutBuffer, mirror_loss, style_loss
+from ppo_agent import ActorCritic, PolicyStack, RolloutBuffer, mirror_loss, sample_actions, style_loss
 
 
 CPU = torch.device("cpu")
@@ -268,3 +268,26 @@ def test_style_loss_copies_the_footwork_but_not_aim_and_swings():
     after = model(obs)
     assert torch.allclose(before[0][:, 2:], after[0][:, 2:])  # turns
     assert torch.allclose(before[2][:, 1], after[2][:, 1])  # attack
+
+
+def test_a_policy_stack_computes_what_each_policy_does_alone():
+    models = [ActorCritic(obs_dim=12, hidden_size=16, num_layers=2) for _ in range(4)]
+    with torch.no_grad():
+        models[1].continuous_log_std += 5.0  # past the cap
+    obs = torch.randn(4, 7, 12)
+    stacked = PolicyStack(models).forward(obs)
+    for k, model in enumerate(models):
+        for got, alone in zip(stacked, model.forward(obs[k])):
+            torch.testing.assert_close(got[k], alone, rtol=1e-4, atol=1e-5)
+
+
+def test_sampled_actions_follow_the_policy():
+    n = 40_000
+    mean, log_std = torch.full((n, 1), 0.5), torch.full((n, 1), -1.0)
+    buttons, slots = torch.full((n, 1), 1.0), torch.tensor([0.0, 1.0, 2.0]).expand(n, 3)
+    out = sample_actions(mean, log_std, buttons, slots)
+    assert abs(out["raw_cont"].mean() - 0.5) < 0.01
+    assert abs(out["raw_cont"].std() - np.exp(-1.0)) < 0.01
+    assert abs(out["binary_action"].mean() - torch.sigmoid(torch.tensor(1.0))) < 0.01
+    share = torch.bincount(out["slot_action"], minlength=3) / n
+    torch.testing.assert_close(share, torch.softmax(slots[0], 0), atol=0.01, rtol=0.0)

@@ -41,6 +41,24 @@ HIDDEN = 256
 NUM_LAYERS = 2
 
 
+def sample_actions(mean, log_std, binary_logits, slot_logits) -> dict:
+    """Draw an action from a policy's raw outputs (any leading shape). Plain tensor
+    ops rather than `torch.distributions`, because it runs every env step."""
+    eps = torch.randn_like(mean)
+    raw_cont = mean + log_std.exp() * eps
+    slot_log_probs = F.log_softmax(slot_logits, dim=-1)
+    # The class with the largest logit plus Gumbel noise is a draw from the softmax.
+    gumbel = -torch.empty_like(slot_logits).exponential_().log()
+    return {
+        "eps": eps,
+        "raw_cont": raw_cont,
+        "squashed_cont": torch.tanh(raw_cont),
+        "binary_action": (torch.rand_like(binary_logits) < torch.sigmoid(binary_logits)).to(mean.dtype),
+        "slot_log_probs": slot_log_probs,
+        "slot_action": (slot_logits + gumbel).argmax(-1),
+    }
+
+
 class ActorCritic(nn.Module):
     def __init__(
         self,
@@ -115,37 +133,27 @@ class ActorCritic(nn.Module):
     def act(self, obs: torch.Tensor, hidden=None):
         """Samples an action for rollout collection.
 
-        Runs every env step, so the sampling is done with plain tensor ops
-        rather than `torch.distributions` objects (measurably cheaper on the
-        tiny per-step batch). The log-prob formulas are exactly what
+        The log-prob formulas are exactly what
         `Normal` / `Bernoulli(logits=)` / `Categorical(logits=)` compute, so
         `evaluate()` - which still uses the distribution classes - reproduces
         these values (guarded by test_evaluate_matches_act_logprob).
         """
         mean, log_std, binary_logits, slot_logits, value, new_hidden = self.forward(obs, hidden)
-        std = log_std.exp()
+        drawn = sample_actions(mean, log_std, binary_logits, slot_logits)
 
-        # Continuous: reparameterised Gaussian sample + its log-prob.
-        eps = torch.randn_like(mean)
-        raw_cont = mean + std * eps
-        cont_logprob = (-0.5 * eps.pow(2) - log_std - _HALF_LOG_2PI).sum(-1)
-        squashed_cont = torch.tanh(raw_cont)
-
-        # Binary: independent Bernoulli per dim from logits.
-        binary_action = (torch.rand_like(binary_logits) < torch.sigmoid(binary_logits)).to(mean.dtype)
+        cont_logprob = (-0.5 * drawn["eps"].pow(2) - log_std - _HALF_LOG_2PI).sum(-1)
+        binary_action = drawn["binary_action"]
         binary_logprob = (
             binary_action * F.logsigmoid(binary_logits)
             + (1.0 - binary_action) * F.logsigmoid(-binary_logits)
         ).sum(-1)
 
-        # Slot: one categorical draw from logits.
-        slot_log_probs = F.log_softmax(slot_logits, dim=-1)
-        slot_action = torch.multinomial(slot_log_probs.exp(), 1).squeeze(-1)
-        slot_logprob = slot_log_probs.gather(-1, slot_action.unsqueeze(-1)).squeeze(-1)
+        slot_action = drawn["slot_action"]
+        slot_logprob = drawn["slot_log_probs"].gather(-1, slot_action.unsqueeze(-1)).squeeze(-1)
 
         return {
-            "squashed_cont": squashed_cont,
-            "raw_cont": raw_cont,
+            "squashed_cont": drawn["squashed_cont"],
+            "raw_cont": drawn["raw_cont"],
             "binary_action": binary_action,
             "slot_action": slot_action,
             "logprob": cont_logprob + binary_logprob + slot_logprob,
@@ -182,6 +190,36 @@ class ActorCritic(nn.Module):
         logprob = cont_logprob + binary_logprob + slot_logprob
         entropy = cont_entropy + binary_entropy + slot_entropy
         return logprob, entropy, value, new_hidden
+
+
+class PolicyStack:
+    """Several MLP policies of the same shape, played in one batched pass. Each of
+    many frozen opponents controls only a few players, and running their small nets
+    one after another took half of all training time."""
+
+    def __init__(self, models: list[ActorCritic]) -> None:
+        self.models = models
+        states = [m.state_dict() for m in models]
+
+        def layer(name: str):
+            weight = torch.stack([s[f"{name}.weight"].t() for s in states]).contiguous()  # [M, in, out]
+            return weight, torch.stack([s[f"{name}.bias"] for s in states]).unsqueeze(1)  # [M, 1, out]
+
+        self._trunk = [layer(f"trunk.{2 * i}") for i in range(models[0].num_layers)]
+        self._mean, self._binary, self._slot = layer("continuous_mean"), layer("binary_logits"), layer("slot_logits")
+        self._log_std = torch.stack([s["continuous_log_std"] for s in states]).unsqueeze(1).clamp(-3.0, 0.0)
+
+    @torch.no_grad()
+    def forward(self, obs: torch.Tensor):
+        """`obs`: `[models, rows, obs_dim]`, each model's own rows. Returns
+        `(mean, log_std, binary_logits, slot_logits)` like `ActorCritic.forward`."""
+        x = obs
+        for weight, bias in self._trunk:
+            x = torch.baddbmm(bias, x, weight).tanh_()
+        mean = torch.baddbmm(self._mean[1], x, self._mean[0])
+        return (mean, self._log_std.expand_as(mean),
+                torch.baddbmm(self._binary[1], x, self._binary[0]),
+                torch.baddbmm(self._slot[1], x, self._slot[0]))
 
 
 class RolloutBuffer:

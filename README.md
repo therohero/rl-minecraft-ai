@@ -306,7 +306,10 @@ movement, because servers only send it on knockback.
    (`--fresh` wipes it with the checkpoints).
 
 The rollout is latency-bound (one UDP round-trip per step), so it runs on
-few torch threads (`--torch-threads`); the update is a big batched matmul
+few torch threads (`--torch-threads`, up to 4). The learner's policy only
+computes the slots it plays, and all snapshot opponents (MLP policies) are
+stacked and played in one batched pass (`PolicyStack`): running those small
+nets one by one took half of all training time. The update is a big batched matmul
 the sim sits idle through, so it grabs most cores (`--update-threads`), and
 the loop flips between the two counts. `--num-arenas` auto-scales from the
 detected CPU count (~12/thread, clamped) since the rollout buffer's RAM
