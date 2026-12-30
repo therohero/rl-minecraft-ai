@@ -32,9 +32,9 @@ commit that finishes it.
   fixed (update 2852, the user couldn't beat it once), but it looked at the sky when an
   enemy that doesn't fight ended up behind it. Three league rounds and a run just for that
   only got it to turn around in 0 to 3 of 7 live tries. A reflex in `azalea_bot` hid that
-  for a while; the user wants the policy itself to aim, so it is gone and pvp-v2 trains with
-  `random_turns_per_minute` (its view is thrown around mid-match). pvp-v2 also has to land
-  only sprint hits and crits (`--reward-sweep-penalty`; 46% of pvp-v1's hits were neither).
+  for a while; the user wants the policy itself to aim, so it is gone and sword-v1.1 trains with
+  `random_turns_per_minute` (its view is thrown around mid-match). sword-v1.1 also has to land
+  only sprint hits and crits (`--reward-sweep-penalty`; 46% of sword-v1's hits were neither).
 - [ ] **Train against a copy of the user's playstyle.** `clone_player.py` makes the copy from
   the test server's recordings, `--style-checkpoint` lets it practise. Needs more recorded
   fights in varied styles (5 minutes so far), then a league run with it as a pinned opponent.
