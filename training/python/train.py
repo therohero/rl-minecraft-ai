@@ -131,6 +131,7 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_jump_penalty": ("reward", "jump_penalty"),
     "reward_strafe_bias_penalty": ("reward", "strafe_bias_penalty"),
     "reward_combo_bonus": ("reward", "combo_bonus"),
+    "reward_crit_bonus": ("reward", "crit_bonus"),
 }
 
 # Default `--num-arenas` is derived from the detected CPU count rather than
@@ -695,6 +696,12 @@ def main():
         default=None,
         help="(sim default 0 = off) extra reward for the 2nd, 3rd, ... melee hit in a row without being "
         "hit back: this times the hits already in the row (at most 3); the victim loses the same.",
+    )
+    sim.add_argument(
+        "--reward-crit-bonus",
+        type=float,
+        default=None,
+        help="(sim default 0 = off) extra reward per critical hit that did its full damage.",
     )
     parser.add_argument(
         "--mirror-coef",
@@ -1400,6 +1407,9 @@ def main():
                 if pool.pinned_loss:
                     rates = ", ".join(f"{n} {100 * (1 - r):.0f}%" for n, r in pool.pinned_loss.items())
                     log.info("win rate against each pinned opponent: %s", rates)
+                if scripted_matches:
+                    rates = ", ".join(f"{s} {100 * (1 - r):.0f}%" for s, r in pool.scripted_loss.items())
+                    log.info("win rate against each scripted style: %s", rates)
 
             if not np.isfinite(stats["policy_loss"]) or not np.isfinite(stats["value_loss"]):
                 log.error(

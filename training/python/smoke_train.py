@@ -310,14 +310,14 @@ def main() -> int:
             "--reward-draw-penalty", "2", "--reward-turn-penalty", "0.05",
             "--reward-turn-jerk-penalty", "0.02", "--reward-aim-error-penalty", "0.03",
             "--reward-swing-waste-penalty", "0.04", "--reward-fidget-penalty", "0.05",
-            "--reward-combo-bonus", "0.3", "--reward-jump-penalty", "0.07",
+            "--reward-combo-bonus", "0.3", "--reward-crit-bonus", "0.2", "--reward-jump-penalty", "0.07",
             "--reward-strafe-bias-penalty", "0.06", "--attack-reach", "2.65", "--mirror-coef", "0.5"])
         _require(_last_update_in_log(shp) == 4, f"shaping run stopped early: {_last_update_in_log(shp)}", shp)
         _require('"approach_per_block":0.05' in shp and '"aim_bonus":0.05' in shp
                  and '"draw_penalty":2.0' in shp and '"turn_penalty":0.05' in shp
                  and '"turn_jerk_penalty":0.02' in shp and '"aim_error_penalty":0.03' in shp
                  and '"swing_waste_penalty":0.04' in shp and '"fidget_penalty":0.05' in shp
-                 and '"combo_bonus":0.3' in shp and '"jump_penalty":0.07' in shp
+                 and '"combo_bonus":0.3' in shp and '"crit_bonus":0.2' in shp and '"jump_penalty":0.07' in shp
                  and '"strafe_bias_penalty":0.06' in shp and '"attack_reach":2.65' in shp, "the sim did not receive the shaping reward config", shp)
         print("      ok: shaping flags reach the sim and train")
         league = _run([sys.executable, os.path.join(HERE, "league.py"), "--checkpoint-dir", shp_ckpt,

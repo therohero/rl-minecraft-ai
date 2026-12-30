@@ -95,6 +95,8 @@ pub(crate) struct StepEvents {
     pub jumped: bool,
     /// Slot this player's melee swing hit for full damage (a new hurt window).
     pub full_hit_on: Option<usize>,
+    /// Landed a critical hit that opened a new hurt window.
+    pub crit: bool,
     /// Combo steps scored (positive) or suffered (negative) this tick.
     pub combo: f32,
 }
@@ -111,6 +113,7 @@ impl StepEvents {
         reward -= self.friendly_damage * r.friendly_fire_penalty;
         reward += self.shaping;
         reward += self.combo * r.combo_bonus;
+        reward += self.crit as u8 as f32 * r.crit_bonus;
         reward -= self.turn * r.turn_penalty
             + self.turn_jerk * r.turn_jerk_penalty
             + self.aim_error * r.aim_error_penalty
@@ -1760,6 +1763,13 @@ mod tests {
         assert_eq!(tick(hit), (0.0, 0.0), "a trade ends the combo");
         let r = crate::config::RewardConfig { combo_bonus: 0.5, ..Default::default() };
         assert_eq!(StepEvents { combo: 2.0, ..Default::default() }.reward_with(&r), 1.0);
+    }
+
+    #[test]
+    fn only_a_critical_hit_earns_the_crit_bonus() {
+        let r = crate::config::RewardConfig { crit_bonus: 0.5, ..Default::default() };
+        assert_eq!(StepEvents { crit: true, ..Default::default() }.reward_with(&r), 0.5);
+        assert_eq!(StepEvents::default().reward_with(&r), 0.0);
     }
 
     #[test]

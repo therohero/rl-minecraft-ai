@@ -597,6 +597,8 @@ pub struct RewardConfig {
     /// being hit back, pays this times the hits already in the row (at most
     /// [`crate::arena::MAX_COMBO_STEPS`]), and costs the victim the same.
     pub combo_bonus: f32,
+    /// Extra reward per critical hit that did its full damage (default 0 = off).
+    pub crit_bonus: f32,
 }
 
 impl Default for RewardConfig {
@@ -619,6 +621,7 @@ impl Default for RewardConfig {
             jump_penalty: 0.0,
             strafe_bias_penalty: 0.0,
             combo_bonus: 0.0,
+            crit_bonus: 0.0,
         }
     }
 }

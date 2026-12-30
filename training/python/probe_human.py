@@ -22,6 +22,7 @@ it against the scripted bot and measures what an onlooker would notice:
     (50 = balanced, 100 = always circles the same way);
   * **plain hits** - share of hits that are neither sprint hits nor crits (sweeps,
     and hits before the sword recharged);
+  * **crits** - share of hits that did clearly more damage than a sprint hit;
   * **sprint hits / W-taps** - share of hits with sprint knockback, and how often
     per second forward is let go (needed before the next sprint hit).
 
@@ -168,6 +169,8 @@ class ComboCounter:
     def __init__(self, n: int) -> None:
         self.streak = np.zeros(n, dtype=int)
         self.hits = self.combo_hits = self.longest = self.sprint_hits = self.plain_hits = 0
+        self.damages: list[np.ndarray] = []
+        self.sprint_damages: list[np.ndarray] = []
 
     def update(self, dealt: np.ndarray, taken: np.ndarray, dones: np.ndarray, sprint_hit: np.ndarray,
                plain_hit: np.ndarray) -> None:
@@ -175,12 +178,20 @@ class ComboCounter:
         self.sprint_hits += int((hit & sprint_hit).sum())
         self.plain_hits += int((hit & plain_hit).sum())
         self.hits += int(hit.sum())
+        self.damages.append(dealt[hit])
+        self.sprint_damages.append(dealt[hit & sprint_hit])
         self.combo_hits += int((hit & ~got_hit & (self.streak > 0)).sum())
         self.streak = np.where(got_hit | dones, 0, self.streak + hit)
         self.longest = max(self.longest, int(self.streak.max(initial=0)))
 
+    def crit_pct(self) -> float:
+        """The sim doesn't report crits, but a sprint hit never is one."""
+        sprint = np.concatenate(self.sprint_damages or [np.zeros(0)])
+        # Against somebody who never sprints there is nothing to compare with.
+        return 100 * float((np.concatenate(self.damages) > 1.2 * np.median(sprint)).mean()) if sprint.size else 0.0
+
     def summary(self) -> dict:
-        return {"combo_hit_pct": 100 * self.combo_hits / max(self.hits, 1), "longest_combo": self.longest,
+        return {"crit_pct": self.crit_pct(), "combo_hit_pct": 100 * self.combo_hits / max(self.hits, 1), "longest_combo": self.longest,
                 "sprint_hit_pct": 100 * self.sprint_hits / max(self.hits, 1),
                 "plain_hit_pct": 100 * self.plain_hits / max(self.hits, 1)}
 
@@ -217,8 +228,11 @@ def main() -> int:
         mine = (np.arange(env.num_slots) // team) % 2 == 0
         me, bot = Tracker(int(mine.sum())), Tracker(int((~mine).sum()))
         my_combos, bot_combos = ComboCounter(int(mine.sum())), ComboCounter(int((~mine).sum()))
-        scripted = ScriptedOpponent(SCRIPTED_STYLES if args.style == "all" else (args.style,), STRAFE_HABITS)
         won = lost = drawn = 0
+        styles = SCRIPTED_STYLES if args.style == "all" else (args.style,)
+        style_of = np.arange(env.num_arenas) * team % len(styles)
+        scripted = ScriptedOpponent(styles, STRAFE_HABITS)
+        ended, wins = np.zeros(len(styles)), np.zeros(len(styles))
         obs = env.reset()
         for _ in range(args.ticks):
             actions = np.zeros((env.num_slots, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
@@ -235,6 +249,8 @@ def main() -> int:
                 counter.update(dealt[rows], taken[rows], dones[rows], sprint_hit[rows], plain_hit[rows])
             first = np.arange(env.num_arenas) * 2 * team
             won += int(info["won"][first].sum())
+            np.add.at(ended, style_of, dones[first])
+            np.add.at(wins, style_of, info["won"][first])
             lost += int(info["lost"][first].sum())
             drawn += int((dones[first] & ~info["won"][first] & ~info["lost"][first]).sum())
             obs = next_obs
@@ -246,7 +262,8 @@ def main() -> int:
 
     matches = max(won + lost + drawn, 1)
     stats = {**me.summary(), **my_combos.summary(), "win_pct": 100 * won / matches, "loss_pct": 100 * lost / matches,
-             "draw_pct": 100 * drawn / matches, "matches": won + lost + drawn, "update": ckpt.get("update")}
+             "draw_pct": 100 * drawn / matches, "matches": won + lost + drawn,
+             "win_pct_by_style": {s: round(100 * w / max(n, 1), 1) for s, w, n in zip(styles, wins, ended)}, "update": ckpt.get("update")}
     limits = dict(LIMITS)
     if (ckpt.get("sim_config") or {}).get("kit", "sword") != "sword":
         del limits["use_pct"]  # shield, bow and food need right-click
@@ -264,6 +281,7 @@ def main() -> int:
         note = f"{'>=' if lim[1] else '<='} {lim[0]:g}  {'PASS' if ok[k] else 'FAIL'}" if lim else ""
         print(f"{k:<22}{stats[k]:>9.1f}{ref[k]:>10.1f}   {note}")
     print(f"{'win_pct':<22}{stats['win_pct']:>9.1f}{'':>10}   >= {LIMITS['win_pct'][0]:g}  {'PASS' if ok['win_pct'] else 'FAIL'}")
+    print("won against each style: " + ", ".join(f"{s} {w:.0f}%" for s, w in stats["win_pct_by_style"].items()))
     print("looks human-like" if all(ok.values()) else "does NOT look human-like yet")
     return 0
 

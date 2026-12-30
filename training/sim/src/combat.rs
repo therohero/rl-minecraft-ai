@@ -413,6 +413,7 @@ pub(crate) fn land(s: Swing, players: &mut [Player], ev: &mut [StepEvents]) {
             apply_knockback(s.state.pos, s.forward, knockback, &mut players[tj], result.hit_type, refresh);
             if refresh {
                 ev[i].full_hit_on = Some(tj);
+                ev[i].crit = result.hit_type == HitType::Critical;
             }
         }
     }

@@ -419,10 +419,11 @@ mirrors the two potentials (`--approach-per-block`, `--aim-bonus`).
 
 To make fights less one-sided, `--reward-combo-bonus` pays extra for each
 further hit in a row landed without being hit back (and costs the victim the
-same). The scripted opponents in the league fight in six styles (basic,
+same), and `--reward-crit-bonus` for each full critical hit. The scripted opponents in the league fight in six styles (basic,
 comboing, critting, hit-selecting, punish-critting and standing idle), and most also with
 five strafe habits (their own, always right, always left, the same way as the enemy,
-or the opposite way).
+or the opposite way). The styles the policy still loses to come up most;
+the training log shows the win rate against each.
 
 Seven more flags, also off by default, push toward human-looking behaviour:
 `--reward-turn-penalty` (per radian the crosshair moves, so spinning costs),
@@ -500,7 +501,7 @@ yaw. No sim or server needed; `--sample` uses sampled actions instead.
 matches against the scripted bot: how often it faces its enemy, full spins per
 minute, aim shake, how many swings are on target, and how much it jumps, sneaks,
 right-clicks and flips its strafe direction, how many hits belong to a combo and how many
-are neither sprint hits nor crits, with pass/fail limits
+are crits or neither sprint hits nor crits, the wins against each fighting style, with pass/fail limits
 and the scripted bot's own numbers as a reference.
 
 ### Two transports, on purpose

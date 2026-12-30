@@ -91,8 +91,9 @@ class ScriptedOpponent:
         self._styles = [SCRIPTED_STYLES.index(s) for s in styles]
         self._habits = [STRAFE_HABITS.index(h) for h in habits]
 
-    def actions(self, obs: np.ndarray) -> np.ndarray:
-        """`obs`: `[n, obs_dim]` processed observations. Returns
+    def actions(self, obs: np.ndarray, styles: np.ndarray | None = None) -> np.ndarray:
+        """`obs`: `[n, obs_dim]` processed observations; `styles`: each row's
+        index into `SCRIPTED_STYLES`, instead of dealing them out. Returns
         `[n, ACTION_FLOATS_PER_SLOT]` float32 action rows (look deltas already
         in radians and clamped, like `env.step` expects)."""
         obs = np.asarray(obs, dtype=np.float32)
@@ -126,7 +127,7 @@ class ScriptedOpponent:
         sprint = present & (horiz > 3.5) & (move_z > 0.5)
         jump = (np.sin(0.9 * self._t + np.arange(n)) > 0.985) & present  # rare dodge hop
 
-        style = np.array(self._styles)[np.arange(n) % len(self._styles)]
+        style = np.array(self._styles)[np.arange(n) % len(self._styles)] if styles is None else styles
         ready = present & (horiz < 3.1) & (np.abs(rel_x) < 1.1) & (atk_cd > 0.9)
         side = np.sign(strafe)
 
@@ -225,9 +226,8 @@ class OpponentPool:
             name = os.path.basename(path)[: -len(".pt")]
             self._pinned[name] = torch.load(path, map_location="cpu", weights_only=False)["model_state_dict"]
             self.pinned_loss[name] = 0.5
-        # "idle" twice: only against somebody standing still can a policy circle
-        # an enemy behind it without ever facing it.
-        self.scripted = ScriptedOpponent((*SCRIPTED_STYLES, "idle"), STRAFE_HABITS)
+        self.scripted = ScriptedOpponent(SCRIPTED_STYLES, STRAFE_HABITS)
+        self.scripted_loss = dict.fromkeys(SCRIPTED_STYLES, 0.5)  # share of matches not won against each style
 
     def __len__(self) -> int:
         return len(self._snapshots)
@@ -287,13 +287,18 @@ class OpponentPool:
     def choose(self, rng: np.random.Generator, scripted_prob: float) -> tuple[str, str | None, torch.nn.Module | None]:
         """Pick the opponent for one match, as `(kind, name, model)`.
 
-        `kind` is "scripted", "net", or - only when the pool is still empty and
+        `kind` is "scripted" (`name` is then its fighting style, the ones that
+        still beat the learner most often), "net", or - only when the pool is still empty and
         the scripted bot wasn't drawn - "none" (plain self-play). A "net" is a
-        pinned opponent half of the time when there are both kinds; only those
-        have a `name`, for `report`.
+        pinned opponent half of the time when there are both kinds; of the
+        nets only those have a `name`, for `report`.
         """
         if rng.random() < scripted_prob:
-            return ("scripted", None, None)
+            weights = np.array(list(self.scripted_loss.values())) + 0.1
+            # More of "idle": only against somebody standing still can a policy circle
+            # an enemy behind it without ever facing it.
+            weights[SCRIPTED_STYLES.index("idle")] += 0.15
+            return ("scripted", SCRIPTED_STYLES[int(rng.choice(len(weights), p=weights / weights.sum()))], None)
         snapshots = list(self._snapshots)  # --pipeline-rollout adds to it from another thread
         if self._pinned and (not snapshots or rng.random() < 0.5):
             names = list(self._pinned)
@@ -320,10 +325,11 @@ class OpponentPool:
         current = {id(sd) for sd in (*self._snapshots, *self._pinned.values())}
         return [m for k, (_, m) in self._models.items() if k in current]
 
-    def report(self, name: str | None, won: bool) -> None:
-        """The learner's result of one whole match against the pinned opponent `name`."""
+    def report(self, kind: str, name: str | None, won: bool) -> None:
+        """The learner's result of one whole match against the opponent `choose` gave."""
         if name is not None:
-            self.pinned_loss[name] += ((0.0 if won else 1.0) - self.pinned_loss[name]) / 200.0
+            loss = self.scripted_loss if kind == "scripted" else self.pinned_loss
+            loss[name] += ((0.0 if won else 1.0) - loss[name]) / 200.0
 
 
 class MatchOpponents:
@@ -371,6 +377,8 @@ class MatchOpponents:
             self._plan = {
                 "controlled": self._rows(lambda o: o[0] != "none"),
                 "scripted": self._rows(lambda o: o[0] == "scripted"),
+                "styles": np.repeat([SCRIPTED_STYLES.index(o[1]) if o[0] == "scripted" else 0 for o in self._playing],
+                                    self._team_size),
                 "nets": [(m, np.nonzero(self._rows(lambda o, m=m: o[2] is m))[0]) for m in models.values()],
             }
             if models and self._hidden is None:
@@ -403,8 +411,8 @@ class MatchOpponents:
         plan = self._current_plan()
         scripted = plan["scripted"]
         if scripted.any():
-            # The whole batch, because a row's fighting style follows from its position.
-            actions[scripted] = self._pool.scripted.actions(frame)[scripted]
+            # The whole batch, because a row's strafe habit follows from its position.
+            actions[scripted] = self._pool.scripted.actions(frame, plan["styles"])[scripted]
         if "batch" in plan:
             index, used, rows = plan["batch"]
             out = self._stack.forward(obs[index])
@@ -420,7 +428,7 @@ class MatchOpponents:
         """These arenas' matches ended (`won`: by the learner): draw new opponents."""
         self._plan = None
         for arena, learner_won in zip(arenas, won):
-            self._pool.report(self._playing[arena][1], bool(learner_won))
+            self._pool.report(*self._playing[arena][:2], bool(learner_won))
             self._playing[arena] = self._draw()
             if self._hidden is not None:
                 rows = slice(arena * self._team_size, (arena + 1) * self._team_size)

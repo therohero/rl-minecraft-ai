@@ -101,3 +101,10 @@ def test_one_sided_strafing_and_w_taps():
     assert s["strafe_one_side_pct"] == 50
     assert math.isclose(s["w_taps_per_s"], 1.9)  # tick 0 has nothing to release
     assert _strafe(lambda i: 0.0)["straight_forward_pct"] == 100
+
+
+def test_crits_are_told_from_sprint_hits_by_their_damage():
+    c = ComboCounter(1)
+    for damage, sprint in ((0.8, True), (0.8, True), (1.4, False), (0.8, False)):
+        c.update(np.array([damage]), np.zeros(1), np.zeros(1, bool), np.array([sprint]), np.zeros(1, bool))
+    assert c.summary()["crit_pct"] == 25.0

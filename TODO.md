@@ -37,6 +37,10 @@ commit that finishes it.
   sim: attacking thin air emptied the sword charge there, but live the clients don't click at
   nothing, so live it had to turn around in a state it had never trained in (fixed). sword-v1.1 also has to land
   only sprint hits and crits (`--reward-sweep-penalty`; 46% of sword-v1's hits were neither).
+  At update 6600 practically all its hits were sprint hits (under 1% crits), because the jump penalty had
+  taught it never to jump: it lost to the "basic" bot (27%) and drew 5-7% of its matches against a standing
+  enemy, stuck below a block. It now trains with `--reward-crit-bonus` and a smaller jump penalty. Goals:
+  idle and crit 100%, select 95%, punish 85%, combo 75%, without jumping all the time.
 - [ ] **Measure sword-v1.1 at 50, 100 and 200 ms ping live.** The sim now has late
   attacks and knockback, pings up to 200 ms and lag spikes, but live it was only ever
   tested at about 0 ms.
@@ -51,7 +55,7 @@ commit that finishes it.
   (it already imports `features.py`); then lift the cap in `requirements.txt`,
   `ensure_deps.py`, `Dockerfile` and `ci.yml`.
 - [ ] **Mirror the wasted-swing, fidget, jump and strafe penalties and the combo
-  bonus in `train_from_episodes.py`.** The other three human-likeness penalties are
+  and crit bonuses in `train_from_episodes.py`.** The other three human-likeness penalties are
   mirrored; these are sim-only.
 
 ## Live bridge (`azalea-bot/`)
