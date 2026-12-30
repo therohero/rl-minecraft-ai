@@ -26,7 +26,7 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   vs the scripted bot is empirical - tune the weights from the first few
   thousand updates (the unshaped run stalled with entropy flat ~12, returns ~0).
 
-- [ ] **Get the user's verdict on sword-v1.1, then release it.** At update 11400 it meets every goal in the sim
+- [ ] **Get the user's verdict on sword-v1.1 (released as v1.1).** At update 11400 it meets every goal in the sim
   (idle 100%, crit 99.8%, select 99.9%, punish 94.7%, combo 98.6%, basic 98.9%), beats sword-v1 96% of the time and
   turns around live in 10 of 10 tries. Open: does its jumping (27 a minute) look natural, and 2-3% of its hits
   are still neither sprint hits nor crits (the user wants none; sword-v1 had 40%).
