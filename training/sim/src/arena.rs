@@ -192,6 +192,10 @@ fn spot_below_step(terrain: &Terrain, target: Vec3, max_r: f32, rng: &mut StdRng
     })
 }
 
+/// How far ahead of a player's middle a step makes a jump a climb: 0.4 blocks in
+/// front of their hitbox.
+const STEP_LOOK_AHEAD: f32 = 0.7;
+
 fn horizontal_dist(a: &Player, b: &Player) -> f32 {
     ((a.pos.x - b.pos.x).powi(2) + (a.pos.z - b.pos.z).powi(2)).sqrt()
 }
@@ -408,8 +412,9 @@ impl Arena {
                 continue;
             }
             let grounded = self.players[i].on_ground;
+            let climbing = grounded && self.step_ahead(i, &eff[i]);
             player::apply_use_and_movement(&mut self.players[i], &eff[i]);
-            ev[i].jumped = grounded && !self.players[i].on_ground;
+            ev[i].jumped = grounded && !climbing && !self.players[i].on_ground;
 
             if let Some(shot) = self.players[i].pending_shot.take() {
                 projectile::spawn(&mut self.projectiles, &mut self.players[i], i, shot, &mut self.rng);
@@ -503,6 +508,25 @@ impl Arena {
             self.randomize_spawns();
         }
         obs
+    }
+
+    /// Whether the way slot `i`'s movement keys push leads onto a block too high to
+    /// walk up, so that only a jump gets there.
+    fn step_ahead(&self, i: usize, a: &Action) -> bool {
+        let p = &self.players[i];
+        let key = |v: f32| if v.abs() > 0.25 { v.signum() } else { 0.0 };
+        let (x, z) = (key(a.move_x), key(a.move_z));
+        let len = x.hypot(z);
+        if len == 0.0 {
+            return false;
+        }
+        let (sin, cos) = p.yaw.sin_cos();
+        let reach = STEP_LOOK_AHEAD / len;
+        let ahead_x = p.pos.x + (x * cos - z * sin) * reach;
+        let ahead_z = p.pos.z + (x * sin + z * cos) * reach;
+        let from = p.pos.y.floor() as i32 + cfg().combat.block_ceiling as i32;
+        let top = self.world.support_y(ahead_x.floor() as i32, ahead_z.floor() as i32, &self.terrain, from);
+        (0.6..1.25).contains(&(top - p.pos.y))
     }
 
     /// Left-click: mine a placed block if the pickaxe is aimed at one, otherwise a
@@ -718,6 +742,7 @@ fn new_terrain(rng: &mut impl Rng) -> Terrain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blocks::Cell;
     use crate::kit::{HOTBAR_SLOTS, ITEM_COUNT};
     use crate::physics::ARENA_RADIUS;
     use crate::player::FULLY_CHARGED;
@@ -1841,6 +1866,23 @@ mod tests {
         p.on_ground = true;
         player::apply_input(&mut p, &jump);
         assert!(!p.on_ground, "jumping leaves the ground in the same tick, which is what `jumped` checks");
+    }
+
+    #[test]
+    fn only_a_jump_that_climbs_a_step_is_free() {
+        let ahead = |distance: f32, act: Action| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[0].pos = Vec3::new(0.5, 0.0, 0.5);
+            a.players[0].yaw = 0.0;
+            a.world.place_block_for_test(Cell::new(0, 0, 1), Block::Planks);
+            a.players[0].pos.z = 1.0 - distance;
+            a.step_ahead(0, &act)
+        };
+        let forward = Action { move_z: 1.0, ..noop() };
+        assert!(ahead(0.3, forward));
+        assert!(!ahead(0.9, forward), "too far away");
+        assert!(!ahead(0.3, Action { move_z: -1.0, ..noop() }), "walking away from it");
+        assert!(!ahead(0.3, noop()), "standing still");
     }
 
     #[test]

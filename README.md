@@ -436,7 +436,7 @@ costs), `--reward-aim-error-penalty` (per tick, scaled by the angle to the
 nearest enemy), `--reward-swing-waste-penalty` (per tick of holding attack
 with nobody under the crosshair, and per hit thrown uncharged) and `--reward-fidget-penalty` (per press or release of jump,
 sneak or use and per strafe or hotbar change, and a little for holding them).
-`--reward-jump-penalty` makes each jump cost something, and
+`--reward-jump-penalty` makes each jump cost something, except onto a step in the way, and
 `--reward-strafe-bias-penalty` makes always strafing to the same side cost
 something. `--mirror-coef` (e.g. 0.2) goes with that one: it is not a reward but
 a loss that makes the policy act the same with left and right swapped (except with the
