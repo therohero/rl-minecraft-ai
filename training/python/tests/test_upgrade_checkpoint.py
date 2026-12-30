@@ -43,12 +43,14 @@ def test_the_converted_policy_ignores_the_new_inputs(version):
     kept = [i for i in range(features.OBS_DIM) if i not in added]
     old = ActorCritic(len(kept), slot_dim=OLD_SLOT_DIM)
     ckpt = {"model_state_dict": old.state_dict(), "wire_version": version, "obs_dim": len(kept),
-            "arch": {"slot_dim": OLD_SLOT_DIM}, "optimizer_state_dict": {}}
+            "arch": {"slot_dim": OLD_SLOT_DIM}, "optimizer_state_dict": {},
+            "sim_config": {"kit": "sword", "combat": {"lava_damage_rate": 4.0, "arrow_drag": 0.99}}}
     new = ActorCritic(features.OBS_DIM)
     out = upgrade(ckpt)
     new.load_state_dict(out["model_state_dict"])
     features.require_current_obs(out, "converted")
     assert "optimizer_state_dict" not in out and out["obs_dim"] == features.OBS_DIM
+    assert out["sim_config"] == {"kit": "sword", "combat": {"arrow_drag": 0.99}}
     assert out["arch"]["slot_dim"] == features.HOTBAR_ACTION_DIM
 
     x = torch.randn(8, features.OBS_DIM)

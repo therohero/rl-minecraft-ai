@@ -16,6 +16,7 @@ import features
 
 OLD_VERSIONS = (10, 11, 12)
 OLD_SLOT_DIM = 26  # 9 slots + 17 items; the new items' actions come after
+REMOVED_COMBAT_KEYS = ("lava_damage_rate",)  # the sim refuses settings it doesn't know
 NEVER = -30.0  # logit of an action the old policy didn't have
 
 
@@ -66,6 +67,9 @@ def upgrade(ckpt: dict) -> dict:
 
     out = {**ckpt, "model_state_dict": weights, "wire_version": features.WIRE_VERSION, "obs_dim": len(new)}
     out["arch"] = {**(ckpt.get("arch") or {}), "slot_dim": features.HOTBAR_ACTION_DIM}
+    if sim_config := ckpt.get("sim_config"):
+        combat = {k: v for k, v in (sim_config.get("combat") or {}).items() if k not in REMOVED_COMBAT_KEYS}
+        out["sim_config"] = {**sim_config, "combat": combat}
     out.pop("optimizer_state_dict", None)  # Adam's moments have the old shape
     return out
 
