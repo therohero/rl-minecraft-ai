@@ -28,7 +28,7 @@ to train a policy against:
   (`server_interact_range` = 6.0, `AABB.distanceToSqr` in
   `handleInteract`). A target that dodges out of range during the
   round-trip takes nothing, even though the laggy attacker's screen showed
-  a clean hit - only the swing (and its attack-cooldown reset) happened,
+  a clean hit - only the swing (and its attack-cooldown reset) happened.
   Attacking with nobody under the crosshair does nothing and keeps the
   weapon charged, because neither live client clicks at thin air
 - vanilla's attack-charge damage scaling, critical hits (falling, not in

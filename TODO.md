@@ -37,6 +37,12 @@ commit that finishes it.
   sim: attacking thin air emptied the sword charge there, but live the clients don't click at
   nothing, so live it had to turn around in a state it had never trained in (fixed). sword-v1.1 also has to land
   only sprint hits and crits (`--reward-sweep-penalty`; 46% of sword-v1's hits were neither).
+- [ ] **More realistic ping (the version after sword-v1.1).** Training rolls 5 to 100 ms per
+  player and match, which only delays the view of others. Missing: your own knockback
+  arriving late, your hits taking time to reach the server, pings up to about 200 ms
+  (`max_ping_ms`; check `MAX_DELAY_TICKS` and the input's scale, which follows
+  `max_ping_ms`) and lag spikes. Then measure it at 50, 100 and 200 ms; so far it was only
+  tested live at about 0 ms.
 - [ ] **Train against a copy of the user's playstyle.** `clone_player.py` makes the copy from
   the test server's recordings, `--style-checkpoint` lets it practise. Needs more recorded
   fights in varied styles (5 minutes so far), then a league run with it as a pinned opponent.
