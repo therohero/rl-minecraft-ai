@@ -32,6 +32,8 @@ pub(crate) struct PublicSnapshot {
     /// raycasts against this stale box, not the target's current one.
     pub height: f32,
     pub hp: f32,
+    /// `hurt_fraction`, which only the player themselves gets to see.
+    pub hurt: f32,
     pub absorption: f32,
     /// 1.0 = shield actively blocking, else the raise fraction.
     pub shield: f32,
@@ -45,6 +47,11 @@ pub(crate) struct PublicSnapshot {
 pub(crate) fn delay_back(len: usize, ping_ms: f32) -> usize {
     let ticks = ((ping_ms / 1000.0) / DT).round() as usize;
     ticks.min(MAX_DELAY_TICKS).min(len.saturating_sub(1))
+}
+/// How many ticks something takes between a client and the server: half of the
+/// round trip that `ping_ms` is.
+pub(crate) fn half_trip_ticks(ping_ms: f32) -> u32 {
+    (ping_ms / 2000.0 / DT).round() as u32
 }
 /// A "fully charged" attack timer value, larger than any weapon recharge.
 pub(crate) const FULLY_CHARGED: f32 = 10.0;
@@ -62,6 +69,10 @@ pub struct Player {
     /// Absorption ("extra hearts") on top of `hp`, soaked before HP.
     pub absorption: f32,
     pub on_ground: bool,
+    /// This tick's move started on the ground, which is what picks its friction.
+    ground_friction: bool,
+    /// Knockback on its way to this player's client: ticks left, new velocity.
+    pub(crate) incoming_knockback: Vec<(u32, Vec3)>,
     /// 0 = team A, 1 = team B.
     pub team: u8,
 
@@ -150,8 +161,14 @@ pub struct Player {
     /// This match's baseline connection latency (ms), rolled once per match.
     pub(crate) base_ping_ms: f32,
     /// `base_ping_ms` plus this tick's small jitter - what the observation
-    /// reports and what other observers use to age their view of this player.
+    /// reports.
     pub ping_ms: f32,
+    /// The latency everything really has this tick: `ping_ms`, plus the current
+    /// lag spike.
+    pub(crate) delay_ms: f32,
+    /// The current lag spike: its extra latency, and how many ticks it lasts.
+    pub(crate) spike_ms: f32,
+    pub(crate) spike_ticks: u32,
     /// Ring of the last `MAX_DELAY_TICKS + 1` public snapshots (newest last).
     pub(crate) history: VecDeque<PublicSnapshot>,
 }
@@ -168,6 +185,8 @@ impl Player {
             hp: combat::MAX_HP,
             absorption: 0.0,
             on_ground: true,
+            ground_friction: true,
+            incoming_knockback: Vec::new(),
             team,
             hotbar: [Item::Empty; HOTBAR_SLOTS],
             slot: 0,
@@ -222,6 +241,9 @@ impl Player {
             effects: crate::effects::StatusEffects::default(),
             base_ping_ms: cfg().min_ping_ms,
             ping_ms: cfg().min_ping_ms,
+            delay_ms: cfg().min_ping_ms,
+            spike_ms: 0.0,
+            spike_ticks: 0,
             history: VecDeque::new(),
         }
     }
@@ -245,6 +267,10 @@ impl Player {
         self.hp = combat::MAX_HP;
         self.absorption = 0.0;
         self.on_ground = true;
+        self.ground_friction = true;
+        self.incoming_knockback.clear();
+        self.spike_ms = 0.0;
+        self.spike_ticks = 0;
         self.time_since_last_attack = FULLY_CHARGED;
         self.time_since_damage = FULLY_CHARGED;
         self.sprinting = false;
@@ -534,16 +560,23 @@ fn fallback_slot(p: &Player) -> usize {
     p.hotbar.iter().position(|&it| it == Item::Empty).unwrap_or(0)
 }
 
-/// One tick of input: look, hotbar select / hotkey, item use (shield / bow /
-/// crossbow / eat / place), then movement intent (walk / sprint / sneak /
-/// jump). Queued shots / placements land in `pending_shot` / `pending_place`
-/// for `Arena::step` to act on.
-pub(crate) fn apply_input(p: &mut Player, action: &Action) {
-    let c = &cfg().combat;
+/// The first half of a tick's input, before the player attacks or moves: look,
+/// and hotbar select / hotkey.
+pub(crate) fn apply_look_and_hotbar(p: &mut Player, action: &Action) {
     let max_look = cfg().max_look_delta;
     p.yaw += clamp(action.yaw_delta, -max_look, max_look);
     p.pitch = clamp(p.pitch + clamp(action.pitch_delta, -max_look, max_look), -MAX_PITCH, MAX_PITCH);
+    if p.swap_lockout > 0.0 {
+        p.swap_lockout = (p.swap_lockout - DT).max(0.0);
+    }
+    apply_hotbar_action(p, action.slot);
+}
 
+/// The second half: item use (shield / bow / crossbow / eat / place), then
+/// movement intent (walk / sprint / sneak / jump). Queued shots / placements land in `pending_shot` / `pending_place`
+/// for `Arena::step` to act on.
+pub(crate) fn apply_use_and_movement(p: &mut Player, action: &Action) {
+    let c = &cfg().combat;
     // Decay per-step timers.
     if p.shield_disabled_time > 0.0 {
         p.shield_disabled_time = (p.shield_disabled_time - DT).max(0.0);
@@ -551,11 +584,6 @@ pub(crate) fn apply_input(p: &mut Player, action: &Action) {
     if p.place_cooldown > 0.0 {
         p.place_cooldown = (p.place_cooldown - DT).max(0.0);
     }
-    if p.swap_lockout > 0.0 {
-        p.swap_lockout = (p.swap_lockout - DT).max(0.0);
-    }
-
-    apply_hotbar_action(p, action.slot);
 
     // --- what does "use item" do, given the held item? ---
     // A fresh slot switch interrupts item use for that tick (the client
@@ -696,6 +724,10 @@ pub(crate) fn apply_input(p: &mut Player, action: &Action) {
         move_x /= input_len;
         move_z /= input_len;
     }
+    // What `modifyInputSpeedForSquareMovement` makes of a slowed input: a diagonal
+    // reaches the edge of the unit square, sqrt(2) further out than a straight key.
+    let longest = move_x.abs().max(move_z.abs());
+    let square = if longest > 0.0 { move_x.hypot(move_z) / longest } else { 1.0 };
     // No sprinting while shielding, eating, drawing a bow, crouched, or too
     // hungry to start (vanilla: food <= 6).
     let busy = shielding || p.eating() || p.bow_draw > 0.0 || p.sneaking;
@@ -705,22 +737,27 @@ pub(crate) fn apply_input(p: &mut Player, action: &Action) {
         && p.food > c.min_food_to_sprint;
     p.sprint_spent &= p.sprinting;
 
+    p.ground_friction = p.on_ground;
     let mut accel = if p.on_ground {
         if p.sprint_hit_ready() {
             SPRINT_ACCEL_PER_TICK
         } else {
             WALK_ACCEL_PER_TICK
         }
+    } else if p.sprinting {
+        SPRINT_AIR_ACCEL_PER_TICK
     } else {
         AIR_ACCEL_PER_TICK
     };
+    let mut input_scale = KEY_INPUT_SCALE;
     if shielding {
-        accel *= c.shield_move_multiplier;
+        input_scale *= c.shield_move_multiplier;
     } else if p.eating() || p.bow_draw > 0.0 {
-        accel *= 0.3; // vanilla slows you while using an item
+        input_scale *= USE_ITEM_MOVE_MULTIPLIER;
     } else if p.sneaking {
-        accel *= c.sneak_speed_multiplier;
+        input_scale *= c.sneak_speed_multiplier;
     }
+    accel *= (input_scale * square).min(1.0);
     // Speed / Slowness scale the movement attribute (vanilla): +20% / -15%
     // per level, so the drag-equilibrium top speed shifts with it.
     accel *= p.effects.move_multiplier();
@@ -740,6 +777,16 @@ pub(crate) fn apply_input(p: &mut Player, action: &Action) {
     }
 
     p.time_since_last_attack += DT;
+}
+
+/// Vanilla `UseEffects.DEFAULT`: how much using an item slows you.
+const USE_ITEM_MOVE_MULTIPLIER: f32 = 0.2;
+
+/// Both halves of a tick's input at once.
+#[cfg(test)]
+pub(crate) fn apply_input(p: &mut Player, action: &Action) {
+    apply_look_and_hotbar(p, action);
+    apply_use_and_movement(p, action);
 }
 
 /// Movement input below this presses no key (both live clients' dead zone).
@@ -801,10 +848,11 @@ fn apply_hotbar_action(p: &mut Player, slot_action: usize) {
     }
 }
 
-/// Integrate one tick of physics: gravity or buoyant swim, then a vanilla
+/// Integrate one tick of physics in vanilla's order (`LivingEntity.travel`): a
 /// per-axis AABB move against the voxel world (`collision::move_with_collision`,
-/// with the 0.6 step-up and the sneak edge back-off), `on_ground` / velocity /
-/// fall-damage derivation, the arena-rim clamp, and the sprint hunger cost.
+/// with the 0.6 step-up and the sneak edge back-off), `on_ground` / fall-damage
+/// derivation, *then* gravity or buoyant swim and drag for the next tick, the
+/// arena-rim clamp, and the sprint hunger cost.
 /// Returns fall damage to apply this tick (post-armor). `scratch` is a reused
 /// collision-candidate buffer.
 pub(crate) fn integrate(
@@ -828,17 +876,8 @@ pub(crate) fn integrate(
         p.fall_distance = 0.0;
     }
 
-    if submerged {
-        // Vanilla water physics: buoyant fall, ~0.8 drag on every axis, and
-        // holding jump swims you up.
-        p.vel.x *= c.swim_drag;
-        p.vel.z *= c.swim_drag;
-        p.vel.y = (p.vel.y - c.swim_gravity) * c.swim_drag;
-        if p.jump_held {
-            p.vel.y += c.swim_up_impulse;
-        }
-    } else {
-        p.vel.y = ((p.vel.y - GRAVITY_PER_TICK) * Y_DRAG).max(TERMINAL_VELOCITY_PER_TICK);
+    if submerged && p.jump_held {
+        p.vel.y += c.swim_up_impulse;
     }
 
     let mut delta = Vec3::new(p.vel.x, p.vel.y, p.vel.z);
@@ -895,8 +934,14 @@ pub(crate) fn integrate(
         p.fall_distance -= res.applied.y;
     }
 
-    if !submerged {
-        let drag = if p.on_ground { GROUND_DRAG } else { AIR_DRAG };
+    if submerged {
+        // Vanilla water physics: buoyant fall and ~0.8 drag on every axis.
+        p.vel.x *= c.swim_drag;
+        p.vel.z *= c.swim_drag;
+        p.vel.y = (p.vel.y - c.swim_gravity) * c.swim_drag;
+    } else {
+        p.vel.y = ((p.vel.y - GRAVITY_PER_TICK) * Y_DRAG).max(TERMINAL_VELOCITY_PER_TICK);
+        let drag = if p.ground_friction { GROUND_DRAG } else { AIR_DRAG };
         p.vel.x *= drag;
         p.vel.z *= drag;
     }
@@ -1038,37 +1083,77 @@ pub(crate) fn apply_block_effects(p: &mut Player, world: &BlockWorld, terrain: &
     lost
 }
 
-/// Push two players apart if their (vertically overlapping) hitboxes
-/// intersect horizontally - vanilla's soft entity push.
-pub(crate) fn resolve_player_collision(a: &mut Player, b: &mut Player) {
-    let vertically_overlapping =
-        a.pos.y < b.pos.y + PLAYER_HEIGHT && b.pos.y < a.pos.y + PLAYER_HEIGHT;
-    if !vertically_overlapping {
+/// Vanilla's soft push between overlapping players (`Entity.push`): a small
+/// velocity away from each other, so they can run through one another.
+pub(crate) fn push_apart(a: &mut Player, b: &mut Player) {
+    if !aabb_overlap(&Aabb::player_box(a.pos, a.hitbox_height()), &Aabb::player_box(b.pos, b.hitbox_height())) {
         return;
     }
-    let dx = b.pos.x - a.pos.x;
-    let dz = b.pos.z - a.pos.z;
-    let dist = (dx * dx + dz * dz).sqrt();
-    let min_dist = PLAYER_RADIUS * 2.0;
-    if dist < min_dist && dist > 1e-4 {
-        let overlap = (min_dist - dist) * 0.5;
-        let nx = dx / dist;
-        let nz = dz / dist;
-        a.pos.x -= nx * overlap;
-        a.pos.z -= nz * overlap;
-        b.pos.x += nx * overlap;
-        b.pos.z += nz * overlap;
+    let (dx, dz) = (b.pos.x - a.pos.x, b.pos.z - a.pos.z);
+    let longest = dx.abs().max(dz.abs());
+    if longest < 0.01 {
+        return;
     }
+    let scale = PLAYER_PUSH / longest.sqrt() * (1.0 / longest.sqrt()).min(1.0);
+    a.vel.x -= dx * scale;
+    a.vel.z -= dz * scale;
+    b.vel.x += dx * scale;
+    b.vel.z += dz * scale;
 }
 
 impl Player {
+    /// One tick of the way for knockback; what arrives replaces the velocity.
+    pub(crate) fn receive_knockback(&mut self) {
+        let vel = &mut self.vel;
+        self.incoming_knockback.retain_mut(|(ticks_left, new_vel)| {
+            if *ticks_left == 0 {
+                *vel = *new_vel;
+                return false;
+            }
+            *ticks_left -= 1;
+            true
+        });
+    }
+
+    /// Roll this tick's latency: jitter around the match's baseline, and a lag
+    /// spike starting with `spike` = (extra ms, ticks). Latency only rises by the
+    /// time that passes, so a spike freezes what this player sees and then lets
+    /// them catch up, rather than sending everybody back in time.
+    pub(crate) fn roll_latency(&mut self, jitter: f32, spike: Option<(f32, u32)>) {
+        self.ping_ms = (self.base_ping_ms + jitter).clamp(cfg().min_ping_ms, cfg().max_ping_ms);
+        if let Some((ms, ticks)) = spike {
+            self.spike_ms = ms;
+            self.spike_ticks = ticks;
+        }
+        let extra = if self.spike_ticks > 0 { self.spike_ms } else { 0.0 };
+        self.spike_ticks = self.spike_ticks.saturating_sub(1);
+        self.delay_ms = (self.ping_ms + extra).min(self.delay_ms + 1000.0 * DT);
+    }
+
+    /// How fast others see this player go. A server doesn't send it, so both live
+    /// clients work it out from how far the player moved since the last tick.
+    fn seen_velocity(&self) -> Vec3 {
+        let Some(last) = self.history.back() else { return Vec3::ZERO };
+        let drag = if self.on_ground { GROUND_DRAG } else { AIR_DRAG };
+        let vel_y = if self.on_ground { 0.0 } else { self.pos.y - last.pos.y };
+        Vec3::new((self.pos.x - last.pos.x) * drag, vel_y, (self.pos.z - last.pos.z) * drag)
+    }
+
+    /// Vertical speed as the policy sees it: that of the last move (0 on the
+    /// ground), where `vel.y` already has gravity for the next one. Both live
+    /// clients convert theirs the same way.
+    pub(crate) fn observed_vel_y(&self) -> f32 {
+        if self.on_ground { 0.0 } else { self.vel.y / Y_DRAG + GRAVITY_PER_TICK }
+    }
+
     /// This tick's public state, for another player's (possibly stale) view.
     pub(crate) fn snapshot(&self) -> PublicSnapshot {
         PublicSnapshot {
             pos: self.pos,
-            vel: self.vel,
+            vel: self.seen_velocity(),
             height: self.hitbox_height(),
             hp: self.hp,
+            hurt: self.hurt_fraction(),
             absorption: self.absorption,
             shield: if self.shield_up() { 1.0 } else { self.shield_fraction() },
             eating: if self.eating() { 1.0 } else { 0.0 },
@@ -1085,23 +1170,32 @@ impl Player {
         }
     }
 
-    /// This player as seen by an observer whose latency is `observer_ping_ms`
-    /// (vanilla: you see others where they were one round-trip ago). Falls
-    /// back to the live snapshot before the ring has filled.
-    pub(crate) fn delayed_view(&self, observer_ping_ms: f32) -> PublicSnapshot {
+    /// This player as seen by an observer whose latency is `observer_ms`: a move
+    /// takes half of this player's ping to reach the server and half of the
+    /// observer's to get to them. Falls back to the live snapshot before the
+    /// ring has filled.
+    pub(crate) fn delayed_view(&self, observer_ms: f32) -> PublicSnapshot {
+        self.view_from(0.5 * (self.delay_ms + observer_ms))
+    }
+
+    /// What this player's own client knows of what the server decides (hp, hurt).
+    pub(crate) fn own_view(&self) -> PublicSnapshot {
+        self.view_from(0.5 * self.delay_ms)
+    }
+
+    fn view_from(&self, age_ms: f32) -> PublicSnapshot {
         if self.history.is_empty() {
             return self.snapshot();
         }
-        let back = delay_back(self.history.len(), observer_ping_ms);
+        let back = delay_back(self.history.len(), age_ms);
         self.history[self.history.len() - 1 - back]
     }
 
-    /// The hitbox an attacker with `observer_ping_ms` of latency raycasts
-    /// against: vanilla melee hit detection is client-side, so the swing
-    /// tests against where the target *was* on the attacker's screen one
-    /// round-trip ago, not its current server position.
-    pub(crate) fn delayed_hitbox(&self, observer_ping_ms: f32) -> Aabb {
-        let s = self.delayed_view(observer_ping_ms);
+    /// The hitbox an attacker with `observer_ms` of latency raycasts against:
+    /// vanilla melee hit detection is client-side, so the swing tests against
+    /// where the target is on the attacker's screen, not on the server.
+    pub(crate) fn delayed_hitbox(&self, observer_ms: f32) -> Aabb {
+        let s = self.delayed_view(observer_ms);
         Aabb::player_box(s.pos, s.height)
     }
 }

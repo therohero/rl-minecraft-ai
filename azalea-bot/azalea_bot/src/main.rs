@@ -891,9 +891,9 @@ fn sim_velocity_from_movement(moved: azalea::Vec3, on_ground: bool) -> azalea::V
     azalea::Vec3::new(moved.x * drag, if on_ground { 0.0 } else { moved.y }, moved.z * drag)
 }
 
-/// Converts the client's vertical velocity to the sim's. Vanilla applies
-/// gravity after moving, the sim before it, so vanilla's value is one gravity
-/// step ahead (and reads -0.078 while standing still).
+/// The vertical speed the sim's observation reports, that of the last move
+/// (`Player::observed_vel_y`). The client's own value already has gravity for the
+/// next one (and reads -0.078 while standing still).
 fn sim_vertical_velocity(vel_y: f64, on_ground: bool) -> f64 {
     if on_ground { 0.0 } else { vel_y / 0.98 + 0.08 }
 }

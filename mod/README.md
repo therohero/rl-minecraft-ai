@@ -375,7 +375,7 @@ format changes. A live server has no equivalent for some sim-only fields:
   other players' `ground_height` is the difference, clamped to the trained range.
 - Other players' velocity is how far they moved last tick, with the sim's
   friction applied - servers only send real velocity on knockback.
-  `self_vel_y` is shifted by the one gravity step the sim applies earlier.
+  `self_vel_y` is shifted by one gravity step, because the sim reports the speed of the last move.
 - `self_hurt` counts the 20-tick invulnerability window, not the 10-tick red flash.
 
 Everything else is read straight off live client state, including

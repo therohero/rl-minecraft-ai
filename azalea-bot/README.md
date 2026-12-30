@@ -162,7 +162,7 @@ fixed 0.5 (there is no arena centre), heights are relative to the ground under
 the bot (`self_ground_height` is 0), other players' velocity is measured from
 their last positions (`Tracker::movement_of` - servers only send velocity on
 knockback) with the sim's friction applied, and `self_vel_y` is shifted by the
-one gravity step the sim applies earlier than vanilla.
+one gravity step, because the sim reports the speed of the last move.
 
 The observation constants (`max_hp`, `arena_radius`, the combat-timing
 numbers the tracker needs, `input_order`, …) are fetched once from
@@ -201,7 +201,7 @@ in training.
 
 **Vendored azalea patch:** `vendor/azalea-physics` is upstream `azalea-physics` (MIT, the commit pinned in `azalea_bot/Cargo.toml`) plus vanilla's cobweb slowdown in `collision::move_colliding` (upstream leaves `stuckSpeedMultiplier` as a TODO, so the client moved and took knockback at full speed inside a web while the server slowed it - GrimAC Simulation / AntiKB). It is wired in with the `[patch]` section in `azalea_bot/Cargo.toml`; drop it once upstream has this.
 
-**Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` (MIT, same commit) with four sprint fixes, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit. It also slows the attacker one tick too late, and ignores the speed the server sends after a sprint hit (a player only walks until the next W-tap); GrimAC's Simulation check flagged both on every sprint hit.
+**Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` (MIT, same commit) with five movement fixes, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit. It also slows the attacker one tick too late, and ignores the speed the server sends after a sprint hit (a player only walks until the next W-tap); GrimAC's Simulation check flagged both on every sprint hit. And it doesn't walk slower while an item is in use.
 
 ### Client-side legality guard (`azalea_bot/src/guard.rs`)
 
@@ -222,7 +222,7 @@ it to stay inside legit-client bounds:
 | sprint | drops sprint when hunger is too low, an item is being used, sneaking, or not moving forward | food > 6 |
 | sneak | can't toggle crouch faster than a minimum hold (rapid crouch spam is its own flag) | 3 ticks |
 | attack vs. use | never sends an attack and a `use_item` on the same tick | - |
-| movement while using an item | sends no walk/sprint input while the server has an item in use, or on a tick that starts a *held* use (bow, crossbow, golden apple/head - instant items like splash potions, blocks and an empty hand do not slow you). azalea 0.15 doesn't apply vanilla's 0.2x use-item slowdown, so full-speed input is what GrimAC's NoSlow / Simulation checks flag; standing still is the legal choice | - |
+| movement while using an item | walks at vanilla's 0.2x speed and never sprints while the server has an item in use, and stands still on the tick that starts a *held* use (bow, crossbow, golden apple/head - instant items like splash potions, blocks and an empty hand do not slow you) | - |
 | rotation on item use | holds the previous rotation on any tick that starts an item use. 1.21+ `UseItem` packets embed yaw/pitch and GrimAC's BadPacketsJ requires them to match the rotation the server last received; azalea writes the use packet before the new rotation reaches the server | - |
 | entity right-click | when the crosshair is on another entity, a `use_item` sends a bare `UseItem` packet instead of azalea's entity-interact (which puts the hit location in world coordinates where vanilla sends it entity-relative - GrimAC InvalidInteractCursor) | - |
 | reach margin | off by default, so attacks fire from vanilla's full 3.0 like a real player's. The client's view of a moving target lags the server's by a tick or two, so exactly-3.0 here can be 3.3 there: if GrimAC flags Reach, set `AZALEA_GUARD_REACH_MARGIN=0.35` | reach 3.0, margin 0 |

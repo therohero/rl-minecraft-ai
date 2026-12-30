@@ -53,7 +53,7 @@ public final class ObservationBuilder {
     /** The sim's {@code hurt_time_left} is the 20-tick invulnerability window, not the 10-tick red flash. */
     private static final double HURT_WINDOW_TICKS = 20.0;
     // The sim's velocity convention (sim/src/physics.rs): horizontal speed after
-    // friction; vertical speed as last moved, where vanilla's is a gravity step ahead.
+    // friction; vertical speed as last moved; getDeltaMovement() is a gravity step ahead.
     private static final double GROUND_DRAG = 0.6 * 0.91;
     private static final double AIR_DRAG = 0.91;
     private static final double Y_DRAG = 0.98;

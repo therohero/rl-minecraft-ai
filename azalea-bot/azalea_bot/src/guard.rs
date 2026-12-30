@@ -230,16 +230,19 @@ fn cardinal_walk(move_x: f64, move_z: f64) -> WalkDirection {
 /// Vanilla's held-right-click repeat delay (`Minecraft.rightClickDelay`).
 const USE_ITEM_REPEAT_TICKS: u32 = 4;
 
-/// While an item is in use vanilla scales movement input by 0.2 (and drops
-/// sprint). `azalea` can only send whole-direction input, so the legal
-/// choice is to stand still - a slowed walk would need a fractional input.
-fn hold_still_while_using_item(
-    using_item: bool,
+/// Vanilla drops the sprint while an item is in use and walks at a fifth of the
+/// speed. The vendored azalea slows down once the server reports the item in use
+/// (`server_using`); on the tick the use `starts` it can't know yet, so stand still.
+fn slow_down_for_item_use(
+    starts: bool,
+    server_using: bool,
     walk: WalkDirection,
     sprint: Option<SprintDirection>,
 ) -> (WalkDirection, Option<SprintDirection>) {
-    if using_item {
+    if starts && !server_using {
         (WalkDirection::None, None)
+    } else if server_using {
+        (walk, None)
     } else {
         (walk, sprint)
     }
@@ -369,10 +372,7 @@ impl Guard {
             cardinal_walk(raw.move_x, raw.move_z)
         };
         // The server's own view of whether an item is in use (drawing a
-        // bow, eating). azalea doesn't model the 0.2x movement
-        // slowdown that comes with it (`local_player_ai_step` has a
-        // `TODO: using items`), so moving at all while it's set is what
-        // GrimAC's NoSlow / Simulation checks flag.
+        // bow, eating). The vendored azalea walks at 0.2x speed while it is set.
         let server_using_item = own_component::<AbstractLivingUsingItem>(bot)
             .map(|u| u.0)
             .unwrap_or(false);
@@ -427,8 +427,9 @@ impl Guard {
         } else {
             // Only an item that starts a *held* use (bow, food) slows
             // movement; a splash potion, block or empty hand is instant.
-            hold_still_while_using_item(
-                server_using_item || (use_item && held_starts_hold_use),
+            slow_down_for_item_use(
+                use_item && held_starts_hold_use,
+                server_using_item,
                 walk,
                 sprint,
             )
@@ -855,17 +856,14 @@ mod tests {
 
     #[test]
     fn using_an_item_holds_still_and_drops_sprint() {
-        let (w, sp) = hold_still_while_using_item(
-            true,
-            WalkDirection::Forward,
-            Some(SprintDirection::Forward),
-        );
+        let slowed = |starts, server_using| {
+            slow_down_for_item_use(starts, server_using, WalkDirection::Forward, Some(SprintDirection::Forward))
+        };
+        let (w, sp) = slowed(true, false);
         assert!(matches!(w, WalkDirection::None) && sp.is_none());
-        let (w, sp) = hold_still_while_using_item(
-            false,
-            WalkDirection::Forward,
-            Some(SprintDirection::Forward),
-        );
+        let (w, sp) = slowed(false, true);
+        assert!(matches!(w, WalkDirection::Forward) && sp.is_none(), "a slow walk");
+        let (w, sp) = slowed(false, false);
         assert!(matches!(w, WalkDirection::Forward) && sp.is_some());
     }
 

@@ -37,12 +37,9 @@ commit that finishes it.
   sim: attacking thin air emptied the sword charge there, but live the clients don't click at
   nothing, so live it had to turn around in a state it had never trained in (fixed). sword-v1.1 also has to land
   only sprint hits and crits (`--reward-sweep-penalty`; 46% of sword-v1's hits were neither).
-- [ ] **More realistic ping (the version after sword-v1.1).** Training rolls 5 to 100 ms per
-  player and match, which only delays the view of others. Missing: your own knockback
-  arriving late, your hits taking time to reach the server, pings up to about 200 ms
-  (`max_ping_ms`; check `MAX_DELAY_TICKS` and the input's scale, which follows
-  `max_ping_ms`) and lag spikes. Then measure it at 50, 100 and 200 ms; so far it was only
-  tested live at about 0 ms.
+- [ ] **Measure sword-v1.1 at 50, 100 and 200 ms ping live.** The sim now has late
+  attacks and knockback, pings up to 200 ms and lag spikes, but live it was only ever
+  tested at about 0 ms.
 - [ ] **Train against a copy of the user's playstyle.** `clone_player.py` makes the copy from
   the test server's recordings, `--style-checkpoint` lets it practise. Needs more recorded
   fights in varied styles (5 minutes so far), then a league run with it as a pinned opponent.
@@ -94,8 +91,8 @@ commit that finishes it.
   explosions, 5 deaths/respawns, and full bow-draw and crossbow-charge/fire
   cycles. Only gap left vs. "real player hitting the bot": it was a zombie/mob,
   not a human - the knockback source is real server-side combat either way, but
-  worth a human-hit pass too if anything looks off later. Still open: standing still while using
-  an item should become a proper 0.2x slowed walk. Also one unexplained ~10 s
+  worth a human-hit pass too if anything looks off later. Using an item is a proper
+  0.2x slowed walk now (vendored azalea-client), not yet checked against GrimAC. Also one unexplained ~10 s
   Simulation burst (offsets ~0.12 / ~0.005) on `rlbot` after ~4 min of clean play
   (20:23, "just jumping around"); a traced bot ran 3.5 min clean afterwards, and
   the 2026-09-28 session (~12 min, past that mark) didn't reproduce it either. If

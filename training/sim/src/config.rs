@@ -742,6 +742,10 @@ pub struct SimConfig {
     /// Per-tick jitter (ms, +/-) added to `base_ping_ms` for the reported /
     /// applied ping.
     pub ping_jitter_ms: f32,
+    /// How often a player's connection stalls, on average per minute, and the
+    /// most latency (ms) such a lag spike adds for its quarter to whole second.
+    pub lag_spikes_per_minute: f32,
+    pub lag_spike_max_ms: f32,
     /// Splash-potion counts every player spawns with. All-zero by default
     /// (no kit carries potions); set any field to hand that potion to both
     /// teams. See `SplashPotionLoadout` and `effects.rs`.
@@ -783,8 +787,10 @@ impl Default for SimConfig {
             sprint_forward_threshold: 0.5,
             slope_sample_distance: 1.0,
             min_ping_ms: 5.0,
-            max_ping_ms: 100.0,
+            max_ping_ms: 200.0,
             ping_jitter_ms: 15.0,
+            lag_spikes_per_minute: 0.0,
+            lag_spike_max_ms: 200.0,
             splash_potions: SplashPotionLoadout::default(),
             enchants: EnchantLoadout::default(),
             combat: CombatConfig::default(),

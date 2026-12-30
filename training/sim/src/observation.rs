@@ -9,7 +9,6 @@
 //! changes).
 
 use crate::arena::{Arena, StepEvents};
-use crate::combat;
 use crate::config::cfg;
 use crate::kit::ITEM_COUNT;
 use crate::protocol::{BlockColumnObs, Observation, OtherPlayer, ProjectileObs};
@@ -44,9 +43,10 @@ pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation
     enemies.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
     mates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
 
-    // How stale this observer's view of everyone else is (vanilla: you see
-    // others one round-trip in the past). Your own state, below, stays live.
-    let obs_ping = me.ping_ms;
+    // How stale this observer's view is. Your own movement, below, is live; your
+    // own health isn't, because the server decides it.
+    let obs_ping = me.delay_ms;
+    let own = me.own_view();
     let to_block = |j: usize| -> OtherPlayer {
         let s = players[j].delayed_view(obs_ping);
         let (rx, rz) = rot(s.pos.x - me.pos.x, s.pos.z - me.pos.z);
@@ -94,7 +94,7 @@ pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation
         .iter()
         .take(cfg().max_observed_projectiles)
         .map(|&(_, k)| {
-            let (ppos, pvel) = arena.projectiles[k].delayed_view(obs_ping);
+            let (ppos, pvel) = arena.projectiles[k].delayed_view(0.5 * obs_ping);
             let (rx, rz) = rot(ppos.x - me.pos.x, ppos.z - me.pos.z);
             let (vrx, vrz) = rot(pvel.x, pvel.z);
             ProjectileObs {
@@ -148,25 +148,25 @@ pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation
     let (self_vrx, self_vrz) = rot(me.vel.x, me.vel.z);
 
     Observation {
-        self_hp: me.hp,
+        self_hp: own.hp,
         self_vel_x: self_vrx,
-        self_vel_y: me.vel.y,
+        self_vel_y: me.observed_vel_y(),
         self_vel_z: self_vrz,
         self_yaw: me.yaw,
         self_pitch: me.pitch,
         self_on_ground: me.on_ground,
-        self_attack_cooldown: combat::strength_scale(me.time_since_last_attack, me.held_weapon_recharge()),
+        self_attack_cooldown: (me.time_since_last_attack / me.held_weapon_recharge()).clamp(0.0, 1.0),
         self_ping_ms: me.ping_ms,
         self_shield: me.shield_fraction(),
         self_dist_from_center: (me.pos.x * me.pos.x + me.pos.z * me.pos.z).sqrt() / arena_radius,
         self_ground_height: self_ground,
         self_slope_forward: ahead - self_ground,
         self_slope_right: right_h - self_ground,
-        self_hurt: me.hurt_fraction(),
+        self_hurt: own.hurt,
         self_held: me.held.index() as f32,
         self_food: me.food,
         self_sneaking: if me.sneaking { 1.0 } else { 0.0 },
-        self_absorption: me.absorption,
+        self_absorption: own.absorption,
         self_eating: me.eat_fraction(),
         self_bow_draw: (me.bow_draw / c.bow_max_draw_seconds).clamp(0.0, 1.0),
         self_burning: if me.burn_time_left > 0.0 { 1.0 } else { 0.0 },

@@ -30,8 +30,9 @@ pub const SPRINT_JUMP_BOOST: f32 = 0.2;
 /// Default block slipperiness (grass/stone/etc, i.e. not ice or a slime
 /// block - the arena has no special block types).
 pub const GROUND_SLIPPERINESS: f32 = 0.6;
-/// Horizontal velocity multiplier applied every tick while grounded:
-/// `slipperiness * 0.91`, vanilla's own combined ground-drag term.
+/// Horizontal velocity multiplier applied after a move that *started* on the
+/// ground: `slipperiness * 0.91`, vanilla's own combined ground-drag term. So
+/// the first tick of a jump or of knockback still has it.
 pub const GROUND_DRAG: f32 = GROUND_SLIPPERINESS * 0.91;
 /// Horizontal velocity multiplier applied every tick while airborne.
 pub const AIR_DRAG: f32 = 0.91;
@@ -46,6 +47,13 @@ pub const SPRINT_ACCEL_PER_TICK: f32 = WALK_ACCEL_PER_TICK * 1.3;
 /// much weaker than ground accel, which is why strafing/reversing direction
 /// mid-air barely changes your trajectory compared to on the ground.
 pub const AIR_ACCEL_PER_TICK: f32 = 0.02;
+/// The same while sprinting (`Player.getFlyingSpeed`).
+pub const SPRINT_AIR_ACCEL_PER_TICK: f32 = 0.026;
+/// Vanilla scales a movement key by this (`LocalPlayer.modifyInput`); a diagonal
+/// makes up for it, so running straight is 2% slower than running diagonally.
+pub const KEY_INPUT_SCALE: f32 = 0.98;
+/// Strength of the soft push between overlapping players (`Entity.push`).
+pub const PLAYER_PUSH: f32 = 0.05;
 
 /// Vanilla's real terminal fall velocity for an entity with no built-in
 /// fall-speed cap (blocks/tick), derived from the gravity/drag equilibrium
