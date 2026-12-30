@@ -309,19 +309,24 @@ def mirror_loss(model: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
     return ((moves + presses) * in_front).mean()
 
 
+# What `style_loss` compares: move_x and move_z, and every button but attack.
+_STYLE_MOVES, _STYLE_BUTTONS = [0, 1], [0, 2, 3, 4]
+
+
 def style_loss(model: ActorCritic, style: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
-    """How far the policy's movement, turns and buttons are from those of the
-    frozen policy `style` (KL divergence). Lets a copy of a person (see
-    `clone_player.py`) get better at fighting while it keeps fighting like them."""
-    mean, log_std, buttons, *_ = model(obs)
+    """How different the policy's footwork (movement keys, jump, sprint, sneak) is
+    from that of the frozen policy `style`. Lets a policy that can fight take on
+    the way a person moves (see `clone_player.py`).
+
+    Aim and swings are left alone: a copy learned from a few minutes of fights
+    knows how rarely the person swings but not when, and a policy held to that
+    stops swinging. The loss is bounded, so it can't drown out the reward."""
+    mean, _, buttons, *_ = model(obs)
     with torch.no_grad():
-        s_mean, s_log_std, s_buttons, *_ = style(obs)
-        # A copy is surer of itself than a few minutes of fights justify.
-        s_log_std, s_buttons = s_log_std.clamp_min(math.log(0.3)), s_buttons.clamp(-5.0, 5.0)
-    gauss = s_log_std - log_std + ((2 * log_std).exp() + (mean - s_mean) ** 2) / (2 * (2 * s_log_std).exp()) - 0.5
-    p = torch.sigmoid(buttons)
-    press = p * (F.logsigmoid(buttons) - F.logsigmoid(s_buttons)) + (1 - p) * (F.logsigmoid(-buttons) - F.logsigmoid(-s_buttons))
-    return (gauss.sum(-1) + press.sum(-1)).mean()
+        s_mean, _, s_buttons, *_ = style(obs)
+    moves = torch.tanh(mean[:, _STYLE_MOVES]) - torch.tanh(s_mean[:, _STYLE_MOVES])
+    presses = torch.sigmoid(buttons[:, _STYLE_BUTTONS]) - torch.sigmoid(s_buttons[:, _STYLE_BUTTONS])
+    return (moves.pow(2).sum(-1) + presses.pow(2).sum(-1)).mean()
 
 
 def ppo_update(

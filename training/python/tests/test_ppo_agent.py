@@ -248,20 +248,23 @@ def test_mirror_loss_lets_the_policy_pick_a_side_when_the_enemy_is_behind():
     assert mirror_loss(model, obs).item() > 0.0
 
 
-def test_style_loss_pulls_the_policy_toward_the_style():
+def test_style_loss_copies_the_footwork_but_not_aim_and_swings():
     model, style = _model(), _model()
     with torch.no_grad():
-        for m in (model, style):
-            m.continuous_log_std.fill_(-0.5)
-        style.continuous_mean.bias[1] = 1.0  # walks forward
-        style.binary_logits.bias[0] = 2.0  # jumps a lot
+        style.continuous_mean.bias += torch.tensor([0.0, 1.0, 1.0, 1.0])  # walks forward, turns
+        style.binary_logits.bias += torch.tensor([2.0, -4.0, 0.0, 0.0, 0.0])  # jumps, never swings
     obs = torch.randn(128, 24)
     assert style_loss(style, style, obs).item() == 0.0
+    before = [v.detach() for v in model(obs)[:3]]
     first = style_loss(model, style, obs).item()
-    opt = torch.optim.Adam(model.parameters(), lr=1e-2)
-    for _ in range(150):
+    # Only the output layers, so what moves is what the loss asks for.
+    opt = torch.optim.Adam([*model.continuous_mean.parameters(), *model.binary_logits.parameters()], lr=1e-2)
+    for _ in range(200):
         opt.zero_grad()
         loss = style_loss(model, style, obs)
         loss.backward()
         opt.step()
-    assert first > 0.5 and loss.item() < 0.05 * first
+    assert loss.item() < 0.05 * first
+    after = model(obs)
+    assert torch.allclose(before[0][:, 2:], after[0][:, 2:])  # turns
+    assert torch.allclose(before[2][:, 1], after[2][:, 1])  # attack

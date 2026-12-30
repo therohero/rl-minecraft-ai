@@ -692,10 +692,10 @@ def main():
     parser.add_argument(
         "--style-checkpoint",
         default=None,
-        help="keep playing like this checkpoint while training, e.g. a copy of a person made by "
-        "clone_player.py (not with --lstm). --style-coef sets how strictly.",
+        help="take on the footwork (movement keys, jump, sprint) of this checkpoint while training, "
+        "e.g. a copy of a person made by clone_player.py (not with --lstm). --style-coef sets how strictly.",
     )
-    parser.add_argument("--style-coef", type=float, default=0.05, help="weight of --style-checkpoint (default 0.05)")
+    parser.add_argument("--style-coef", type=float, default=0.3, help="weight of --style-checkpoint (default 0.3)")
     parser.add_argument(
         "--ent-coef",
         "--entropy-coef-start",

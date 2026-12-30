@@ -389,10 +389,10 @@ turned into a training opponent:
 2. **Copy.** `clone_player.py --player <name> --out copy.pt <csv files>` trains a policy that
    presses the same keys and turns the same way. Half an hour of varied fights is a good
    start; with a few minutes it gets lost in situations the person never was in.
-3. **Let the copy practise** (needed with little data, or it just loses). Put `copy.pt` in
-   a new checkpoint folder as `latest.pt` and train it against the bot with
-   `--style-checkpoint copy.pt`, which punishes drifting away from the person's
-   style (`--style-coef` says how strictly).
+3. **Teach a fighter to move like them.** A copy from little data just loses, and it forgets the
+   person's style when it is trained further. So go the other way: start from the bot, and train
+   it with `--style-checkpoint copy.pt`, which pulls its footwork (keys, sprint, jumps) toward the
+   person's (`--style-coef` says how strictly) while it keeps its own aim and swings.
 4. **Train the bot** with the result in its `--pinned-opponents` folder.
 
 ### Reward shaping (opt-in)
