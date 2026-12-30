@@ -116,8 +116,7 @@ bound (same reasoning as `--torch-threads`/`--update-threads` in
 `train.py --help`); a few CPU threads can beat a GPU's per-call launch
 overhead there. It's also a much smaller image (~1 GB vs ~7.5 GB, no CUDA
 userspace, plain `python:slim` base instead of an NVIDIA one) if you don't
-have a GPU at all. `docker compose`'s equivalent is the `train-cpu` service
-(`docker compose run --rm --build train-cpu`) alongside `train`.
+have a GPU at all.
 
 `training/checkpoints/` is bind-mounted, so `latest.pt`, the numbered
 snapshots, `league/` and `metrics.csv` land on the host exactly as they do
@@ -149,10 +148,6 @@ for you, worth knowing if you run the container by hand:
 - **`--userns=keep-id` on the bind mount.** The image runs as uid 1000;
   rootless Podman would otherwise map that to a *subuid* (100999-ish) and
   leave you with checkpoints your own account can't write or delete.
-
-`compose.yaml` is the Docker path specifically - its GPU reservation needs
-**Compose v2**. The `docker-compose` 1.29.2 that Debian/Ubuntu package
-silently ignores `deploy.resources`, so use `run_docker.sh` there.
 
 ### How the image differs from `run.sh`
 

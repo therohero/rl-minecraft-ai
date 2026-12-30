@@ -17,11 +17,11 @@
 #                 few CPU threads can beat a GPU's per-call launch overhead
 #                 there. Also the only option without an NVIDIA GPU at all.
 #
-#   docker compose run --rm --build train              # GPU, defaults
-#   docker compose run --rm --build train-cpu           # CPU, defaults
-#   docker compose run --rm train --num-arenas 512      # extra args -> train.py
+#   ./run_docker.sh                                     # GPU, defaults
+#   RL_DOCKER_TARGET=cpu ./run_docker.sh                # CPU, defaults
+#   ./run_docker.sh --num-arenas 512                    # extra args -> train.py
 #
-# or without compose:
+# or by hand:
 #
 #   docker build --target runtime -t rl-minecraft-ai-train .
 #   docker run --rm -it --gpus all --init \
@@ -176,7 +176,7 @@ WORKDIR /app/training/python
 
 # train.py saves `latest.pt` from a `finally` that only runs on
 # KeyboardInterrupt; the default SIGTERM would kill it mid-run and lose the
-# last updates. So `docker stop` / `compose down` sends SIGINT instead.
+# last updates. So `docker stop` sends SIGINT instead.
 STOPSIGNAL SIGINT
 
 # --checkpoint-dir defaults to ../checkpoints -> /app/training/checkpoints,
