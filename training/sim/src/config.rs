@@ -722,6 +722,11 @@ pub struct SimConfig {
     /// middle of a match (0 = never). Teaches a policy to find its enemy again from
     /// whatever it was doing, not only from standing still at the start.
     pub random_turns_per_minute: f32,
+    /// Chance (0..1) that a match starts with one player right below a block step
+    /// on the way to its enemy (on flat terrain there is none, so nothing changes).
+    /// Only a jump gets it over, and otherwise a policy is stuck so rarely that it
+    /// never learns to.
+    pub random_start_blocked: f32,
     /// How much forward input counts as "pressing W" for sprint eligibility.
     pub sprint_forward_threshold: f32,
     /// How far ahead (blocks) terrain slope is sampled for the observation.
@@ -787,6 +792,7 @@ impl Default for SimConfig {
             movement_keys: true,
             random_start_view: 0.5,
             random_turns_per_minute: 0.0,
+            random_start_blocked: 0.0,
             sprint_forward_threshold: 0.5,
             slope_sample_distance: 1.0,
             min_ping_ms: 5.0,

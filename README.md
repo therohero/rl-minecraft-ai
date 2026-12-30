@@ -448,7 +448,9 @@ three.
 `--reward-sweep-penalty` costs something for every hit that is neither a sprint hit
 nor a critical one (a sweep, or a hit before the sword recharged). The sim setting
 `random_turns_per_minute` (in a `--sim-config` file) throws a player's view in a random
-direction mid-match, so the policy itself learns to find its enemy again.
+direction mid-match, so the policy itself learns to find its enemy again, and
+`random_start_blocked` starts some matches right below a block step, so it learns to
+jump when it is stuck.
 
 `--attack-reach` changes the melee reach (default 3.0, like vanilla and the live
 bot). Only lower it for a server where the live bot needs

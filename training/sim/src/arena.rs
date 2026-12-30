@@ -160,6 +160,38 @@ fn random_view(p: &mut Player, rng: &mut StdRng) {
     p.pitch = rng.gen_range(-1.4..1.4);
 }
 
+/// A spot right below a block step on the way to `target`, where walking straight on
+/// gets stuck: walks there from random places within `max_r` of the centre until one
+/// is in the way. `None` if there is none (flat terrain).
+fn spot_below_step(terrain: &Terrain, target: Vec3, max_r: f32, rng: &mut StdRng) -> Option<Vec3> {
+    // Far enough away that the way there matters, not just the fight.
+    const MIN_DIST: f32 = 4.0;
+    const STRIDE: f32 = 0.1;
+    const AHEAD: f32 = 0.6;
+    // Highest ground under a player's hitbox.
+    let ground = |x: f32, z: f32| {
+        [(-0.3, -0.3), (-0.3, 0.3), (0.3, -0.3), (0.3, 0.3)]
+            .iter()
+            .map(|(ox, oz)| terrain.surface_y(x + ox, z + oz))
+            .fold(f32::MIN, f32::max)
+    };
+    (0..20).find_map(|_| {
+        let (r, a) = (rng.gen_range(0.0..max_r), rng.gen_range(0.0..std::f32::consts::TAU));
+        let (x, z) = (r * a.cos(), r * a.sin());
+        let (dx, dz) = (target.x - x, target.z - z);
+        let dist = dx.hypot(dz);
+        let strides = ((dist - MIN_DIST) / STRIDE).max(0.0) as usize;
+        let at = |i: usize| (x + dx / dist * STRIDE * i as f32, z + dz / dist * STRIDE * i as f32);
+        (0..strides).find_map(|i| {
+            let ((x, z), (nx, nz)) = (at(i), at(i + 1));
+            let y = ground(x, z);
+            // Dead ahead too: a player slides past a step that only clips its side.
+            let ahead = terrain.surface_y(x + dx / dist * AHEAD, z + dz / dist * AHEAD);
+            (ground(nx, nz) == y + 1.0 && ahead == y + 1.0).then_some(Vec3::new(x, y, z))
+        })
+    })
+}
+
 fn horizontal_dist(a: &Player, b: &Player) -> f32 {
     ((a.pos.x - b.pos.x).powi(2) + (a.pos.z - b.pos.z).powi(2)).sqrt()
 }
@@ -277,6 +309,8 @@ impl Arena {
         let k = self.team_size as f32;
         let max_r = cfg().arena_radius * 0.9;
         let l = loadout(cfg().kit);
+        let blocked = (self.rng.gen::<f32>() < cfg().random_start_blocked)
+            .then(|| self.rng.gen_range(0..self.players.len()));
 
         for team in 0u8..2 {
             let sign = if team == 0 { 1.0 } else { -1.0 };
@@ -291,8 +325,11 @@ impl Arena {
                     x *= max_r / r;
                     z *= max_r / r;
                 }
-                let pos = Vec3::new(x, self.terrain.surface_y(x, z), z);
-                let yaw = yaw_towards(Vec3::new(x, 0.0, z), enemy_centroid);
+                let mut pos = Vec3::new(x, self.terrain.surface_y(x, z), z);
+                if blocked == Some(idx) {
+                    pos = spot_below_step(&self.terrain, enemy_centroid, max_r, &mut self.rng).unwrap_or(pos);
+                }
+                let yaw = yaw_towards(Vec3::new(pos.x, 0.0, pos.z), enemy_centroid);
                 self.players[idx].respawn(pos, yaw, &l);
                 if self.rng.gen::<f32>() < cfg().random_start_view {
                     random_view(&mut self.players[idx], &mut self.rng);
@@ -1397,6 +1434,29 @@ mod tests {
         // Either of two players, each with the default chance of 0.5.
         assert!((310..=440).contains(&away), "{away} of 500 (expected about 375)");
         assert!((160..=300).contains(&close), "{close} of 500 (expected about 230)");
+    }
+
+    #[test]
+    fn a_start_below_a_step_needs_a_jump() {
+        let mut a = Arena::new(3);
+        let mut found = 0;
+        for _ in 0..200 {
+            a.randomize_spawns();
+            let target = a.players[1].pos;
+            let Some(spot) = spot_below_step(&a.terrain, target, 10.0, &mut a.rng) else { continue };
+            found += 1;
+            let walk = |a: &mut Arena, jump: bool| {
+                let yaw = yaw_towards(spot, target);
+                a.players[0].respawn(spot, yaw, &loadout(cfg().kit));
+                (0..20).any(|_| {
+                    step_now(a, Action { move_z: 1.0, jump, ..Action::NOOP }, noop());
+                    a.players[0].on_ground && a.players[0].pos.y > spot.y
+                })
+            };
+            assert!(!walk(&mut a, false), "walked up a block");
+            assert!(walk(&mut a, true), "a jump didn't get it up");
+        }
+        assert!(found > 40, "only {found} of 200 (half the terrains are flat)");
     }
 
     #[test]
