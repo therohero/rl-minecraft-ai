@@ -40,7 +40,7 @@ commit that finishes it.
   At update 6600 practically all its hits were sprint hits (under 1% crits), because the jump penalty had
   taught it never to jump: it lost to the "basic" bot (27%) and drew 5-7% of its matches against a standing
   enemy, stuck below a block. It now trains with `--reward-crit-bonus` and a smaller jump penalty. Goals:
-  idle and crit 100% (unrounded: not one match lost or drawn), select 95%, punish 85%, combo 75%, without jumping all the time.
+  idle and crit 100% (unrounded: not one match lost or drawn), select 95%, punish 85%, combo 75%, basic 75%, without jumping all the time.
 - [ ] **Measure sword-v1.1 at 50, 100 and 200 ms ping live.** The sim now has late
   attacks and knockback, pings up to 200 ms and lag spikes, but live it was only ever
   tested at about 0 ms.
