@@ -309,6 +309,21 @@ def mirror_loss(model: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
     return ((moves + presses) * in_front).mean()
 
 
+def style_loss(model: ActorCritic, style: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
+    """How far the policy's movement, turns and buttons are from those of the
+    frozen policy `style` (KL divergence). Lets a copy of a person (see
+    `clone_player.py`) get better at fighting while it keeps fighting like them."""
+    mean, log_std, buttons, *_ = model(obs)
+    with torch.no_grad():
+        s_mean, s_log_std, s_buttons, *_ = style(obs)
+        # A copy is surer of itself than a few minutes of fights justify.
+        s_log_std, s_buttons = s_log_std.clamp_min(math.log(0.3)), s_buttons.clamp(-5.0, 5.0)
+    gauss = s_log_std - log_std + ((2 * log_std).exp() + (mean - s_mean) ** 2) / (2 * (2 * s_log_std).exp()) - 0.5
+    p = torch.sigmoid(buttons)
+    press = p * (F.logsigmoid(buttons) - F.logsigmoid(s_buttons)) + (1 - p) * (F.logsigmoid(-buttons) - F.logsigmoid(-s_buttons))
+    return (gauss.sum(-1) + press.sum(-1)).mean()
+
+
 def ppo_update(
     model: ActorCritic,
     optimizer: torch.optim.Optimizer,
@@ -323,8 +338,12 @@ def ppo_update(
     max_grad_norm: float = 0.5,
     sample_mask: torch.Tensor | None = None,
     mirror_coef: float = 0.0,
+    style: ActorCritic | None = None,
+    style_coef: float = 0.0,
 ):
     """`mirror_coef`: weight of `mirror_loss` (MLP policy only).
+    `style`, `style_coef`: the policy to stay close to and the weight of
+    `style_loss` (MLP policy only).
 
     `sample_mask`: optional bool `[num_slots]` - when given, only slots
     marked `True` (the learner-controlled ones) contribute to the update.
@@ -332,8 +351,8 @@ def ppo_update(
     transitions drive the sim) but must not train the policy toward imitating
     a frozen snapshot or the scripted bot."""
     if getattr(buffer, "lstm_hidden", 0) > 0:
-        if mirror_coef:
-            raise ValueError("mirror_coef is not supported with an LSTM policy")
+        if mirror_coef or style is not None:
+            raise ValueError("mirror_coef and style are not supported with an LSTM policy")
         return _ppo_update_recurrent(
             model, optimizer, buffer, advantages, returns,
             epochs=epochs, minibatch_size=minibatch_size, clip_ratio=clip_ratio,
@@ -390,6 +409,8 @@ def ppo_update(
             loss = policy_loss + value_coef * value_loss - entropy_coef * entropy_bonus
             if mirror_coef:
                 loss = loss + mirror_coef * mirror_loss(model, obs[idx])
+            if style is not None:
+                loss = loss + style_coef * style_loss(model, style, obs[idx])
 
             optimizer.zero_grad()
             loss.backward()

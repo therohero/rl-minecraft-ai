@@ -7,7 +7,7 @@ import torch
 import features
 from features import BINARY_ACTION_DIM, CONTINUOUS_ACTION_DIM, HOTBAR_ACTION_DIM
 from opponents import enemy0_offset
-from ppo_agent import ActorCritic, RolloutBuffer, mirror_loss
+from ppo_agent import ActorCritic, RolloutBuffer, mirror_loss, style_loss
 
 
 CPU = torch.device("cpu")
@@ -246,3 +246,22 @@ def test_mirror_loss_lets_the_policy_pick_a_side_when_the_enemy_is_behind():
     assert mirror_loss(model, obs).item() == 0.0
     obs[:, rel_z] *= -1
     assert mirror_loss(model, obs).item() > 0.0
+
+
+def test_style_loss_pulls_the_policy_toward_the_style():
+    model, style = _model(), _model()
+    with torch.no_grad():
+        for m in (model, style):
+            m.continuous_log_std.fill_(-0.5)
+        style.continuous_mean.bias[1] = 1.0  # walks forward
+        style.binary_logits.bias[0] = 2.0  # jumps a lot
+    obs = torch.randn(128, 24)
+    assert style_loss(style, style, obs).item() == 0.0
+    first = style_loss(model, style, obs).item()
+    opt = torch.optim.Adam(model.parameters(), lr=1e-2)
+    for _ in range(150):
+        opt.zero_grad()
+        loss = style_loss(model, style, obs)
+        loss.backward()
+        opt.step()
+    assert first > 0.5 and loss.item() < 0.05 * first

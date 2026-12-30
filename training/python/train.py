@@ -690,6 +690,13 @@ def main():
         "(default 0 = off; not with --lstm).",
     )
     parser.add_argument(
+        "--style-checkpoint",
+        default=None,
+        help="keep playing like this checkpoint while training, e.g. a copy of a person made by "
+        "clone_player.py (not with --lstm). --style-coef sets how strictly.",
+    )
+    parser.add_argument("--style-coef", type=float, default=0.05, help="weight of --style-checkpoint (default 0.05)")
+    parser.add_argument(
         "--ent-coef",
         "--entropy-coef-start",
         dest="entropy_coef_start",
@@ -1029,6 +1036,13 @@ def main():
         else:
             log.info("no checkpoint found at %s - starting fresh", latest_path)
 
+        style = None
+        if args.style_checkpoint:
+            style_ckpt = torch.load(args.style_checkpoint, map_location=device, weights_only=False)
+            features.require_current_obs(style_ckpt, "--style-checkpoint")
+            style = make_policy().to(device).eval()
+            style.load_state_dict(style_ckpt["model_state_dict"])
+
         # Rollout collection (model.act on one tiny batch per env step) runs
         # on its own CPU copy of the policy, kept in sync with the real
         # (training) model after every PPO update. This trunk is small
@@ -1350,6 +1364,8 @@ def main():
                     max_grad_norm=args.max_grad_norm,
                     sample_mask=iter_mask_t,
                     mirror_coef=args.mirror_coef,
+                    style=style,
+                    style_coef=args.style_coef,
                 )
             finally:
                 if cpu_threaded_update:

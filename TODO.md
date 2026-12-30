@@ -33,6 +33,9 @@ commit that finishes it.
   enemy that doesn't fight ended up behind it. Three league rounds and a run just for that
   only got it to turn around in 0 to 3 of 7 live tries, so `azalea_bot` now does it with a
   reflex (`turnaround.rs`). Still needed before merging: the user's OK live.
+- [ ] **Train against a copy of the user's playstyle.** `clone_player.py` makes the copy from
+  the test server's recordings, `--style-checkpoint` lets it practise. Needs more recorded
+  fights in varied styles (5 minutes so far), then a league run with it as a pinned opponent.
 - [ ] **Turn-around reflex in the mod.** `/fight` plays the same policies, so it gets stuck the
   same way; port `turnaround.rs`.
 - [ ] **Find why GrimAC flags azalea's diagonal walking.** Maybe the missing

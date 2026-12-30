@@ -226,6 +226,7 @@ definition.
   `sim/src/observation.rs`), shared-policy control *is* self-play - no
   separate opponent process. An opponent league (`opponents.py`) mixes in
   frozen past snapshots and a fixed scripted bot for a fraction of arenas
+  (each arena keeps its opponent for a whole match)
   so training doesn't converge to something only a mirror of itself can't
   punish.
 
@@ -377,6 +378,22 @@ python training/python/league.py --checkpoint-dir runs/x --cycles 5 -- --num-are
 
 `runs/x/latest.pt` has to be a policy that can already fight. Everything after `--`
 goes to `train.py`. Exploiters train without the human-likeness penalties.
+
+### Practising against a copy of a person
+A person fights in ways no scripted bot or exploiter does. Their playstyle can be
+turned into a training opponent:
+
+1. **Record.** `training/fight-recorder/build.sh <server folder>` builds a small plugin for
+   a Paper 1.21.11 server. It writes both players' position, view, keys, health and
+   every hit, 20 times a second, to `plugins/FightRecorder/<time>.csv`.
+2. **Copy.** `clone_player.py --player <name> --out copy.pt <csv files>` trains a policy that
+   presses the same keys and turns the same way. Half an hour of varied fights is a good
+   start; with a few minutes it gets lost in situations the person never was in.
+3. **Let the copy practise** (needed with little data, or it just loses). Put `copy.pt` in
+   a new checkpoint folder as `latest.pt` and train it against the bot with
+   `--style-checkpoint copy.pt`, which punishes drifting away from the person's
+   style (`--style-coef` says how strictly).
+4. **Train the bot** with the result in its `--pinned-opponents` folder.
 
 ### Reward shaping (opt-in)
 
