@@ -109,9 +109,6 @@ commit that finishes it.
 - [ ] **Move azalea to its 0.18.0 release** once that is on crates.io; it is pinned to a
   git commit now. The vendored copies in `azalea-bot/vendor/` move along, and the
   patches in them could be offered upstream.
-- [ ] **Move the local test server to Minecraft 26.4.1.** `~/dev/rl-minecraft-test-server` is
-  still 1.21.11 (reached through ViaProxy); a 26.4.1 one is next to it, in
-  `rl-minecraft-test-server-26.4.1`, port 25567.
 
 ## Mod (`mod/`)
 
