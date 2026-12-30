@@ -76,6 +76,7 @@ that combination gets a 400. JSON stays the default for every other case.
 import argparse
 import json
 import os
+import random
 import signal
 import struct
 import sys
@@ -127,9 +128,9 @@ def _load_policy_and_spec(model_dir: str, device: torch.device):
     policy.eval()
     with open(spec_path) as f:
         spec = json.load(f)
-    if spec.get("wire_version", 9) < 10:
-        log.warning("this model predates the enemy-direction fix (observation v10): the current "
-                    "azalea_bot / mod feed it observations it wasn't trained on - retrain and re-export")
+    if spec.get("wire_version", 9) != features.WIRE_VERSION:
+        raise ValueError(f"{model_dir} was exported for observation version {spec.get('wire_version', 9)}, this code uses "
+                         f"{features.WIRE_VERSION} - convert and export its checkpoint again (training/python/upgrade_checkpoint.py)")
     return policy, spec, os.path.getmtime(policy_path)
 
 
@@ -368,7 +369,7 @@ class PolicyHandler(BaseHTTPRequestHandler):
         )
 
     def _select_action(self, cont_mean, cont_std, binary_probs, slot_probs):
-        """Deterministic mode, or (with `--sample`) a draw from the trained
+        """Deterministic mode with the spec's `sampled_buttons` drawn by their chance, or (with `--sample`) a draw from the trained
         policy's distribution. Returns `(cont[4], flags: dict, held_slot: int)`."""
         names = self.spec.get(
             "binary_action_order", ["jump", "attack", "sprint", "use_item", "sneak"]
@@ -383,7 +384,9 @@ class PolicyHandler(BaseHTTPRequestHandler):
             flags = {name: bool(v) for name, v in zip(names, binary.tolist())}
         else:
             cont = torch.tanh(cont_mean)
-            flags = {name: (p > thr) for name, p in zip(names, binary_probs.tolist())}
+            rolled = self.spec.get("sampled_buttons", ())
+            flags = {name: (random.random() < p if name in rolled else p > thr)
+                     for name, p in zip(names, binary_probs.tolist())}
             held_slot = int(slot_probs.argmax().item())
         return cont, flags, held_slot
 

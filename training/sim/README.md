@@ -28,7 +28,9 @@ to train a policy against:
   (`server_interact_range` = 6.0, `AABB.distanceToSqr` in
   `handleInteract`). A target that dodges out of range during the
   round-trip takes nothing, even though the laggy attacker's screen showed
-  a clean hit - only the swing (and its attack-cooldown reset) happened,
+  a clean hit - only the swing (and its attack-cooldown reset) happened.
+  Attacking with nobody under the crosshair does nothing and keeps the
+  weapon charged, because neither live client clicks at thin air
 - vanilla's attack-charge damage scaling, critical hits (falling, not in
   water, not sprinting), sprint-hit knockback - **a landed sprint-hit
   uses up your sprint**: like on a real server, holding W keeps you fast but
@@ -278,41 +280,45 @@ Every arena advances by calling into the other modules in a fixed order.
 Getting the order right is what makes the vanilla mechanics compose
 correctly:
 
-1. **Ping jitter** - roll this tick's reported latency around the
-   per-match `base_ping_ms` baseline. Your own input has *zero* delay
-   (vanilla client-authoritative movement); only your *view* of others lags.
+1. **Latency** - roll this tick's latency around the per-match
+   `base_ping_ms` baseline, plus lag spikes. Your own movement has *zero* delay
+   (vanilla client-authoritative movement).
 2. **I-frame decay** - tick down every player's `hurt_time_left`.
-3. **Per-player input + physics** (living players only):
-   `player::apply_input` (look clamp, hotbar select/hotkey, item use -
-   shield / bow / crossbow / eat / place - then movement intent), then any
-   queued shot/placement is spawned, then `player::integrate` (gravity or
-   buoyant swim → `collision::move_with_collision` against the voxel world
-   with the 0.6 step-up and sneak edge back-off → `on_ground` / velocity /
-   fall-damage derivation → arena-rim clamp → sprint hunger cost), then
+3. **Look, hotbar and left-click** (living players only), before anyone moves,
+   as in `Minecraft.tick`: `player::apply_look_and_hotbar`, then for a player
+   holding `attack` and not eating / mid-swap: if a pickaxe/axe is aimed at a
+   placed block, advance mining (`mine_step`); otherwise `combat::swing` (eye-ray
+   target pick against each candidate's *ping-delayed* hitbox → charge and sprint
+   reset).
+4. **Item use + physics**: `player::apply_use_and_movement` (shield / bow /
+   crossbow / eat / place, then movement intent), then any
+   queued shot/placement is spawned, then `player::integrate`
+   (`collision::move_with_collision` against the voxel world with the 0.6
+   step-up and sneak edge back-off → `on_ground` / fall-damage derivation →
+   gravity or buoyant swim, and drag, for the *next* move → arena-rim clamp → sprint hunger cost), then
    `apply_block_effects` (cobweb/water/lava, fluid push, golden-apple regen,
    hunger-gated natural regen or starvation).
-4. **Player-player push-apart**, then de-penetrate anyone the push shoved
-   into a wall.
-5. **Left-click resolution** - for each player holding `attack` and not
-   eating / mid-swap: if a pickaxe/axe is aimed at a placed block, advance
-   mining (`mine_step`) and skip the swing; otherwise `combat::resolve_melee`
-   (eye-ray target pick against each candidate's *ping-delayed* hitbox →
-   server-side reach re-check against their *current* position → damage +
-   knockback + sprint-reset + attack exhaustion + sweep AoE).
-6. **Projectiles** - `projectile::step_all`: ballistic flight, swept-ray
+5. **Player-player push** - vanilla's soft one: overlapping players get a
+   small velocity away from each other, and can run through one another.
+6. **Attacks arrive at the server** that were clicked half a ping ago, in a
+   random order: `combat::land` checks reach against the target's *current*
+   position → damage + attack exhaustion + sweep AoE, and sends off the
+   knockback.
+7. **Projectiles** - `projectile::step_all`: ballistic flight, swept-ray
    collision against players and blocks, damage through armour/shield/
    i-frames, Piercing.
-7. **Block grid tick** - decay placed blocks/sources; every few ticks
+8. **Knockback arrives** at its victims' clients, which move with it next tick.
+9. **Block grid tick** - decay placed blocks/sources; every few ticks
    recompute fluid flow and resolve lava/water contacts.
-8. **Match-end decision** - a whole team down, or a timeout on total team
+10. **Match-end decision** - a whole team down, or a timeout on total team
    HP + absorption → set every slot's `done` / `won` / `lost`.
-9. **Snapshot** this tick's public state into every player's / projectile's
+11. **Snapshot** this tick's public state into every player's / projectile's
    history ring (so laggy observers can read it back next tick).
-10. **Build observations** (`observation::build` per slot), then if the
+12. **Build observations** (`observation::build` per slot), then if the
     match ended, `randomize_spawns` re-rolls terrain + spawns *in place* -
     the "instant reset" the training loop needs.
 
-## Observation layout (wire row, `WIRE_VERSION 10`)
+## Observation layout (wire row, `WIRE_VERSION 12`)
 
 Horizontal positions and velocities are in the observer's yaw frame: x is
 toward its left, z is straight ahead (before v10 positions were rotated the
@@ -324,12 +330,12 @@ repeat for the nearest `k` (short lists zero-padded; `present` flag first).
 
 | block | floats | contents |
 |---|---|---|
-| self | 27 | hp, vel xyz, yaw, pitch, on_ground, attack_cooldown, ping_ms, shield, dist_from_center, ground_height, slope_forward, slope_right, hurt, held, absorption, eating, bow_draw, burning, shield_disabled, arrows, slot, swap_lockout, food, sneaking, mining |
+| self | 28 | hp, vel xyz, yaw, pitch, on_ground, attack_cooldown, ping_ms, shield, dist_from_center, ground_height, slope_forward, slope_right, hurt, held, absorption, eating, bow_draw, burning, shield_disabled, arrows, slot, swap_lockout, food, sneaking, mining, sprint_ready (a charged hit now would be a sprint hit; 0 after one until the next W-tap) |
 | self_effects | `EFFECT_COUNT` = 9 | `amplifier + 1` while active else 0, per `effects.rs::Effect`: speed, slowness, strength, weakness, regeneration, poison, instant_health, instant_damage, fire_resistance (the two instants never persist ⇒ always 0) |
 | inventory | `ITEM_COUNT-1` = 16 | per-item counts (sword…golden_head, then the 5 splash potions), clamped + normalized |
 | hotbar | `HOTBAR_SLOTS` = 9 | the kit's slot→item id layout |
-| enemies | 13 × `max_observed_enemies` | present, hp+absorption, rel xyz (yaw-rotated), vel xyz, ground_height, blocking, eating, held_ranged, sneaking |
-| teammates | 13 × `max_observed_teammates` | same shape as an enemy block |
+| enemies | 14 × `max_observed_enemies` | present, hp+absorption, rel xyz (yaw-rotated), vel xyz, ground_height, blocking, eating, held_ranged, sneaking, hurt (what is left of their 20-tick damage timer) |
+| teammates | 14 × `max_observed_teammates` | same shape as an enemy block |
 | projectiles | 7 × `max_observed_projectiles` | present, rel xyz, vel xyz |
 | block view | 4 × `block_view_size²` | per column: top_rel (normalized), water, lava, cobweb - row-major, back-left first |
 | globals | 3 | time_left, enemies_alive, teammates_alive |
@@ -349,7 +355,7 @@ event floats.
 | `src/arena.rs` | one match: holds the players / projectiles / block grid, runs the tick (`step`) by calling into the modules below, decides match end + instant reset, dispatches block placement and pickaxe mining (`mine_step`) |
 | `src/player.rs` | the `Player` entity and its whole per-tick self-update: input (look / hotbar / item use), physics integration (`integrate` - gravity/swim, then `collision::move_with_collision`; the pre-move block contact is sampled once by `arena` and passed in), the hunger / saturation / exhaustion economy, environmental effects (`apply_block_effects`, incl. fluid push), consumables, damage application, spawn / respawn, the per-tick public-state snapshot ring that laggy observers read |
 | `src/collision.rs` | vanilla per-axis AABB move against the voxel world: swept-box candidate gather (`solid_boxes`), Y/X/Z clip, the 0.6 `maxUpStep` step-up, the sneak edge back-off, and `push_out_of_solids` |
-| `src/combat.rs` | melee: `resolve_melee` (eye-ray target pick against the attacker's ping-delayed view of others, then a server-side reach re-check against the target's current position, damage + knockback, sprint-reset, attack exhaustion, sweep AoE), per-weapon stats, attack-charge scaling, crit (falling / not-in-water) / sweep (walking speed at most) / sprint classification, shield block (arc), axe disable, i-frame / last-damage rule |
+| `src/combat.rs` | melee: `swing` (the client's half: eye-ray target pick against the attacker's ping-delayed view of others) and `land` (the server's, half a ping later: reach re-check against the target's current position, damage + knockback, sprint-reset, attack exhaustion, sweep AoE), per-weapon stats, attack-charge scaling, crit (falling / not-in-water) / sweep (walking speed at most) / sprint classification, shield block (arc), axe disable, i-frame / last-damage rule |
 | `src/projectile.rs` | in-flight arrows / bolts **and thrown splash potions**: spawning, ballistic flight, swept-ray collision; arrows deal damage through armour / shield / i-frames + Piercing + knockback, potions break and apply their effect in a `splash_radius` cloud with distance falloff |
 | `src/effects.rs` | the status-effect table on each `Player` (`StatusEffects`): the 9 `Effect`s, vanilla stacking rules, per-tick Regen/Poison, the move-speed and melee-damage modifiers, and the splash-potion → effect mapping |
 | `src/observation.rs` | `Arena` state -> the wire `Observation` one slot sees (self-relative, nearest few others / arrows, inventory + hotbar, block-grid view, reward + event flags) - the mirror of `training/python/features.py` |
@@ -374,11 +380,11 @@ the full list. Top-level fields, by area:
 | **observation** | `max_observed_enemies` / `_teammates` / `_projectiles`, `block_view_size` |
 | **splash potions** | `splash_potions: { healing, harming, poison, speed, strength }` - per-player starting counts, all 0 by default (no kit carries potions) |
 | **enchants** | `enchants: { fire_aspect, flame, punch, knockback, knockback_resistance }` - per-player levels (0..1 for resistance), all 0 by default |
-| **latency (domain randomization)** | `min_ping_ms` / `max_ping_ms`, `ping_jitter_ms` |
+| **latency (domain randomization)** | `min_ping_ms` / `max_ping_ms` (5 / 200), `ping_jitter_ms`; `lag_spikes_per_minute` (default 0) and `lag_spike_max_ms`. A player's ping is rolled once per match: 20-50 ms 45 % of the time, 50-125 ms 30 %, 5-20 ms 17 %, 125-200 ms 8 % (`arena.rs::PING_BANDS`) |
 | **regularizer** | `max_look_delta` (the per-tick crosshair clamp) |
 | **movement input** | `movement_keys` (default true): a movement input past 0.25 is a fully pressed key, below it none - the only thing the live clients can do. `false` = analog speeds |
-| **start view** | `random_start_view` (default 0.5): chance that a player starts a match looking in a random direction instead of at the enemy, and that a match starts at a random distance (from 2 blocks) instead of far apart, so a policy keeps knowing how to turn around |
-| **reward weights** | the `reward` block: `per_hp_dealt` / `per_hp_taken` / `win` / `loss` / `sweep_penalty` / `friendly_fire_penalty`, plus opt-in shaping (all 0 = off): `approach_per_block` and `aim_bonus` (potential-based - reward is the per-tick change of `-approach·dist + aim·cos(aim error)` vs the nearest living enemy, so they telescope and can't be farmed) and `draw_penalty` (subtracted when a match ends with equal team HP), and the human-likeness penalties `turn_penalty`, `turn_jerk_penalty`, `aim_error_penalty`, `swing_waste_penalty`, `fidget_penalty`, `jump_penalty` (per jump off the ground; 0 = off), `strafe_bias_penalty` (per tick, times how one-sided the last ~2 s of strafing were), and `combo_bonus` (each full melee hit after the first in a row without being hit back pays this times the hits already in the row, at most 3, and costs the victim the same; 0 = off). Shaping changes only the scalar `reward`; the observation layout and `WIRE_VERSION` are unchanged |
+| **start view** | `random_start_view` (default 0.5): chance that a player starts a match looking in a random direction instead of at the enemy, and that a match starts at a random distance (from 2 blocks) instead of far apart, so a policy keeps knowing how to turn around. `random_turns_per_minute` (default 0) also throws a player's view around mid-match. `random_start_blocked` (default 0): chance that a match starts with one player right below a block step on the way to its enemy, so it learns to jump when stuck |
+| **reward weights** | the `reward` block: `per_hp_dealt` / `per_hp_taken` / `win` / `loss` / `sweep_penalty` / `friendly_fire_penalty`, plus opt-in shaping (all 0 = off): `approach_per_block` and `aim_bonus` (potential-based - reward is the per-tick change of `-approach·dist + aim·cos(aim error)`, sideways and up/down error together, vs the nearest living enemy, so they telescope and can't be farmed) and `draw_penalty` (subtracted when a match ends with equal team HP), and the human-likeness penalties `turn_penalty`, `turn_jerk_penalty`, `aim_error_penalty`, `swing_waste_penalty`, `fidget_penalty`, `jump_penalty` (per jump off the ground, free when it climbs a step; 0 = off), `strafe_bias_penalty` (per tick, times how one-sided the last ~2 s of strafing were), and `combo_bonus` (each full melee hit after the first in a row without being hit back pays this times the hits already in the row, at most 3, and costs the victim the same; 0 = off) and `crit_bonus` (per full critical hit; 0 = off). Shaping changes only the scalar `reward`; the observation layout and `WIRE_VERSION` are unchanged |
 
 The `combat` block then holds the fine-grained numbers, grouped roughly as:
 
@@ -418,7 +424,10 @@ A few things stay a conscious simplification or a training-only choice:
   the live legality guard (80 deg/tick rate cap, hold-after-big-turn) dropped
   nearly every swing. Checkpoints keep the value they trained with
   (`sim_constants`), so older ones still export and run correctly.
-- **Self-input has zero latency** - your ping ages your *view of others*
+- **Self-input has zero latency** - your own movement never lags. Half a ping
+  each: your attacks reaching the server, and knockback and lost health
+  reaching you. You see others by half of both players' pings late. A lag spike
+  freezes your view, then catches up. Your ping also ages your *view of others*
   and the *target pick* for your melee swing (against the target's
   round-trip-old position, like vanilla client-side hit registration), but
   your own movement / aim apply instantly (vanilla client-authoritative

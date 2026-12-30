@@ -201,21 +201,42 @@ def test_pinned_opponents_that_win_come_up_most(tmp_path):
         kind, name, _ = pool.choose(rng, scripted_prob=0.0)
         assert kind == "net"
         seen[name] += 1
-        pool.report(name, won=name == "easy")
+        pool.report(kind, name, won=name == "easy")
     assert pool.pinned_loss["easy"] < 0.05 and pool.pinned_loss["hard"] > 0.95
     assert seen["hard"] > 3 * seen["easy"] > 0
+
+
+def test_scripted_styles_that_win_come_up_most():
+    pool = OpponentPool(make_model=None, capacity=0)
+    rng = np.random.default_rng(0)
+    seen = dict.fromkeys(SCRIPTED_STYLES, 0)
+    for _ in range(6000):
+        kind, style, _ = pool.choose(rng, scripted_prob=1.0)
+        seen[style] += 1
+        pool.report(kind, style, won=style != "basic")
+    assert pool.scripted_loss["basic"] > 0.95 and pool.scripted_loss["crit"] < 0.1
+    assert seen["basic"] > 3 * seen["idle"] and seen["idle"] > seen["crit"] > 0
+
+
+def test_a_scripted_arena_fights_in_the_style_it_drew():
+    pool = _FixedPool([("scripted", "idle", None), ("scripted", "basic", None)])
+    opp = MatchOpponents(pool, None, 1.0, num_arenas=2, team_size=1, zero_hidden=lambda n: None, to_actions=None)
+    frame = _obs_with_enemy(0.0, 0.0, 2.5, n=2)
+    actions = np.zeros((2, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
+    opp.act(torch.as_tensor(frame), frame, actions)
+    assert not actions[0].any() and actions[1, 5] == 1.0
 
 
 def test_the_idle_style_does_nothing():
     assert not ScriptedOpponent(("idle",), STRAFE_HABITS).actions(_obs_with_enemy(1.0, 0.0, 2.5, n=5)).any()
 
 
-def _constant_policy(value):
-    """A stand-in policy that remembers which rows it was asked to play."""
-    class Net(torch.nn.Module):
-        def act(self, obs, hidden=None):
-            return {"value": value, "hidden": None}
-    return Net()
+def _constant_policy(slot):
+    """A small policy that always selects the hotbar slot `slot`."""
+    net = ActorCritic(obs_dim=4, hidden_size=8, num_layers=1)
+    with torch.no_grad():
+        net.slot_logits.bias[slot] = 1000.0
+    return net
 
 
 class _FixedPool:
@@ -227,15 +248,18 @@ class _FixedPool:
     def choose(self, rng, scripted_prob):
         return self.draws.pop(0)
 
-    def report(self, name, won):
-        self.reports.append((name, won))
+    def built_models(self):
+        return []
+
+    def report(self, kind, name, won):
+        self.reports.append((kind, name, won))
 
 
 def test_an_arena_keeps_its_opponent_until_its_match_ends():
-    a, b, c = _constant_policy(1.0), _constant_policy(2.0), _constant_policy(3.0)
+    a, b, c = _constant_policy(1), _constant_policy(2), _constant_policy(3)
     pool = _FixedPool([("net", "a", a), ("net", "b", b), ("none", None, None), ("net", "c", c)])
     opp = MatchOpponents(pool, None, 0.0, num_arenas=3, team_size=2, zero_hidden=lambda n: None,
-                         to_actions=lambda out, n: np.full((n, 1), out["value"], dtype=np.float32))
+                         to_actions=lambda out, n: out["slot_action"].numpy().reshape(n, 1).astype(np.float32))
 
     def played():
         actions = np.zeros((6, 1), dtype=np.float32)  # 0 = left to the live policy
@@ -247,7 +271,7 @@ def test_an_arena_keeps_its_opponent_until_its_match_ends():
     assert opp.controlled().tolist() == [True] * 4 + [False] * 2
     opp.finish(np.array([1]), np.array([True]))  # only the middle arena's match is over
     assert played() == [1, 1, 3, 3, 0, 0]
-    assert pool.reports == [("b", True)]
+    assert pool.reports == [("net", "b", True)]
 
 
 def test_a_dropped_snapshot_never_comes_back_as_a_later_one():
@@ -261,3 +285,14 @@ def test_a_dropped_snapshot_never_comes_back_as_a_later_one():
         pool.add_snapshot(m)
         _, _, net = pool.choose(rng, scripted_prob=0.0)
         assert all(torch.equal(p, q) for p, q in zip(m.state_dict().values(), net.state_dict().values()))
+
+
+def test_opponents_with_different_numbers_of_rows_each_get_their_own_net():
+    nets = [_constant_policy(k) for k in (1, 2, 3)]
+    order = [0, 1, 0, 2, 0, 1]  # which net plays which arena
+    pool = _FixedPool([("net", None, nets[k]) for k in order])
+    opp = MatchOpponents(pool, None, 0.0, num_arenas=6, team_size=1, zero_hidden=lambda n: None,
+                         to_actions=lambda out, n: out["slot_action"].numpy().reshape(n, 1).astype(np.float32))
+    actions = np.zeros((6, 1), dtype=np.float32)
+    opp.act(torch.randn(6, 4), np.zeros((6, 4), dtype=np.float32), actions)
+    assert actions[:, 0].tolist() == [k + 1 for k in order]

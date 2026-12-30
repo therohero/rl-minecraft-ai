@@ -542,10 +542,9 @@ pub struct RewardConfig {
     /// Penalty (subtracted) on the step a match is lost (applied to every
     /// member of the losing team).
     pub loss: f32,
-    /// Penalty (subtracted) for landing a plain sweep hit. Now that the
-    /// sweep is a real area-of-effect mechanic rather than "the lazy hit",
-    /// this defaults to 0 - set it back above 0 only if you specifically
-    /// want to discourage sweeps.
+    /// Penalty (subtracted) for a hit that is neither a sprint hit nor a
+    /// critical one: a sweep, or any hit before the weapon recharged. Default
+    /// 0, because a sweep is useful against several enemies.
     pub sweep_penalty: f32,
     /// Penalty (subtracted) per HP of damage dealt to a *teammate* (only
     /// possible when `friendly_fire` is on). Discourages the policy from
@@ -559,9 +558,9 @@ pub struct RewardConfig {
     /// `approach_per_block * starting distance`, and it can't be farmed by
     /// oscillating. Gives a random policy a gradient toward the fight.
     pub approach_per_block: f32,
-    /// Shaping (default 0 = off): potential `phi = aim_bonus * cos(angle
-    /// between the look ray and the direction from the eye to the nearest
-    /// living enemy's centre)`; the reward is its per-tick change. Same
+    /// Shaping (default 0 = off): potential `phi = aim_bonus * cos(error)`,
+    /// with the sideways and up/down error to the nearest living enemy's centre
+    /// together (as in `aim_error_penalty`); the reward is its per-tick change. Same
     /// telescoping bound (`<= 2 * aim_bonus` per match).
     pub aim_bonus: f32,
     /// Penalty (subtracted) when a match ends with no winner (a timeout on
@@ -576,19 +575,19 @@ pub struct RewardConfig {
     /// changes from one tick to the next - discourages shaky, snapping aim.
     pub turn_jerk_penalty: f32,
     /// Human-likeness (default 0 = off): per-tick penalty of
-    /// `aim_error_penalty * angle / pi`, with `angle` between the look ray
-    /// and the nearest living enemy's centre. Unlike `aim_bonus` this does
+    /// `aim_error_penalty * angle / pi`, with `angle` the sideways and up/down
+    /// error to the nearest living enemy's centre together. Unlike `aim_bonus` this does
     /// not telescope: looking away keeps costing.
     pub aim_error_penalty: f32,
     /// Human-likeness (default 0 = off): penalty per wasted swing - the full
-    /// amount for hitting nobody, `1 - attack charge` of it for a hit thrown
+    /// amount per tick of holding attack with nobody under the crosshair, `1 - attack charge` of it for a hit thrown
     /// before the weapon recharged. Makes holding attack a bad deal.
     pub swing_waste_penalty: f32,
     /// Subtracted per press or release of jump, sneak or use and per strafe
     /// direction change, plus a quarter of it per tick each of the three is held.
     pub fidget_penalty: f32,
     /// Subtracted per jump off the ground, so a jump has to pay for itself (a
-    /// critical hit, a gap closed) instead of being a habit.
+    /// critical hit, a gap closed) instead of being a habit. Climbing a step is free.
     pub jump_penalty: f32,
     /// Human-likeness (default 0 = off): per-tick penalty times how one-sided
     /// the last few seconds of strafing were (0 = balanced or none, 1 = only one
@@ -598,6 +597,8 @@ pub struct RewardConfig {
     /// being hit back, pays this times the hits already in the row (at most
     /// [`crate::arena::MAX_COMBO_STEPS`]), and costs the victim the same.
     pub combo_bonus: f32,
+    /// Extra reward per critical hit that did its full damage (default 0 = off).
+    pub crit_bonus: f32,
 }
 
 impl Default for RewardConfig {
@@ -620,6 +621,7 @@ impl Default for RewardConfig {
             jump_penalty: 0.0,
             strafe_bias_penalty: 0.0,
             combo_bonus: 0.0,
+            crit_bonus: 0.0,
         }
     }
 }
@@ -716,6 +718,15 @@ pub struct SimConfig {
     /// 2 blocks) instead of far apart. Live, an enemy can appear behind the bot (a
     /// respawn, a teleport), and a policy that never sees that forgets how to turn.
     pub random_start_view: f32,
+    /// How often per minute a player's view is thrown in a random direction in the
+    /// middle of a match (0 = never). Teaches a policy to find its enemy again from
+    /// whatever it was doing, not only from standing still at the start.
+    pub random_turns_per_minute: f32,
+    /// Chance (0..1) that a match starts with one player right below a block step
+    /// on the way to its enemy (on flat terrain there is none, so nothing changes).
+    /// Only a jump gets it over, and otherwise a policy is stuck so rarely that it
+    /// never learns to.
+    pub random_start_blocked: f32,
     /// How much forward input counts as "pressing W" for sprint eligibility.
     pub sprint_forward_threshold: f32,
     /// How far ahead (blocks) terrain slope is sampled for the observation.
@@ -739,6 +750,10 @@ pub struct SimConfig {
     /// Per-tick jitter (ms, +/-) added to `base_ping_ms` for the reported /
     /// applied ping.
     pub ping_jitter_ms: f32,
+    /// How often a player's connection stalls, on average per minute, and the
+    /// most latency (ms) such a lag spike adds for its quarter to whole second.
+    pub lag_spikes_per_minute: f32,
+    pub lag_spike_max_ms: f32,
     /// Splash-potion counts every player spawns with. All-zero by default
     /// (no kit carries potions); set any field to hand that potion to both
     /// teams. See `SplashPotionLoadout` and `effects.rs`.
@@ -776,11 +791,15 @@ impl Default for SimConfig {
             max_look_delta: 0.2,
             movement_keys: true,
             random_start_view: 0.5,
+            random_turns_per_minute: 0.0,
+            random_start_blocked: 0.0,
             sprint_forward_threshold: 0.5,
             slope_sample_distance: 1.0,
             min_ping_ms: 5.0,
-            max_ping_ms: 100.0,
+            max_ping_ms: 200.0,
             ping_jitter_ms: 15.0,
+            lag_spikes_per_minute: 0.0,
+            lag_spike_max_ms: 200.0,
             splash_potions: SplashPotionLoadout::default(),
             enchants: EnchantLoadout::default(),
             combat: CombatConfig::default(),

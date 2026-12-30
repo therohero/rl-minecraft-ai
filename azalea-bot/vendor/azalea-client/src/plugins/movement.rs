@@ -315,7 +315,7 @@ pub fn local_player_ai_step(
             &ClientMovementState,
             &PlayerAbilities,
             &metadata::Swimming,
-            &metadata::SleepingPos,
+            (&metadata::SleepingPos, Option<&metadata::AbstractLivingUsingItem>),
             &WorldHolder,
             &Position,
             Option<&Hunger>,
@@ -337,7 +337,7 @@ pub fn local_player_ai_step(
         physics_state,
         abilities,
         swimming,
-        sleeping_pos,
+        (sleeping_pos, using_item),
         world_holder,
         position,
         hunger,
@@ -394,8 +394,9 @@ pub fn local_player_ai_step(
         let is_fall_flying = **fall_flying;
         // TODO: passenger
         let is_passenger = false;
-        // TODO: using items
-        let using_item = false;
+        // rl-minecraft-ai patch: the server's word on whether an item is in use
+        // (upstream always assumes not).
+        let using_item = using_item.is_some_and(|u| **u);
         // TODO: status effects
         let has_blindness = false;
 
@@ -431,11 +432,10 @@ pub fn local_player_ai_step(
             }
         }
 
-        // TODO: replace those booleans when using items and passengers are
-        // properly implemented
+        // TODO: replace this boolean when passengers are properly implemented
         let move_vector = modify_input(
             physics_state.move_vector,
-            false,
+            using_item,
             false,
             is_moving_slowly(&crouching, fall_flying, pose, is_in_water),
             &attributes,

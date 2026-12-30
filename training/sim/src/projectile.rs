@@ -365,15 +365,15 @@ pub(crate) fn step_all(
                             // Base arrow knockback + Punch, scaled by the
                             // target's Knockback Resistance.
                             let punch = projectiles[idx].punch as f32 * c.punch_knockback_per_level;
-                            let horiz = c.base_knockback + punch;
                             let resist = (1.0 - players[j].armor.knockback_resistance).clamp(0.0, 1.0);
                             let sp = (v.x * v.x + v.z * v.z).sqrt().max(1e-4);
                             let p = &mut players[j];
-                            p.vel.x += v.x / sp * horiz * resist;
-                            p.vel.z += v.z / sp * horiz * resist;
-                            if p.on_ground {
-                                p.vel.y = (p.vel.y + c.base_knockback * 0.6 * resist).min(c.knockback_vertical_cap);
-                                p.on_ground = false;
+                            if refresh {
+                                combat::knock_back(p, &[(c.base_knockback, v.x / sp, v.z / sp)]);
+                            }
+                            if let Some((_, vel)) = p.incoming_knockback.last_mut().filter(|_| punch > 0.0) {
+                                vel.x += v.x / sp * punch * resist;
+                                vel.z += v.z / sp * punch * resist;
                             }
                         }
                     }
@@ -530,6 +530,7 @@ mod tests {
             for _ in 0..40 {
                 step_all(&mut ps, &mut players, &world, &terrain, &mut ev);
             }
+            players[1].receive_knockback();
             (players[1].burn_time_left, players[1].vel.z.abs())
         };
         let (burn_plain, kb_plain) = fire_arrow(false, 0);

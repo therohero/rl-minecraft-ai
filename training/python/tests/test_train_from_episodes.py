@@ -104,3 +104,10 @@ def test_aim_shaping_prefers_facing_the_enemy():
     assert tfe._potential(ahead, e_front, True) == pytest.approx(1.0, abs=1e-6)
     assert tfe._potential(ahead, e_side, True) == pytest.approx(0.0, abs=1e-6)
     assert tfe._potential(ahead, e_front, False) == 0.0
+
+
+def test_looking_at_the_sky_does_not_help_with_an_enemy_behind():
+    behind, ahead = {"rel_x": 0.0, "rel_y": 0.0, "rel_z": -3.0}, {"rel_x": 0.0, "rel_y": 0.0, "rel_z": 3.0}
+    assert tfe._aim_error({"self_pitch": 0.0}, ahead) < 0.1
+    assert tfe._aim_error({"self_pitch": 0.0}, behind) > 0.95
+    assert tfe._aim_error({"self_pitch": -1.4}, behind) > 0.95

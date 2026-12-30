@@ -150,8 +150,9 @@ mode / a dimension change all pause the loop and stop recording):
    `features.observation_to_row` consumes - normalising `top_rel` and the
    handful of fields the sim pre-normalises, and nothing else. It's a Java
    port of `azalea_bot`'s `build_observation`; keep the two in sync.
-4. `InferenceClient.requestAsync` POSTs it off-thread; the freshest
-   `Action` already returned is applied by `ActionApplier.apply`. For an
+4. `InferenceClient.requestAsync` POSTs it off-thread; `answer` waits up to
+   10 ms for the `Action` (normally 2-3 ms, else the last one is used), which
+   `ActionApplier.apply` applies in the same tick, as in training. For an
    `--lstm` checkpoint (`spec.lstmHidden > 0`) it also carries the
    recurrent `(h, c)` state returned as `Action.lstmState` into the next
    request's `lstm_state` field (a transport-only addition to a *copy* of
@@ -375,8 +376,8 @@ format changes. A live server has no equivalent for some sim-only fields:
   other players' `ground_height` is the difference, clamped to the trained range.
 - Other players' velocity is how far they moved last tick, with the sim's
   friction applied - servers only send real velocity on knockback.
-  `self_vel_y` is shifted by the one gravity step the sim applies earlier.
-- `self_hurt` counts the 20-tick invulnerability window, not the 10-tick red flash.
+  `self_vel_y` is shifted by one gravity step, because the sim reports the speed of the last move.
+- `self_hurt` and other players' `hurt` count the 20-tick invulnerability window, not the 10-tick red flash.
 
 Everything else is read straight off live client state, including
 `self_shield_disabled` (the real item-cooldown manager), `self_mining`

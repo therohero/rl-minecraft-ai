@@ -180,6 +180,7 @@ def main():
         "self_bow_draw (0..1)", "self_burning (0/1)", "self_shield_disabled (0..1)",
         "self_arrows (/16)", "self_slot (/ (HOTBAR_SLOTS-1))", "self_swap_lockout (0..1)",
         "self_food (/20)", "self_sneaking (0/1)", "self_mining (0..1)",
+        "self_sprint_ready (0/1)",
     ]
     # The `self_effects` block (WIRE_VERSION 9), one float per effects.rs::Effect
     # in enum order: `(amplifier + 1) / 4` while active, else 0.
@@ -192,7 +193,7 @@ def main():
     other_fields = [
         "present (0/1)", "hp+absorption (/max_hp)", "rel_x", "rel_y", "rel_z",
         "vel_x", "vel_y", "vel_z", "ground_height (/terrain_max_amplitude)",
-        "blocking (0..1)", "eating (0/1)", "held_ranged (0/1)", "sneaking (0/1)",
+        "blocking (0..1)", "eating (0/1)", "held_ranged (0/1)", "sneaking (0/1)", "hurt (0..1)",
     ]
     # The `inventory` block: per-item counts for item ids 1..ITEM_COUNT-1
     # (id 0 = empty is not stored), mirroring sim/src/kit.rs::Item order.
@@ -274,8 +275,9 @@ def main():
         "continuous_action_order": ["move_x", "move_z", "yaw_delta", "pitch_delta"],
         "continuous_action_range": [-1.0, 1.0],
         "binary_action_dim": BINARY_ACTION_DIM,
-        "binary_action_order": ["jump", "attack", "sprint", "use_item", "sneak"],
+        "binary_action_order": features.BINARY_ACTION_ORDER,
         "binary_action_threshold": 0.5,
+        "sampled_buttons": features.SAMPLED_BUTTONS,
         "policy_outputs": (
             ["cont_mean", "cont_std", "binary_probs", "slot_probs", "lstm_h", "lstm_c"]
             if lstm_hidden

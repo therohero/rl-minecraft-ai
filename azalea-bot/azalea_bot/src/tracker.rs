@@ -6,7 +6,7 @@
 //! Two sources:
 //!   * **packets** (`on_packet`, fed from `Event::Packet`): scoreboard team
 //!     membership (`ClientboundSetPlayerTeam`), other players' main-hand item
-//!     (`ClientboundSetEquipment`), our own hurt flash
+//!     (`ClientboundSetEquipment`), everybody's hurt flash
 //!     (`ClientboundHurtAnimation` / `ClientboundDamageEvent`) and shield
 //!     lock-out (`ClientboundCooldown` naming the shield item);
 //!   * **the bot's own actions** (`note_bow_draw`, `note_hotbar_swap`): the
@@ -55,6 +55,8 @@ pub struct Tracker {
     positions: HashMap<MinecraftEntityId, VecDeque<Vec3>>,
     /// Ticks left on our hurt-invulnerability flash (counts down).
     hurt_ticks: u32,
+    /// The same for every other entity that was hurt lately.
+    others_hurt_ticks: HashMap<MinecraftEntityId, u32>,
     /// Ticks left on a shield lock-out from an axe hit (counts down).
     shield_disabled_ticks: u32,
     /// Ticks we've been holding right-click with a bow in hand (counts up).
@@ -99,6 +101,9 @@ impl Tracker {
             }
             ClientboundGamePacket::DamageEvent(p) if my_id == Some(p.entity_id) => {
                 self.hurt_ticks = HURT_WINDOW_TICKS;
+            }
+            ClientboundGamePacket::DamageEvent(p) => {
+                self.others_hurt_ticks.insert(p.entity_id, HURT_WINDOW_TICKS);
             }
             ClientboundGamePacket::Cooldown(p) if p.cooldown_group.to_string() == "minecraft:shield" => {
                 self.shield_disabled_ticks = p.duration;
@@ -197,6 +202,10 @@ impl Tracker {
     /// bot is holding right-click with a bow in hand *this* tick.
     pub fn advance(&mut self, drawing_bow: bool) {
         self.hurt_ticks = self.hurt_ticks.saturating_sub(1);
+        self.others_hurt_ticks.retain(|_, ticks| {
+            *ticks -= 1;
+            *ticks > 0
+        });
         self.shield_disabled_ticks = self.shield_disabled_ticks.saturating_sub(1);
         self.swap_lockout_ticks = self.swap_lockout_ticks.saturating_sub(1);
         self.bow_draw_ticks = if drawing_bow {
@@ -216,11 +225,12 @@ impl Tracker {
 
     /// `hurt_time_left / hurt_invulnerability_seconds`.
     pub fn self_hurt(&self, hurt_window_seconds: f64) -> f64 {
-        if hurt_window_seconds <= 0.0 {
-            return 0.0;
-        }
-        let window_ticks = (hurt_window_seconds / 0.05).max(1.0);
-        (self.hurt_ticks as f64 / window_ticks).clamp(0.0, 1.0)
+        hurt_fraction(self.hurt_ticks, hurt_window_seconds)
+    }
+
+    /// The same for another entity.
+    pub fn hurt_of(&self, id: MinecraftEntityId, hurt_window_seconds: f64) -> f64 {
+        hurt_fraction(self.others_hurt_ticks.get(&id).copied().unwrap_or(0), hurt_window_seconds)
     }
 
     /// `shield_disabled_time / axe_shield_disable_seconds`.
@@ -245,6 +255,14 @@ impl Tracker {
         let ticks = (lockout_seconds / 0.05).max(1.0);
         (self.swap_lockout_ticks as f64 / ticks).clamp(0.0, 1.0)
     }
+}
+
+fn hurt_fraction(ticks_left: u32, window_seconds: f64) -> f64 {
+    if window_seconds <= 0.0 {
+        return 0.0;
+    }
+    let window_ticks = (window_seconds / 0.05).max(1.0);
+    (ticks_left as f64 / window_ticks).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -298,6 +316,22 @@ mod tests {
             t.advance(false);
         }
         assert!((t.self_hurt(1.0) - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn another_players_hurt_timer_is_their_own() {
+        let (hit, other) = (MinecraftEntityId(7), MinecraftEntityId(8));
+        let mut t = Tracker::new();
+        t.others_hurt_ticks.insert(hit, HURT_WINDOW_TICKS);
+        for _ in 0..10 {
+            t.advance(false);
+        }
+        assert!((t.hurt_of(hit, 1.0) - 0.5).abs() < 1e-9);
+        assert_eq!((t.hurt_of(other, 1.0), t.self_hurt(1.0)), (0.0, 0.0));
+        for _ in 0..10 {
+            t.advance(false);
+        }
+        assert!(t.others_hurt_ticks.is_empty(), "forgotten once it ran out");
     }
 
     #[test]

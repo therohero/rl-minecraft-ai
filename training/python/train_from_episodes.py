@@ -77,18 +77,16 @@ def _potential(o: dict, e0, present: bool) -> float:
     rx, rz = (float(e0.get(k, 0.0)) for k in ("rel_x", "rel_z"))
     phi = -ARGS.approach_per_block * math.hypot(rx, rz)
     if ARGS.aim_bonus:
-        phi += ARGS.aim_bonus * _aim_cos(o, e0)
+        phi += ARGS.aim_bonus * math.cos(math.pi * _aim_error(o, e0))
     return phi
 
 
-def _aim_cos(o: dict, e0) -> float:
-    """Cosine of the angle between the look ray and enemy 0's centre."""
+def _aim_error(o: dict, e0) -> float:
+    """Mirror of the sim's `arena.rs::aim_error`: sideways and up/down error, 0..1."""
     rx, ry, rz = (float(e0.get(k, 0.0)) for k in ("rel_x", "rel_y", "rel_z"))
-    pitch = float(o.get("self_pitch", 0.0))
-    ty = ry + _CENTRE_MINUS_EYE
-    norm = max(math.sqrt(rx * rx + ty * ty + rz * rz), 1e-3)
-    # obs coordinates are yaw-rotated, so the look ray is (0, -sin p, cos p)
-    return (-math.sin(pitch) * ty + math.cos(pitch) * rz) / norm
+    dist = math.hypot(rx, rz)
+    pitch = math.atan2(-(ry + _CENTRE_MINUS_EYE), dist) - float(o.get("self_pitch", 0.0))
+    return min(math.hypot(math.atan2(rx, rz) * min(dist, 1.0), pitch), math.pi) / math.pi
 
 
 def _human_penalty(prev2: dict | None, prev: dict, cur: dict, e0, present: bool) -> float:
@@ -96,7 +94,7 @@ def _human_penalty(prev2: dict | None, prev: dict, cur: dict, e0, present: bool)
     StepEvents::reward_with`), rebuilt from consecutive logged look angles.
     `swing_waste_penalty` has no mirror (the log doesn't say whether a swing
     connected), and neither do `fidget_penalty`,
-    `jump_penalty`, `strafe_bias_penalty` and `combo_bonus`."""
+    `jump_penalty`, `strafe_bias_penalty`, `combo_bonus` and `crit_bonus`."""
     if not (ARGS.turn_penalty or ARGS.turn_jerk_penalty or ARGS.aim_error_penalty):
         return 0.0
 
@@ -110,7 +108,7 @@ def _human_penalty(prev2: dict | None, prev: dict, cur: dict, e0, present: bool)
         py, pp = turn(prev2, prev)
         cost += ARGS.turn_jerk_penalty * (abs(dy - py) + abs(dp - pp))
     if present and ARGS.aim_error_penalty:
-        cost += ARGS.aim_error_penalty * math.acos(max(-1.0, min(1.0, _aim_cos(cur, e0)))) / math.pi
+        cost += ARGS.aim_error_penalty * _aim_error(cur, e0)
     return cost
 
 

@@ -263,8 +263,9 @@ built. It is defined in four files that have to stay in lockstep:
 | `mod/src/client/java/rl/minecraft/ai/client/obs/ObservationBuilder.java` | the Java port of `build_observation` for the Fabric mod |
 
 `sim/src/protocol.rs::WIRE_VERSION` is bumped on any incompatible layout or
-meaning change (v10 fixed a mirrored enemy direction; checkpoints from before
-it are refused and need retraining). `features.py` and the mod's
+meaning change (v10 fixed a mirrored enemy direction, so older checkpoints need
+retraining; v11 added `self_sprint_ready` and v12 other players' `hurt` timer, and
+`training/python/upgrade_checkpoint.py old.pt new.pt` converts a v10 or v11 checkpoint). Other versions are refused. `features.py` and the mod's
 `EpisodeRecorder.java` carry the same number; the sim drops datagrams whose
 version doesn't match. The `Hello` handshake sends every
 normalization constant and the full resolved `SimConfig`, so the Python
@@ -305,7 +306,10 @@ movement, because servers only send it on knockback.
    (`--fresh` wipes it with the checkpoints).
 
 The rollout is latency-bound (one UDP round-trip per step), so it runs on
-few torch threads (`--torch-threads`); the update is a big batched matmul
+few torch threads (`--torch-threads`, up to 4). The learner's policy only
+computes the slots it plays, and all snapshot opponents (MLP policies) are
+stacked and played in one batched pass (`PolicyStack`): running those small
+nets one by one took half of all training time. The update is a big batched matmul
 the sim sits idle through, so it grabs most cores (`--update-threads`), and
 the loop flips between the two counts. `--num-arenas` auto-scales from the
 detected CPU count (~12/thread, clamped) since the rollout buffer's RAM
@@ -415,19 +419,24 @@ mirrors the two potentials (`--approach-per-block`, `--aim-bonus`).
 
 To make fights less one-sided, `--reward-combo-bonus` pays extra for each
 further hit in a row landed without being hit back (and costs the victim the
-same). The scripted opponents in the league fight in six styles (basic,
+same), and `--reward-crit-bonus` for each full critical hit. The scripted opponents in the league fight in six styles (basic,
 comboing, critting, hit-selecting, punish-critting and standing idle), and most also with
 five strafe habits (their own, always right, always left, the same way as the enemy,
-or the opposite way).
+or the opposite way). The styles the policy still loses to come up most;
+the training log shows the win rate against each.
+
+`--explore-chance 0.01` keeps the policy trying to jump and to let go of sprint in 1%
+of the ticks. Both usually cost a little and are only sometimes needed (a block in the way,
+a crit), so without it the policy stops doing them before it learns when they help.
 
 Seven more flags, also off by default, push toward human-looking behaviour:
 `--reward-turn-penalty` (per radian the crosshair moves, so spinning costs),
 `--reward-turn-jerk-penalty` (per radian the turn rate changes, so shaking
 costs), `--reward-aim-error-penalty` (per tick, scaled by the angle to the
-nearest enemy), `--reward-swing-waste-penalty` (per swing that misses or is
-thrown uncharged) and `--reward-fidget-penalty` (per press or release of jump,
+nearest enemy), `--reward-swing-waste-penalty` (per tick of holding attack
+with nobody under the crosshair, and per hit thrown uncharged) and `--reward-fidget-penalty` (per press or release of jump,
 sneak or use and per strafe or hotbar change, and a little for holding them).
-`--reward-jump-penalty` makes each jump cost something, and
+`--reward-jump-penalty` makes each jump cost something, except onto a step in the way, and
 `--reward-strafe-bias-penalty` makes always strafing to the same side cost
 something. `--mirror-coef` (e.g. 0.2) goes with that one: it is not a reward but
 a loss that makes the policy act the same with left and right swapped (except with the
@@ -435,6 +444,13 @@ enemy behind it, where that would stop it from turning around). Add the fidget a
 penalties only once a policy can fight (resume with them): from a random start
 they teach it to stand still. `train_from_episodes.py` mirrors only the first
 three.
+
+`--reward-sweep-penalty` costs something for every hit that is neither a sprint hit
+nor a critical one (a sweep, or a hit before the sword recharged). The sim setting
+`random_turns_per_minute` (in a `--sim-config` file) throws a player's view in a random
+direction mid-match, so the policy itself learns to find its enemy again, and
+`random_start_blocked` starts some matches right below a block step, so it learns to
+jump when it is stuck.
 
 `--attack-reach` changes the melee reach (default 3.0, like vanilla and the live
 bot). Only lower it for a server where the live bot needs
@@ -490,7 +506,8 @@ yaw. No sim or server needed; `--sample` uses sampled actions instead.
 `python training/python/probe_human.py` measures the same thing in real sim
 matches against the scripted bot: how often it faces its enemy, full spins per
 minute, aim shake, how many swings are on target, and how much it jumps, sneaks,
-right-clicks and flips its strafe direction, and how many hits belong to a combo, with pass/fail limits
+right-clicks and flips its strafe direction, how many hits belong to a combo and how many
+are crits or neither sprint hits nor crits, the wins against each fighting style, with pass/fail limits
 and the scripted bot's own numbers as a reference.
 
 ### Two transports, on purpose

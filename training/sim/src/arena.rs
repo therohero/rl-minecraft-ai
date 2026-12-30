@@ -9,8 +9,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use crate::blocks::{Block, BlockWorld, FluidKind};
-use crate::collision;
-use crate::combat;
+use crate::combat::{self, Swing};
 use crate::config::cfg;
 use crate::kit::{loadout, Item};
 use crate::observation;
@@ -23,6 +22,8 @@ use crate::terrain::Terrain;
 pub struct Arena {
     pub players: Vec<Player>,
     pub projectiles: Vec<Projectile>,
+    /// Melee attacks on their way to the server.
+    swings: Vec<Swing>,
     pub world: BlockWorld,
     pub time_left: f32,
     pub terrain: Terrain,
@@ -84,7 +85,7 @@ pub(crate) struct StepEvents {
     /// Angle to the nearest living enemy / pi (0 = dead on, 1 = behind).
     /// Only computed while `aim_error_penalty` is on.
     pub aim_error: f32,
-    /// 1 for a swing that hit nobody, `1 - charge` for one that connected.
+    /// 1 for holding attack with nobody under the crosshair (or a hit the server refused), `1 - charge` for one that connected.
     pub swing_waste: f32,
     /// Button churn this tick, see [`fidget`].
     pub fidget: f32,
@@ -94,6 +95,8 @@ pub(crate) struct StepEvents {
     pub jumped: bool,
     /// Slot this player's melee swing hit for full damage (a new hurt window).
     pub full_hit_on: Option<usize>,
+    /// Landed a critical hit that opened a new hurt window.
+    pub crit: bool,
     /// Combo steps scored (positive) or suffered (negative) this tick.
     pub combo: f32,
 }
@@ -110,6 +113,7 @@ impl StepEvents {
         reward -= self.friendly_damage * r.friendly_fire_penalty;
         reward += self.shaping;
         reward += self.combo * r.combo_bonus;
+        reward += self.crit as u8 as f32 * r.crit_bonus;
         reward -= self.turn * r.turn_penalty
             + self.turn_jerk * r.turn_jerk_penalty
             + self.aim_error * r.aim_error_penalty
@@ -133,30 +137,91 @@ impl StepEvents {
     }
 }
 
+/// How common each range of pings (ms) is: `(share, from, to)`.
+const PING_BANDS: [(f32, f32, f32); 4] =
+    [(0.45, 20.0, 50.0), (0.30, 50.0, 125.0), (0.17, 5.0, 20.0), (0.08, 125.0, 200.0)];
+
+/// A player's ping for one match, within the configured limits.
+fn roll_ping(rng: &mut StdRng) -> f32 {
+    let mut roll = rng.gen::<f32>();
+    let mut band = PING_BANDS[0];
+    for b in PING_BANDS {
+        band = b;
+        if roll < b.0 {
+            break;
+        }
+        roll -= b.0;
+    }
+    rng.gen_range(band.1..band.2).clamp(cfg().min_ping_ms, cfg().max_ping_ms)
+}
+
+fn random_view(p: &mut Player, rng: &mut StdRng) {
+    p.yaw = rng.gen_range(-std::f32::consts::PI..std::f32::consts::PI);
+    p.pitch = rng.gen_range(-1.4..1.4);
+}
+
+/// A spot right below a block step on the way to `target`, where walking straight on
+/// gets stuck: walks there from random places within `max_r` of the centre until one
+/// is in the way. `None` if there is none (flat terrain).
+fn spot_below_step(terrain: &Terrain, target: Vec3, max_r: f32, rng: &mut StdRng) -> Option<Vec3> {
+    // Far enough away that the way there matters, not just the fight.
+    const MIN_DIST: f32 = 4.0;
+    const STRIDE: f32 = 0.1;
+    const AHEAD: f32 = 0.6;
+    // Highest ground under a player's hitbox.
+    let ground = |x: f32, z: f32| {
+        [(-0.3, -0.3), (-0.3, 0.3), (0.3, -0.3), (0.3, 0.3)]
+            .iter()
+            .map(|(ox, oz)| terrain.surface_y(x + ox, z + oz))
+            .fold(f32::MIN, f32::max)
+    };
+    (0..20).find_map(|_| {
+        let (r, a) = (rng.gen_range(0.0..max_r), rng.gen_range(0.0..std::f32::consts::TAU));
+        let (x, z) = (r * a.cos(), r * a.sin());
+        let (dx, dz) = (target.x - x, target.z - z);
+        let dist = dx.hypot(dz);
+        let strides = ((dist - MIN_DIST) / STRIDE).max(0.0) as usize;
+        let at = |i: usize| (x + dx / dist * STRIDE * i as f32, z + dz / dist * STRIDE * i as f32);
+        (0..strides).find_map(|i| {
+            let ((x, z), (nx, nz)) = (at(i), at(i + 1));
+            let y = ground(x, z);
+            // Dead ahead too: a player slides past a step that only clips its side.
+            let ahead = terrain.surface_y(x + dx / dist * AHEAD, z + dz / dist * AHEAD);
+            (ground(nx, nz) == y + 1.0 && ahead == y + 1.0).then_some(Vec3::new(x, y, z))
+        })
+    })
+}
+
+/// How far ahead of a player's middle a step makes a jump a climb: 0.4 blocks in
+/// front of their hitbox.
+const STEP_LOOK_AHEAD: f32 = 0.7;
+
 fn horizontal_dist(a: &Player, b: &Player) -> f32 {
     ((a.pos.x - b.pos.x).powi(2) + (a.pos.z - b.pos.z).powi(2)).sqrt()
 }
 
 /// `-approach_per_block * dist + aim_bonus * cos(aim error)` of `me` against
-/// `enemy` (eye -> enemy centre; `feet-to-feet + (half height - eye height)`).
+/// `enemy`, with the error from [`aim_error`].
 fn potential(r: &crate::config::RewardConfig, me: &Player, enemy: &Player) -> f32 {
     let mut phi = -r.approach_per_block * horizontal_dist(me, enemy);
     if r.aim_bonus != 0.0 {
-        phi += r.aim_bonus * aim_cos(me, enemy);
+        phi += r.aim_bonus * (std::f32::consts::PI * aim_error(me, enemy)).cos();
     }
     phi
 }
 
-/// Cosine of the angle between `me`'s look ray and the direction from its eye
-/// to `enemy`'s centre.
-fn aim_cos(me: &Player, enemy: &Player) -> f32 {
-    let to = Vec3::new(
-        enemy.pos.x - me.pos.x,
-        enemy.pos.y - me.pos.y + PLAYER_HEIGHT * 0.5 - EYE_HEIGHT,
-        enemy.pos.z - me.pos.z,
-    );
-    let look = look_direction(me.yaw, me.pitch);
-    (look.x * to.x + look.y * to.y + look.z * to.z) / to.length().max(1e-3)
+/// How far `me` aims past `enemy`'s centre: sideways and up/down error together,
+/// 0..1 (1 = half a turn). Not the angle between the two directions: with the enemy
+/// behind, looking at the sky would halve that without turning at all. Sideways
+/// counts less within a block, where it says little.
+fn aim_error(me: &Player, enemy: &Player) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let (dx, dz) = (enemy.pos.x - me.pos.x, enemy.pos.z - me.pos.z);
+    let dy = enemy.pos.y - me.pos.y + PLAYER_HEIGHT * 0.5 - EYE_HEIGHT;
+    let dist = dx.hypot(dz);
+    let yaw = ((-dx).atan2(dz) - me.yaw + PI).rem_euclid(TAU) - PI;
+    let pitch = (-dy).atan2(dist) - me.pitch;
+    (yaw * dist.min(1.0)).hypot(pitch).min(PI) / PI
 }
 
 impl Arena {
@@ -170,6 +235,7 @@ impl Arena {
         let mut arena = Arena {
             players,
             projectiles: Vec::new(),
+            swings: Vec::new(),
             world: BlockWorld::default(),
             time_left: cfg().match_time_seconds,
             terrain,
@@ -213,12 +279,26 @@ impl Arena {
         self.team_range(team).any(|i| self.players[i].alive())
     }
 
+    /// Points each living player in a random direction with probability `chance`
+    /// (`random_turns_per_minute`).
+    fn throw_views(&mut self, chance: f32) {
+        if chance <= 0.0 {
+            return;
+        }
+        for p in self.players.iter_mut().filter(|p| p.alive()) {
+            if self.rng.gen::<f32>() < chance {
+                random_view(p, &mut self.rng);
+            }
+        }
+    }
+
     /// Fresh terrain, cleared blocks/projectiles, and every player dropped
     /// back on the platform in two facing lines with a full kit - the
     /// "instant reset" the training loop needs on match end.
     fn randomize_spawns(&mut self) {
         self.terrain = new_terrain(&mut self.rng);
         self.projectiles.clear();
+        self.swings.clear();
         self.world.clear();
 
         let angle: f32 = self.rng.gen_range(0.0..std::f32::consts::TAU);
@@ -233,6 +313,8 @@ impl Arena {
         let k = self.team_size as f32;
         let max_r = cfg().arena_radius * 0.9;
         let l = loadout(cfg().kit);
+        let blocked = (self.rng.gen::<f32>() < cfg().random_start_blocked)
+            .then(|| self.rng.gen_range(0..self.players.len()));
 
         for team in 0u8..2 {
             let sign = if team == 0 { 1.0 } else { -1.0 };
@@ -247,18 +329,21 @@ impl Arena {
                     x *= max_r / r;
                     z *= max_r / r;
                 }
-                let pos = Vec3::new(x, self.terrain.surface_y(x, z), z);
-                let yaw = yaw_towards(Vec3::new(x, 0.0, z), enemy_centroid);
+                let mut pos = Vec3::new(x, self.terrain.surface_y(x, z), z);
+                if blocked == Some(idx) {
+                    pos = spot_below_step(&self.terrain, enemy_centroid, max_r, &mut self.rng).unwrap_or(pos);
+                }
+                let yaw = yaw_towards(Vec3::new(pos.x, 0.0, pos.z), enemy_centroid);
                 self.players[idx].respawn(pos, yaw, &l);
                 if self.rng.gen::<f32>() < cfg().random_start_view {
-                    self.players[idx].yaw = self.rng.gen_range(-std::f32::consts::PI..std::f32::consts::PI);
-                    self.players[idx].pitch = self.rng.gen_range(-1.4..1.4);
+                    random_view(&mut self.players[idx], &mut self.rng);
                 }
                 // A real connection's latency is roughly stable over a match,
                 // not white noise - roll the baseline once here.
-                let ping = self.rng.gen_range(cfg().min_ping_ms..=cfg().max_ping_ms);
+                let ping = roll_ping(&mut self.rng);
                 self.players[idx].base_ping_ms = ping;
                 self.players[idx].ping_ms = ping;
+                self.players[idx].delay_ms = ping;
             }
         }
         self.time_left = cfg().match_time_seconds;
@@ -275,13 +360,15 @@ impl Arena {
         let cfg_ = cfg();
 
         // Vanilla netcode is client-authoritative for your own movement: your
-        // input has zero delay. Only your *view* of others lags (handled in
-        // `observation::build` via each player's snapshot ring). Here we just
-        // jitter this tick's reported ping around the match baseline.
+        // input has zero delay. What lags is your view of others and of your own
+        // health (`observation::build`), your attacks on their way to the server
+        // (`Swing`) and the knockback you take (`receive_knockback`).
         for i in 0..n {
             let jitter = self.rng.gen_range(-cfg_.ping_jitter_ms..=cfg_.ping_jitter_ms);
-            self.players[i].ping_ms =
-                (self.players[i].base_ping_ms + jitter).clamp(cfg_.min_ping_ms, cfg_.max_ping_ms);
+            let chance = cfg_.lag_spikes_per_minute / 60.0 * DT;
+            let spike = (chance > 0.0 && self.rng.gen::<f32>() < chance)
+                .then(|| (self.rng.gen::<f32>() * cfg_.lag_spike_max_ms, self.rng.gen_range(5..=20)));
+            self.players[i].roll_latency(jitter, spike);
         }
         let eff = actions;
 
@@ -300,15 +387,14 @@ impl Arena {
             }
         }
 
-        // Input + item use + physics + environmental effects for the living.
+        // A client turns and clicks before it moves (`Minecraft.tick`), so an attack
+        // starts from where the player was, with last tick's sprint and fall.
         for i in 0..n {
             if !self.players[i].alive() {
                 continue;
             }
             let (yaw, pitch) = (self.players[i].yaw, self.players[i].pitch);
-            let grounded = self.players[i].on_ground;
-            player::apply_input(&mut self.players[i], &eff[i]);
-            ev[i].jumped = grounded && !self.players[i].on_ground;
+            player::apply_look_and_hotbar(&mut self.players[i], &eff[i]);
             let turn = (self.players[i].yaw - yaw, self.players[i].pitch - pitch);
             let prev = std::mem::replace(&mut self.prev_turn[i], turn);
             ev[i].turn = turn.0.abs() + turn.1.abs();
@@ -317,6 +403,18 @@ impl Arena {
             self.strafe_avg[i] += (now[3] as f32 - self.strafe_avg[i]) * STRAFE_AVG_RATE;
             ev[i].strafe_bias = self.strafe_avg[i].abs();
             ev[i].turn_jerk = (turn.0 - prev.0).abs() + (turn.1 - prev.1).abs();
+            self.click(i, eff[i].attack, &mut ev);
+        }
+
+        // Item use + physics + environmental effects.
+        for i in 0..n {
+            if !self.players[i].alive() {
+                continue;
+            }
+            let grounded = self.players[i].on_ground;
+            let climbing = grounded && self.step_ahead(i, &eff[i]);
+            player::apply_use_and_movement(&mut self.players[i], &eff[i]);
+            ev[i].jumped = grounded && !climbing && !self.players[i].on_ground;
 
             if let Some(shot) = self.players[i].pending_shot.take() {
                 projectile::spawn(&mut self.projectiles, &mut self.players[i], i, shot, &mut self.rng);
@@ -347,46 +445,16 @@ impl Arena {
             }
         }
 
-        // Player-player push-apart, then de-penetrate anyone the push shoved
-        // into a wall (collision with the world itself happens inside the
-        // per-player move in `integrate`).
+        // Overlapping players push each other, which the next move applies.
         for i in 0..n {
             for j in (i + 1)..n {
                 if self.players[i].alive() && self.players[j].alive() {
                     let (a, b) = pair_mut(&mut self.players, i, j);
-                    player::resolve_player_collision(a, b);
+                    player::push_apart(a, b);
                 }
             }
         }
-        for i in 0..n {
-            if self.players[i].alive() {
-                let p = &mut self.players[i];
-                collision::push_out_of_solids(
-                    &mut p.pos,
-                    &mut p.vel,
-                    PLAYER_HEIGHT,
-                    &self.world,
-                    &self.terrain,
-                );
-            }
-        }
-
-        // Left-click: mine a placed block if the pickaxe is aimed at one,
-        // otherwise a melee swing. Not holding `attack` (or eating / mid-swap)
-        // clears any mining progress.
-        for i in 0..n {
-            let p = &self.players[i];
-            let can_act = p.alive() && eff[i].attack && !p.eating() && p.swap_lockout <= 0.0;
-            if !can_act {
-                self.players[i].mining_cell = None;
-                self.players[i].mining_progress = 0.0;
-                continue;
-            }
-            if self.mine_step(i) {
-                continue; // breaking a block this tick - no swing
-            }
-            combat::resolve_melee(i, &mut self.players, &self.world, &self.terrain, &mut ev);
-        }
+        self.land_swings(&mut ev);
 
         self.score_combos(&mut ev);
 
@@ -397,6 +465,10 @@ impl Arena {
             &self.terrain,
             &mut ev,
         );
+
+        for p in &mut self.players {
+            p.receive_knockback();
+        }
 
         // Advance the block grid: decay placed blocks / sources, and every
         // few ticks recompute fluid flow + resolve lava/water contacts.
@@ -414,11 +486,13 @@ impl Arena {
         if cfg_.reward.aim_error_penalty != 0.0 {
             for i in 0..n {
                 if self.players[i].alive() {
-                    let cos = self.nearest_enemy(i).map_or(1.0, |e| aim_cos(&self.players[i], e));
-                    ev[i].aim_error = cos.clamp(-1.0, 1.0).acos() / std::f32::consts::PI;
+                    ev[i].aim_error = self.nearest_enemy(i).map_or(0.0, |e| aim_error(&self.players[i], e));
                 }
             }
         }
+
+        // After the rewards, so being thrown around is not the policy's fault.
+        self.throw_views(cfg_.random_turns_per_minute / 60.0 * DT);
 
         // Record this tick's public state for laggy observers to read back.
         for p in &mut self.players {
@@ -434,6 +508,55 @@ impl Arena {
             self.randomize_spawns();
         }
         obs
+    }
+
+    /// Whether the way slot `i`'s movement keys push leads onto a block too high to
+    /// walk up, so that only a jump gets there.
+    fn step_ahead(&self, i: usize, a: &Action) -> bool {
+        let p = &self.players[i];
+        let key = |v: f32| if v.abs() > 0.25 { v.signum() } else { 0.0 };
+        let (x, z) = (key(a.move_x), key(a.move_z));
+        let len = x.hypot(z);
+        if len == 0.0 {
+            return false;
+        }
+        let (sin, cos) = p.yaw.sin_cos();
+        let reach = STEP_LOOK_AHEAD / len;
+        let ahead_x = p.pos.x + (x * cos - z * sin) * reach;
+        let ahead_z = p.pos.z + (x * sin + z * cos) * reach;
+        let from = p.pos.y.floor() as i32 + cfg().combat.block_ceiling as i32;
+        let top = self.world.support_y(ahead_x.floor() as i32, ahead_z.floor() as i32, &self.terrain, from);
+        (0.6..1.25).contains(&(top - p.pos.y))
+    }
+
+    /// Left-click: mine a placed block if the pickaxe is aimed at one, otherwise a
+    /// melee swing. Not holding `attack` (or eating / mid-swap) clears any mining
+    /// progress.
+    fn click(&mut self, i: usize, attack: bool, ev: &mut [StepEvents]) {
+        let p = &mut self.players[i];
+        if !attack || p.eating() || p.swap_lockout > 0.0 {
+            p.mining_cell = None;
+            p.mining_progress = 0.0;
+        } else if !self.mine_step(i) {
+            self.swings.extend(combat::swing(i, &mut self.players, &self.world, &self.terrain, ev));
+        }
+    }
+
+    /// Everybody's attacks that reach the server this tick. It takes them as they
+    /// arrive, so neither team always goes first.
+    fn land_swings(&mut self, ev: &mut [StepEvents]) {
+        let (mut arrived, on_the_way): (Vec<Swing>, Vec<Swing>) =
+            std::mem::take(&mut self.swings).into_iter().partition(|s| s.ticks_left == 0);
+        self.swings = on_the_way;
+        for s in &mut self.swings {
+            s.ticks_left -= 1;
+        }
+        if self.rng.gen::<bool>() {
+            arrived.reverse();
+        }
+        for s in arrived {
+            combat::land(s, &mut self.players, ev);
+        }
     }
 
     /// Update every slot's hits-in-a-row from this tick's full melee hits and
@@ -619,6 +742,7 @@ fn new_terrain(rng: &mut impl Rng) -> Terrain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blocks::Cell;
     use crate::kit::{HOTBAR_SLOTS, ITEM_COUNT};
     use crate::physics::ARENA_RADIUS;
     use crate::player::FULLY_CHARGED;
@@ -679,6 +803,7 @@ mod tests {
         Arena {
             players: vec![mk(0, a_hp, 0.0, 0.0), mk(1, b_hp, 1.0, std::f32::consts::PI)],
             projectiles: Vec::new(),
+            swings: Vec::new(),
             world: BlockWorld::default(),
             time_left: cfg().match_time_seconds,
             terrain: Terrain::flat(),
@@ -706,7 +831,7 @@ mod tests {
         let hits_with_ping = |ping: f32| {
             let arena = duel(combat::MAX_HP, combat::MAX_HP);
             let mut players = arena.players;
-            players[0].ping_ms = ping;
+            players[0].delay_ms = ping;
             players[1].pos = now;
             players[1].history.clear();
             // Older ticks: the target was dead ahead. Newest tick: it has
@@ -737,7 +862,7 @@ mod tests {
 
         let arena = duel(combat::MAX_HP, combat::MAX_HP);
         let mut players = arena.players;
-        players[0].ping_ms = 400.0;
+        players[0].delay_ms = 400.0;
         players[1].pos = gone;
         players[1].history.clear();
         for i in 0..=MAX_DELAY_TICKS {
@@ -1305,13 +1430,21 @@ mod tests {
         arena.players[0].time_since_last_attack = FULLY_CHARGED;
         step_now(&mut arena, Action { attack: true, ..run }, noop());
         assert!(arena.players[1].hp < combat::MAX_HP, "the hit landed");
+        arena.players[1].pos = Vec3::new(8.0, 0.0, 0.0); // out of the way
         for _ in 0..20 {
             step_now(&mut arena, run, noop());
             assert!(arena.players[0].sprinting && !arena.players[0].sprint_hit_ready(), "still holding W");
         }
+        let speed = |a: &Arena| a.players[0].vel.x.hypot(a.players[0].vel.z);
+        let walking = speed(&arena);
         step_now(&mut arena, noop(), noop());
         step_now(&mut arena, run, noop());
         assert!(arena.players[0].sprint_hit_ready(), "W was let go for a tick");
+        for _ in 0..10 {
+            step_now(&mut arena, run, noop());
+        }
+        let ratio = speed(&arena) / walking;
+        assert!((ratio - 1.3).abs() < 0.03, "only walked until the W-tap: {ratio}");
     }
 
     #[test]
@@ -1326,6 +1459,60 @@ mod tests {
         // Either of two players, each with the default chance of 0.5.
         assert!((310..=440).contains(&away), "{away} of 500 (expected about 375)");
         assert!((160..=300).contains(&close), "{close} of 500 (expected about 230)");
+    }
+
+    #[test]
+    fn a_start_below_a_step_needs_a_jump() {
+        let mut a = Arena::new(3);
+        let mut found = 0;
+        for _ in 0..200 {
+            a.randomize_spawns();
+            let target = a.players[1].pos;
+            let Some(spot) = spot_below_step(&a.terrain, target, 10.0, &mut a.rng) else { continue };
+            found += 1;
+            let walk = |a: &mut Arena, jump: bool| {
+                let yaw = yaw_towards(spot, target);
+                a.players[0].respawn(spot, yaw, &loadout(cfg().kit));
+                (0..20).any(|_| {
+                    step_now(a, Action { move_z: 1.0, jump, ..Action::NOOP }, noop());
+                    a.players[0].on_ground && a.players[0].pos.y > spot.y
+                })
+            };
+            assert!(!walk(&mut a, false), "walked up a block");
+            assert!(walk(&mut a, true), "a jump didn't get it up");
+        }
+        assert!(found > 40, "only {found} of 200 (half the terrains are flat)");
+    }
+
+    #[test]
+    fn looking_at_the_sky_does_not_help_with_an_enemy_behind() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        let error = |a: &Arena| aim_error(&a.players[0], &a.players[1]);
+        let to_enemy = a.players[1].pos.z - a.players[0].pos.z;
+        a.players[0].yaw = if to_enemy > 0.0 { 0.0 } else { std::f32::consts::PI };
+        assert!(error(&a) < 0.2, "ahead: {}", error(&a));
+        a.players[0].yaw += std::f32::consts::PI;
+        let level = error(&a);
+        assert!(level > 0.95, "behind: {level}");
+        a.players[0].pitch = -1.4;
+        assert!(error(&a) >= level - 0.01, "looking up: {}", error(&a));
+    }
+
+    #[test]
+    fn views_are_thrown_around_as_often_as_configured() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        let mut count = |chance: f32| {
+            (0..1000)
+                .filter(|_| {
+                    let before = a.players[0].yaw;
+                    a.throw_views(chance);
+                    a.players[0].yaw != before
+                })
+                .count()
+        };
+        assert_eq!(count(0.0), 0);
+        let thrown = count(0.2);
+        assert!((150..=250).contains(&thrown), "{thrown} of 1000 (expected about 200)");
     }
 
     #[test]
@@ -1370,6 +1557,7 @@ mod tests {
             arena.players[1].pos = Vec3::new(0.0, 0.0, 2.0);
             arena.players[0].time_since_last_attack = FULLY_CHARGED;
             let defend = Action { sneak: crouched, ..Action::NOOP };
+            step_now(&mut arena, noop(), defend); // the attacker has to see it
             step_now(&mut arena, attack_action(), defend)[0].damage_dealt
         };
         assert_eq!(hit_a_target(true), 0.0, "the level shot sails over the crouched target");
@@ -1433,7 +1621,8 @@ mod tests {
             let t = arena.terrain;
             arena.players[0].pos = Vec3::new(0.0, 0.6, 0.0);
             arena.players[0].yaw = 0.0;
-            arena.players[0].vel = Vec3::new(0.0, -0.3, 0.0); // falling
+            arena.players[0].vel = Vec3::new(0.0, -0.3, 0.0);
+            arena.players[0].fall_distance = 0.3;
             arena.players[0].on_ground = false;
             arena.players[0].pitch = 0.5; // look down at the target below
             arena.players[0].time_since_last_attack = FULLY_CHARGED;
@@ -1662,6 +1851,13 @@ mod tests {
     }
 
     #[test]
+    fn only_a_critical_hit_earns_the_crit_bonus() {
+        let r = crate::config::RewardConfig { crit_bonus: 0.5, ..Default::default() };
+        assert_eq!(StepEvents { crit: true, ..Default::default() }.reward_with(&r), 0.5);
+        assert_eq!(StepEvents::default().reward_with(&r), 0.0);
+    }
+
+    #[test]
     fn a_jump_costs_once_per_leap() {
         let r = crate::config::RewardConfig { jump_penalty: 0.5, ..Default::default() };
         assert_eq!(StepEvents { jumped: true, ..Default::default() }.reward_with(&r), -0.5);
@@ -1670,6 +1866,23 @@ mod tests {
         p.on_ground = true;
         player::apply_input(&mut p, &jump);
         assert!(!p.on_ground, "jumping leaves the ground in the same tick, which is what `jumped` checks");
+    }
+
+    #[test]
+    fn only_a_jump_that_climbs_a_step_is_free() {
+        let ahead = |distance: f32, act: Action| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[0].pos = Vec3::new(0.5, 0.0, 0.5);
+            a.players[0].yaw = 0.0;
+            a.world.place_block_for_test(Cell::new(0, 0, 1), Block::Planks);
+            a.players[0].pos.z = 1.0 - distance;
+            a.step_ahead(0, &act)
+        };
+        let forward = Action { move_z: 1.0, ..noop() };
+        assert!(ahead(0.3, forward));
+        assert!(!ahead(0.9, forward), "too far away");
+        assert!(!ahead(0.3, Action { move_z: -1.0, ..noop() }), "walking away from it");
+        assert!(!ahead(0.3, noop()), "standing still");
     }
 
     #[test]
@@ -1704,6 +1917,30 @@ mod tests {
     }
 
     #[test]
+    fn attacking_thin_air_keeps_the_sword_charged() {
+        let charge_after = |yaw: f32| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[0].yaw = yaw;
+            a.players[0].time_since_last_attack = 10.0;
+            let mut ev = vec![StepEvents::default(); 2];
+            combat::resolve_melee(0, &mut a.players, &a.world, &a.terrain, &mut ev);
+            a.players[0].time_since_last_attack
+        };
+        assert_eq!(charge_after(std::f32::consts::PI), 10.0, "the live clients don't click at nothing");
+        assert_eq!(charge_after(0.0), 0.0, "a hit uses the charge");
+    }
+
+    #[test]
+    fn looking_at_the_sky_is_no_better_aim_at_an_enemy_behind() {
+        let r = crate::config::RewardConfig { aim_bonus: 1.0, ..Default::default() };
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        a.players[0].yaw += std::f32::consts::PI;
+        let level = potential(&r, &a.players[0], &a.players[1]);
+        a.players[0].pitch = -1.4;
+        assert!(potential(&r, &a.players[0], &a.players[1]) <= level + 1e-3);
+    }
+
+    #[test]
     fn a_steady_turn_has_no_jerk_but_a_reversal_does() {
         let mut a = duel(combat::MAX_HP, combat::MAX_HP);
         let turn = |d: f32| Action { yaw_delta: d, ..noop() };
@@ -1711,7 +1948,7 @@ mod tests {
         assert!((a.prev_turn[0].0 - 0.1).abs() < 1e-5);
         a.step(&[turn(-0.1), noop()]);
         assert!((a.prev_turn[0].0 + 0.1).abs() < 1e-5);
-        assert!(aim_cos(&a.players[0], &a.players[1]) > 0.8, "still facing the enemy");
+        assert!(aim_error(&a.players[0], &a.players[1]) < 0.2, "still facing the enemy");
     }
 
     #[test]
@@ -1722,17 +1959,206 @@ mod tests {
             a.players[0].yaw = yaw;
             let (fwd, right) = (a.players[0].forward(), a.players[0].right());
             a.players[1].pos = Vec3::new(fwd.x * 4.0, 0.0, fwd.z * 4.0);
-            a.players[1].vel = Vec3::new(right.x, 0.0, right.z);
+            let mut before = a.players[1].snapshot();
+            before.pos.x -= right.x;
+            before.pos.z -= right.z;
+            a.players[1].history.push_back(before);
             a.players[0].vel = Vec3::new(fwd.x, 0.0, fwd.z);
             for p in &mut a.players {
                 p.push_snapshot();
             }
-            a.players[0].ping_ms = 0.0;
+            a.players[0].delay_ms = 0.0;
             let obs = observation::build(&a, 0, StepEvents::default());
             let e = &obs.enemies[0];
             assert!(e.rel_x.abs() < 1e-4 && (e.rel_z - 4.0).abs() < 1e-4, "yaw {yaw}: ({}, {})", e.rel_x, e.rel_z);
-            assert!((e.vel_x - 1.0).abs() < 1e-4 && e.vel_z.abs() < 1e-4, "strafing right");
+            let speed = crate::physics::GROUND_DRAG;
+            assert!((e.vel_x - speed).abs() < 1e-4 && e.vel_z.abs() < 1e-4, "strafing right");
             assert!((obs.self_vel_z - 1.0).abs() < 1e-4 && obs.self_vel_x.abs() < 1e-4, "running forward");
         }
+    }
+
+    // The numbers in the next tests were recorded on a real 26.4.1 server.
+
+    /// Per-tick (sideways or forward, up) moves of player `i` over `ticks` ticks.
+    fn moves(a: &mut Arena, i: usize, acts: [Action; 2], ticks: usize) -> Vec<(f32, f32)> {
+        (0..ticks)
+            .map(|_| {
+                let from = a.players[i].pos;
+                a.step(&acts);
+                let to = a.players[i].pos;
+                ((to.x - from.x).hypot(to.z - from.z), to.y - from.y)
+            })
+            .collect()
+    }
+
+    fn assert_moves(got: &[(f32, f32)], along: &[f32], up: &[f32]) {
+        for (k, g) in got.iter().enumerate() {
+            assert!((g.0 - along[k]).abs() < 0.006 && (g.1 - up[k]).abs() < 0.002, "tick {k}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_jump_is_as_high_and_long_as_on_a_real_server() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        a.players[1].pos = Vec3::new(8.0, 0.0, 0.0);
+        let ups = moves(&mut a, 0, [Action { jump: true, ..Action::NOOP }, noop()], 12);
+        let mut height = 0.0;
+        let heights: Vec<f32> = ups.iter().map(|m| { height += m.1; height }).collect();
+        let top = heights.iter().fold(0.0f32, |t, &h| t.max(h));
+        assert!((top - 1.252).abs() < 0.001, "{top}");
+        assert!(heights[10] > 0.05 && heights[11].abs() < 1e-4, "lands on the 12th tick: {heights:?}");
+    }
+
+    #[test]
+    fn running_speeds_match_a_real_server() {
+        for (x, sprint, speed) in [(0.0, false, 0.216), (1.0, false, 0.220), (0.0, true, 0.2806), (1.0, true, 0.286)] {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[0].pos = Vec3::new(0.0, 0.0, -8.0);
+            a.players[1].pos = Vec3::new(0.0, 0.0, 9.0);
+            let m = moves(&mut a, 0, [Action { move_x: x, move_z: 1.0, sprint, ..Action::NOOP }, noop()], 20);
+            assert!((m[19].0 - speed).abs() < 0.001, "x {x}, sprint {sprint}: {}", m[19].0);
+        }
+    }
+
+    /// Player 0 hits player 1, who then does nothing.
+    fn hit(sprint: bool, victim: impl Fn(&mut Player)) -> Arena {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        a.step(&[noop(), noop()]); // standing players have a little downward speed
+        victim(&mut a.players[1]);
+        let run = Action { move_z: 1.0, sprint, attack: true, ..Action::NOOP };
+        a.players[0].time_since_last_attack = FULLY_CHARGED;
+        a.players[0].sprinting = sprint;
+        a.step(&[run, noop()]);
+        assert!(a.players[1].hp < combat::MAX_HP, "the hit landed");
+        a
+    }
+
+    #[test]
+    fn knockback_carries_as_far_as_on_a_real_server() {
+        let up = [0.4, 0.314, 0.228, 0.146, 0.065, -0.015, -0.093, -0.17];
+        let along = [0.7, 0.382, 0.348, 0.317, 0.288, 0.262, 0.238, 0.217];
+        // The sprint push follows the attacker's look, the other one the line between them.
+        let m = moves(&mut hit(true, |_| {}), 1, [noop(), noop()], 8);
+        assert_moves(&m, &along, &up);
+
+        let m = moves(&mut hit(false, |_| {}), 1, [noop(), noop()], 2);
+        assert_moves(&m, &[0.4, 0.218], &[0.361, 0.275]);
+    }
+
+    #[test]
+    fn knockback_replaces_the_running_speed() {
+        let away = |vel_z: f32| hit(true, |p| p.vel.z = vel_z).players[1].vel;
+        assert_eq!(away(0.0).z, away(-0.15).z);
+    }
+
+    #[test]
+    fn a_trade_treats_both_sides_alike() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        a.step(&[noop(), noop()]);
+        let run = Action { move_z: 1.0, sprint: true, attack: true, ..Action::NOOP };
+        for p in &mut a.players {
+            p.time_since_last_attack = FULLY_CHARGED;
+            p.sprinting = true;
+        }
+        a.step(&[run, run]);
+        let (p, q) = (&a.players[0], &a.players[1]);
+        assert!(p.hp < combat::MAX_HP && (p.hp - q.hp).abs() < 1e-5);
+        assert!((p.vel.z + q.vel.z).abs() < 1e-4, "{:?} {:?}", p.vel, q.vel);
+    }
+
+    #[test]
+    fn overlapping_players_push_softly() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        a.players[0].pos = Vec3::ZERO;
+        a.players[1].pos = Vec3::new(0.0, 0.0, 0.3);
+        a.step(&[noop(), noop()]);
+        a.step(&[noop(), noop()]);
+        let gap = a.players[1].pos.z - a.players[0].pos.z;
+        assert!(gap > 0.3 && gap < 0.4, "pushed a little, not thrown apart: {gap}");
+    }
+
+    /// Two players with these pings; player 0 sprint hits player 1 on the first tick.
+    /// Returns the ticks after which player 1 lost health and got the knockback.
+    fn hit_with_pings(pings: [f32; 2]) -> (usize, usize) {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        for (p, ping) in a.players.iter_mut().zip(pings) {
+            p.base_ping_ms = ping;
+            p.delay_ms = ping;
+        }
+        a.players[0].time_since_last_attack = FULLY_CHARGED;
+        a.players[0].sprinting = true;
+        let (mut hurt, mut pushed) = (None, None);
+        for tick in 0..12 {
+            a.step(&[if tick == 0 { attack_action() } else { noop() }, noop()]);
+            assert!(tick > 0 || !a.players[0].sprinting, "the attacker's own sprint ends at once");
+            if a.players[1].hp < combat::MAX_HP {
+                hurt.get_or_insert(tick);
+            }
+            if a.players[1].vel.z.abs() > 0.3 {
+                pushed.get_or_insert(tick);
+            }
+        }
+        (hurt.expect("the hit landed"), pushed.expect("knocked back"))
+    }
+
+    #[test]
+    fn a_hit_and_its_knockback_take_half_a_ping_each() {
+        assert_eq!(hit_with_pings([5.0, 5.0]), (0, 0));
+        assert_eq!(hit_with_pings([200.0, 5.0]), (2, 2), "the attack is late");
+        assert_eq!(hit_with_pings([5.0, 200.0]), (0, 2), "the knockback is late");
+        assert_eq!(hit_with_pings([200.0, 200.0]), (2, 4));
+    }
+
+    #[test]
+    fn a_lag_spike_freezes_the_view_and_then_catches_up() {
+        let mut p = Player::new(0);
+        p.base_ping_ms = 50.0;
+        p.delay_ms = 50.0;
+        p.roll_latency(0.0, Some((200.0, 6)));
+        let mut seen = vec![p.delay_ms];
+        for _ in 0..6 {
+            p.roll_latency(0.0, None);
+            seen.push(p.delay_ms);
+        }
+        assert_eq!(seen, [100.0, 150.0, 200.0, 250.0, 250.0, 250.0, 50.0], "one tick older per tick");
+        assert_eq!(p.ping_ms, 50.0, "the reported ping doesn't show it");
+    }
+
+    #[test]
+    fn your_own_health_is_seen_when_the_server_tells_you() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        a.players[1].base_ping_ms = 200.0;
+        a.players[1].delay_ms = 200.0;
+        for _ in 0..5 {
+            a.step(&[noop(), noop()]);
+        }
+        a.players[0].time_since_last_attack = FULLY_CHARGED;
+        let seen: Vec<bool> = (0..4)
+            .map(|k| a.step(&[if k == 0 { attack_action() } else { noop() }, noop()])[1].self_hp < combat::MAX_HP)
+            .collect();
+        assert_eq!(seen, [false, false, true, true]);
+    }
+
+    #[test]
+    fn most_pings_are_20_to_50_and_few_are_above_125() {
+        let mut rng = StdRng::seed_from_u64(3);
+        let pings: Vec<f32> = (0..10_000).map(|_| roll_ping(&mut rng)).collect();
+        assert!(pings.iter().all(|p| (5.0..=200.0).contains(p)));
+        for (share, from, to) in PING_BANDS {
+            let got = pings.iter().filter(|p| (from..to).contains(*p)).count() as f32 / 10_000.0;
+            assert!((got - share).abs() < 0.02, "{from} to {to} ms: {got}");
+        }
+    }
+
+    #[test]
+    fn a_hit_starts_the_damage_timer_the_attacker_sees() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        a.players[0].time_since_last_attack = FULLY_CHARGED;
+        let seen: Vec<f32> = (0..12)
+            .map(|k| a.step(&[if k == 0 { attack_action() } else { noop() }, noop()])[0].enemies[0].hurt)
+            .collect();
+        assert_eq!(seen[0], 1.0);
+        assert!((seen[10] - 0.5).abs() < 1e-5, "{seen:?}");
+        assert!(seen.windows(2).all(|w| w[1] < w[0]), "{seen:?}");
     }
 }

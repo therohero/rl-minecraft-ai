@@ -8,7 +8,7 @@
 //!   2. hands it to an **async inference worker** (`mod inference`) that
 //!      POSTs it to the local model server (azalea-bot/inference_server.py)
 //!      off the tick loop, so a slow model never freezes the client,
-//!   3. takes the worker's most recent action, runs it through the
+//!   3. takes the worker's answer to it (the last one if it is late), runs it through the
 //!      **client-side legality guard** (`mod guard`) - rotation rate limit,
 //!      reach / line-of-sight / click-rate checks on attacks, hunger-gated
 //!      sprint - and applies the result through Azalea's client API
@@ -102,7 +102,6 @@ mod color;
 mod guard;
 mod inference;
 mod tracker;
-mod turnaround;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -338,10 +337,10 @@ struct State {
     obs_tx: Arc<inference::ObsSender>,
     /// Latest action the worker has produced.
     action: ActionCell,
+    /// Tick of the bot's last click, so a late decision can't click again.
+    last_click: Arc<Mutex<Option<u64>>>,
     /// Client-side legality guard (see `mod guard`).
     guard: Arc<Mutex<Guard>>,
-    /// Turns the bot around when an enemy stays behind it.
-    turn_around: Arc<Mutex<turnaround::TurnAround>>,
     /// Game state rebuilt from packets + the bot's own inputs (see
     /// `mod tracker`) - team membership, other players' held item, and the
     /// self-timers behind `self_hurt` / `self_shield_disabled` /
@@ -383,8 +382,8 @@ impl Default for State {
             ticks: Arc::new(AtomicU64::new(0)),
             obs_tx: Arc::new(watch::channel(None).0),
             action: ActionCell::default(),
+            last_click: Arc::default(),
             guard: Arc::new(Mutex::new(Guard::new(GuardConfig::default()))),
-            turn_around: Arc::default(),
             trk: Arc::new(Mutex::new(Tracker::new())),
             my_id: Arc::new(Mutex::new(None)),
             last_hotkey_tick: Arc::new(AtomicU64::new(0)),
@@ -450,6 +449,8 @@ struct OtherObs {
     eating: f64,
     held_ranged: f64,
     sneaking: f64,
+    /// Their 20-tick damage timer, like `self_hurt`.
+    hurt: f64,
 }
 
 /// One observed in-flight arrow / bolt (see `ProjectileObs`).
@@ -524,6 +525,9 @@ pub(crate) struct Observation {
     /// azalea's own `MineProgress` component, driven by `apply_action`'s
     /// `bot.start_mining` calls (see `guard::resolve_mine_target`).
     self_mining: f64,
+    /// 1 while the server counts us as sprinting (its speed bonus is on us), so a
+    /// charged hit has sprint knockback; 0 after such a hit until the next W-tap.
+    self_sprint_ready: f64,
     /// One float per `effects::Effect` (Speed, Slowness, Strength, Weakness,
     /// Regeneration, Poison, InstantHealth, InstantDamage, FireResistance):
     /// `amplifier + 1` while active, else 0. The two instant effects never
@@ -700,8 +704,8 @@ async fn main() -> eyre::Result<()> {
         ticks: Arc::new(AtomicU64::new(0)),
         obs_tx: Arc::new(obs_tx),
         action,
+        last_click: Arc::default(),
         guard: Arc::new(std::sync::Mutex::new(Guard::new(guard_cfg))),
-        turn_around: Arc::default(),
         trk: Arc::new(Mutex::new(Tracker::new())),
         my_id: Arc::new(Mutex::new(None)),
         last_hotkey_tick: Arc::new(AtomicU64::new(0)),
@@ -772,9 +776,9 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
             // 1. publish this tick's observation for the async worker, along
             //    with whatever frame-stack history this
             //    policy needs (a no-op for a plain memoryless policy).
-            let mut enemy = None; // the nearest one, (right, ahead) of us
+            let mut enemy = false;
             if let Some(observation) = build_observation(&bot, &state) {
-                enemy = observation.enemies.first().filter(|e| e.present).map(|e| (e.rel_x, e.rel_z));
+                enemy = observation.enemies.first().is_some_and(|e| e.present);
                 let prev_frames = if state.consts.frame_stack > 1 {
                     state.frame_history.lock().unwrap().iter().cloned().collect()
                 } else {
@@ -793,9 +797,9 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
                 }
             }
 
-            // 2. apply the freshest action the worker has produced. Missing
-            //    only on the first few ticks before the first response.
-            if let Some(decision) = state.action.latest() {
+            // 2. apply the answer to it, or the last one if the server is too
+            //    slow. Missing only before the first response.
+            if let Some(decision) = state.action.answer_to(tick, inference::ANSWER_BUDGET).await {
                 let staleness = tick.saturating_sub(decision.obs_tick);
                 if staleness > STALE_TICK_WARN && tick.is_multiple_of(40) {
                     warn!(
@@ -805,8 +809,8 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
                 let (_, _, _, _, held_id) = read_inventory(&bot);
                 let held = Item::from_id(held_id);
                 let pitch = state.look.lock().unwrap().1;
-                let turned = state.turn_around.lock().unwrap().apply(enemy, pitch, &decision.action);
-                let wanted = if enemy.is_some() { turned } else { idle_action(pitch) };
+                let mut wanted = if enemy { decision.action.clone() } else { idle_action(pitch) };
+                wanted.attack &= decision.knows_of_click(*state.last_click.lock().unwrap());
                 let safe = state.guard.lock().unwrap().sanitize(
                     &bot,
                     &state,
@@ -818,6 +822,9 @@ async fn handle(bot: Client, event: Event, state: State) -> eyre::Result<()> {
                         Item::Bow | Item::Crossbow | Item::GoldenApple | Item::GoldenHead
                     ),
                 );
+                if safe.attack.is_some() {
+                    *state.last_click.lock().unwrap() = Some(tick);
+                }
                 apply_action(&bot, &state, &safe, tick);
                 if trace_enabled() {
                     trace_tick(&bot, tick, &safe);
@@ -894,9 +901,9 @@ fn sim_velocity_from_movement(moved: azalea::Vec3, on_ground: bool) -> azalea::V
     azalea::Vec3::new(moved.x * drag, if on_ground { 0.0 } else { moved.y }, moved.z * drag)
 }
 
-/// Converts the client's vertical velocity to the sim's. Vanilla applies
-/// gravity after moving, the sim before it, so vanilla's value is one gravity
-/// step ahead (and reads -0.078 while standing still).
+/// The vertical speed the sim's observation reports, that of the last move
+/// (`Player::observed_vel_y`). The client's own value already has gravity for the
+/// next one (and reads -0.078 while standing still).
 fn sim_vertical_velocity(vel_y: f64, on_ground: bool) -> f64 {
     if on_ground { 0.0 } else { vel_y / 0.98 + 0.08 }
 }
@@ -942,6 +949,9 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
             .mc_id
             .and_then(|id| state.trk.lock().unwrap().mainhand_of(id))
             .map(Item::from_kind);
+        let hurt = p.mc_id.map_or(0.0, |id| {
+            state.trk.lock().unwrap().hurt_of(id, c.hurt_invulnerability_seconds)
+        });
         let held_ranged = matches!(mainhand, Some(Item::Bow) | Some(Item::Crossbow));
         let eating = p.using_item && matches!(mainhand, Some(m) if m.is_food());
         // Sim `blocking` is a raised shield; the live signal is "hand active"
@@ -964,6 +974,7 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
             eating: if eating { 1.0 } else { 0.0 },
             held_ranged: if held_ranged { 1.0 } else { 0.0 },
             sneaking: if p.sneaking { 1.0 } else { 0.0 },
+            hurt,
         }
     };
 
@@ -1052,6 +1063,7 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
         self_slot: selected_slot as f64,
         self_swap_lockout: t_swap_lockout,
         self_mining: own_component::<MineProgress>(bot).map(|p| p.0 as f64).unwrap_or(0.0),
+        self_sprint_ready: if sprint_ready(bot) { 1.0 } else { 0.0 },
         self_effects: read_effects(bot),
         inventory,
         hotbar,
@@ -1234,6 +1246,14 @@ pub(crate) fn is_minable_placed_block(bs: BlockState) -> bool {
 
 fn is_arrow_item(kind: ItemKind) -> bool {
     matches!(kind, ItemKind::Arrow | ItemKind::SpectralArrow | ItemKind::TippedArrow)
+}
+
+/// The server takes the sprint's speed bonus away after a sprint hit, and only
+/// a new sprint (a W-tap) brings it back.
+fn sprint_ready(bot: &Client) -> bool {
+    let bonus = azalea::entity::attributes::sprinting_modifier().id;
+    own_component::<azalea::entity::Attributes>(bot)
+        .is_some_and(|mut a| a.movement_speed.remove(&bonus).is_some())
 }
 
 /// The `self_effects` block: `amplifier + 1` per `effects::Effect` in order

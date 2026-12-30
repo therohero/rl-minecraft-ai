@@ -41,6 +41,24 @@ HIDDEN = 256
 NUM_LAYERS = 2
 
 
+def sample_actions(mean, log_std, binary_logits, slot_logits) -> dict:
+    """Draw an action from a policy's raw outputs (any leading shape). Plain tensor
+    ops rather than `torch.distributions`, because it runs every env step."""
+    eps = torch.randn_like(mean)
+    raw_cont = mean + log_std.exp() * eps
+    slot_log_probs = F.log_softmax(slot_logits, dim=-1)
+    # The class with the largest logit plus Gumbel noise is a draw from the softmax.
+    gumbel = -torch.empty_like(slot_logits).exponential_().log()
+    return {
+        "eps": eps,
+        "raw_cont": raw_cont,
+        "squashed_cont": torch.tanh(raw_cont),
+        "binary_action": (torch.rand_like(binary_logits) < torch.sigmoid(binary_logits)).to(mean.dtype),
+        "slot_log_probs": slot_log_probs,
+        "slot_action": (slot_logits + gumbel).argmax(-1),
+    }
+
+
 class ActorCritic(nn.Module):
     def __init__(
         self,
@@ -115,37 +133,27 @@ class ActorCritic(nn.Module):
     def act(self, obs: torch.Tensor, hidden=None):
         """Samples an action for rollout collection.
 
-        Runs every env step, so the sampling is done with plain tensor ops
-        rather than `torch.distributions` objects (measurably cheaper on the
-        tiny per-step batch). The log-prob formulas are exactly what
+        The log-prob formulas are exactly what
         `Normal` / `Bernoulli(logits=)` / `Categorical(logits=)` compute, so
         `evaluate()` - which still uses the distribution classes - reproduces
         these values (guarded by test_evaluate_matches_act_logprob).
         """
         mean, log_std, binary_logits, slot_logits, value, new_hidden = self.forward(obs, hidden)
-        std = log_std.exp()
+        drawn = sample_actions(mean, log_std, binary_logits, slot_logits)
 
-        # Continuous: reparameterised Gaussian sample + its log-prob.
-        eps = torch.randn_like(mean)
-        raw_cont = mean + std * eps
-        cont_logprob = (-0.5 * eps.pow(2) - log_std - _HALF_LOG_2PI).sum(-1)
-        squashed_cont = torch.tanh(raw_cont)
-
-        # Binary: independent Bernoulli per dim from logits.
-        binary_action = (torch.rand_like(binary_logits) < torch.sigmoid(binary_logits)).to(mean.dtype)
+        cont_logprob = (-0.5 * drawn["eps"].pow(2) - log_std - _HALF_LOG_2PI).sum(-1)
+        binary_action = drawn["binary_action"]
         binary_logprob = (
             binary_action * F.logsigmoid(binary_logits)
             + (1.0 - binary_action) * F.logsigmoid(-binary_logits)
         ).sum(-1)
 
-        # Slot: one categorical draw from logits.
-        slot_log_probs = F.log_softmax(slot_logits, dim=-1)
-        slot_action = torch.multinomial(slot_log_probs.exp(), 1).squeeze(-1)
-        slot_logprob = slot_log_probs.gather(-1, slot_action.unsqueeze(-1)).squeeze(-1)
+        slot_action = drawn["slot_action"]
+        slot_logprob = drawn["slot_log_probs"].gather(-1, slot_action.unsqueeze(-1)).squeeze(-1)
 
         return {
-            "squashed_cont": squashed_cont,
-            "raw_cont": raw_cont,
+            "squashed_cont": drawn["squashed_cont"],
+            "raw_cont": drawn["raw_cont"],
             "binary_action": binary_action,
             "slot_action": slot_action,
             "logprob": cont_logprob + binary_logprob + slot_logprob,
@@ -182,6 +190,36 @@ class ActorCritic(nn.Module):
         logprob = cont_logprob + binary_logprob + slot_logprob
         entropy = cont_entropy + binary_entropy + slot_entropy
         return logprob, entropy, value, new_hidden
+
+
+class PolicyStack:
+    """Several MLP policies of the same shape, played in one batched pass. Each of
+    many frozen opponents controls only a few players, and running their small nets
+    one after another took half of all training time."""
+
+    def __init__(self, models: list[ActorCritic]) -> None:
+        self.models = models
+        states = [m.state_dict() for m in models]
+
+        def layer(name: str):
+            weight = torch.stack([s[f"{name}.weight"].t() for s in states]).contiguous()  # [M, in, out]
+            return weight, torch.stack([s[f"{name}.bias"] for s in states]).unsqueeze(1)  # [M, 1, out]
+
+        self._trunk = [layer(f"trunk.{2 * i}") for i in range(models[0].num_layers)]
+        self._mean, self._binary, self._slot = layer("continuous_mean"), layer("binary_logits"), layer("slot_logits")
+        self._log_std = torch.stack([s["continuous_log_std"] for s in states]).unsqueeze(1).clamp(-3.0, 0.0)
+
+    @torch.no_grad()
+    def forward(self, obs: torch.Tensor):
+        """`obs`: `[models, rows, obs_dim]`, each model's own rows. Returns
+        `(mean, log_std, binary_logits, slot_logits)` like `ActorCritic.forward`."""
+        x = obs
+        for weight, bias in self._trunk:
+            x = torch.baddbmm(bias, x, weight).tanh_()
+        mean = torch.baddbmm(self._mean[1], x, self._mean[0])
+        return (mean, self._log_std.expand_as(mean),
+                torch.baddbmm(self._binary[1], x, self._binary[0]),
+                torch.baddbmm(self._slot[1], x, self._slot[0]))
 
 
 class RolloutBuffer:
@@ -329,6 +367,44 @@ def style_loss(model: ActorCritic, style: ActorCritic, obs: torch.Tensor) -> tor
     return (moves.pow(2).sum(-1) + presses.pow(2).sum(-1)).mean()
 
 
+# Buttons in the action's order: jump, attack, sprint, use, sneak.
+_JUMP, _SPRINT = 0, 2
+
+
+# How often a player that stands still in front of a step should at least try to jump.
+_CLIMB_CHANCE = 0.25
+
+
+def _below_a_step(obs: torch.Tensor) -> torch.Tensor:
+    """Which rows hardly move and have a block to climb one block ahead."""
+    rise = obs[:, 14] * features.active_constants().terrain_max_amplitude
+    return (torch.hypot(obs[:, 1], obs[:, 3]) < 0.03) & (rise > 0.6) & (rise < 1.25)
+
+
+def explore_loss(model: ActorCritic, obs: torch.Tensor, chance: float) -> torch.Tensor:
+    """Keeps trying to jump, and to let go of sprint, in at least `chance` of the ticks.
+
+    Both are bad in most ticks but decide some: only a jump gets over a block and
+    only a hit without sprint is a crit. The many bad ticks push them to a chance of
+    zero everywhere before the policy can tell the few good ones apart, and an
+    action it never tries it can't learn. Being stuck below a step is so rare that
+    `chance` is not enough there: a jump was worth +0.5 and still stayed at 2%, so there
+    it is tried at least `_CLIMB_CHANCE` of the time. Zero once the chances are high enough."""
+    limit = math.log(chance / (1.0 - chance))
+    climb_limit = math.log(_CLIMB_CHANCE / (1.0 - _CLIMB_CHANCE))
+    buttons = model(obs)[2]
+    jump = buttons[:, _JUMP]
+    everywhere = (F.relu(limit - jump).pow(2) + F.relu(limit + buttons[:, _SPRINT]).pow(2)).mean()
+    # Averaged over the ticks below a step only: among all of them it would be nothing.
+    below = _below_a_step(obs)
+    climb = (F.relu(climb_limit - jump).pow(2) * below).sum() / below.sum().clamp(min=1)
+    return everywhere + climb
+
+
+# Far above what the reward pulls at an action with a chance of 1%.
+_EXPLORE_COEF = 0.02
+
+
 def ppo_update(
     model: ActorCritic,
     optimizer: torch.optim.Optimizer,
@@ -345,10 +421,12 @@ def ppo_update(
     mirror_coef: float = 0.0,
     style: ActorCritic | None = None,
     style_coef: float = 0.0,
+    explore_chance: float = 0.0,
 ):
     """`mirror_coef`: weight of `mirror_loss` (MLP policy only).
     `style`, `style_coef`: the policy to stay close to and the weight of
     `style_loss` (MLP policy only).
+    `explore_chance`: see `explore_loss`, 0 = off (MLP policy only).
 
     `sample_mask`: optional bool `[num_slots]` - when given, only slots
     marked `True` (the learner-controlled ones) contribute to the update.
@@ -356,8 +434,8 @@ def ppo_update(
     transitions drive the sim) but must not train the policy toward imitating
     a frozen snapshot or the scripted bot."""
     if getattr(buffer, "lstm_hidden", 0) > 0:
-        if mirror_coef or style is not None:
-            raise ValueError("mirror_coef and style are not supported with an LSTM policy")
+        if mirror_coef or explore_chance or style is not None:
+            raise ValueError("mirror_coef, explore_chance and style are not supported with an LSTM policy")
         return _ppo_update_recurrent(
             model, optimizer, buffer, advantages, returns,
             epochs=epochs, minibatch_size=minibatch_size, clip_ratio=clip_ratio,
@@ -416,6 +494,8 @@ def ppo_update(
                 loss = loss + mirror_coef * mirror_loss(model, obs[idx])
             if style is not None:
                 loss = loss + style_coef * style_loss(model, style, obs[idx])
+            if explore_chance:
+                loss = loss + _EXPLORE_COEF * explore_loss(model, obs[idx], explore_chance)
 
             optimizer.zero_grad()
             loss.backward()

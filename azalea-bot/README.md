@@ -139,7 +139,7 @@ layers sit between the policy and the server:
 - **`Event::Tick`** (every 50 ms): (1) `build_observation` reads live client
   state into the same `Observation` struct `features.py` expects and
   `send_replace`s it into a `watch` channel for the async worker; (2) the
-  freshest `Decision` the worker has produced is taken, run through
+  worker's `Decision` for that observation is awaited (up to 25 ms), run through
   `guard::Guard::sanitize`, and applied via `apply_action` (which only
   *performs* - every choice was already made in the guard).
 - **`Event::Death`** - reset the tracked look direction and the guard's
@@ -162,7 +162,7 @@ fixed 0.5 (there is no arena centre), heights are relative to the ground under
 the bot (`self_ground_height` is 0), other players' velocity is measured from
 their last positions (`Tracker::movement_of` - servers only send velocity on
 knockback) with the sim's friction applied, and `self_vel_y` is shifted by the
-one gravity step the sim applies earlier than vanilla.
+one gravity step, because the sim reports the speed of the last move.
 
 The observation constants (`max_hp`, `arena_radius`, the combat-timing
 numbers the tracker needs, `input_order`, …) are fetched once from
@@ -174,11 +174,12 @@ with a non-default config.
 
 The HTTP round-trip to `inference_server.py` runs on its own Tokio task.
 Each game tick the handler drops the freshest observation into a channel
-(overwriting one the worker hasn't taken yet) and immediately applies the
-**most recent action already available**. So the client acts on every
-50 ms tick regardless of model latency; the action is at most one
-round-trip stale, and the handler logs a warning if inference falls more
-than ~8 ticks behind. The old bridge `await`ed the request inside the
+(overwriting one the worker hasn't taken yet) and waits up to 25 ms for
+**the answer to that observation**, as in training, where an action always
+belongs to the current state (an answer normally takes 2-3 ms). If it is late,
+the last answer is used, so the client still acts on every 50 ms tick; an answer
+from before the bot's last click can't click again, and the handler logs a
+warning if inference falls more than ~8 ticks behind. The old bridge `await`ed the request inside the
 tick, so a slow model or a network hiccup froze the whole client.
 
 For an `--lstm` checkpoint (`spec.json`'s `arch.lstm_hidden > 0`), this is
@@ -199,14 +200,9 @@ spectator mode are ignored, because they can't be hurt; with nobody to fight the
 stands still and looks level instead of asking the policy, which always had an enemy
 in training.
 
-**Turning around:** a policy can get stuck with a passive enemy behind it, strafing one
-way while turning slowly the other way. After half a second of that, `turnaround.rs`
-turns the bot toward the enemy at the policy's own top turn rate and then hands control
-back. Training on the situation did not cure it.
-
 **Vendored azalea patch:** `vendor/azalea-physics` is upstream `azalea-physics` (MIT, the commit pinned in `azalea_bot/Cargo.toml`) plus vanilla's cobweb slowdown in `collision::move_colliding` (upstream leaves `stuckSpeedMultiplier` as a TODO, so the client moved and took knockback at full speed inside a web while the server slowed it - GrimAC Simulation / AntiKB). It is wired in with the `[patch]` section in `azalea_bot/Cargo.toml`; drop it once upstream has this.
 
-**Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` (MIT, same commit) with four sprint fixes, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit. It also slows the attacker one tick too late, and ignores the speed the server sends after a sprint hit (a player only walks until the next W-tap); GrimAC's Simulation check flagged both on every sprint hit.
+**Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` (MIT, same commit) with five movement fixes, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit. It also slows the attacker one tick too late, and ignores the speed the server sends after a sprint hit (a player only walks until the next W-tap); GrimAC's Simulation check flagged both on every sprint hit. And it doesn't walk slower while an item is in use.
 
 ### Client-side legality guard (`azalea_bot/src/guard.rs`)
 
@@ -227,7 +223,7 @@ it to stay inside legit-client bounds:
 | sprint | drops sprint when hunger is too low, an item is being used, sneaking, or not moving forward | food > 6 |
 | sneak | can't toggle crouch faster than a minimum hold (rapid crouch spam is its own flag) | 3 ticks |
 | attack vs. use | never sends an attack and a `use_item` on the same tick | - |
-| movement while using an item | sends no walk/sprint input while the server has an item in use, or on a tick that starts a *held* use (bow, crossbow, golden apple/head - instant items like splash potions, blocks and an empty hand do not slow you). azalea 0.15 doesn't apply vanilla's 0.2x use-item slowdown, so full-speed input is what GrimAC's NoSlow / Simulation checks flag; standing still is the legal choice | - |
+| movement while using an item | walks at vanilla's 0.2x speed and never sprints while the server has an item in use, and stands still on the tick that starts a *held* use (bow, crossbow, golden apple/head - instant items like splash potions, blocks and an empty hand do not slow you) | - |
 | rotation on item use | holds the previous rotation on any tick that starts an item use. 1.21+ `UseItem` packets embed yaw/pitch and GrimAC's BadPacketsJ requires them to match the rotation the server last received; azalea writes the use packet before the new rotation reaches the server | - |
 | entity right-click | when the crosshair is on another entity, a `use_item` sends a bare `UseItem` packet instead of azalea's entity-interact (which puts the hit location in world coordinates where vanilla sends it entity-relative - GrimAC InvalidInteractCursor) | - |
 | reach margin | off by default, so attacks fire from vanilla's full 3.0 like a real player's. The client's view of a moving target lags the server's by a tick or two, so exactly-3.0 here can be 3.3 there: if GrimAC flags Reach, set `AZALEA_GUARD_REACH_MARGIN=0.35` | reach 3.0, margin 0 |
@@ -297,7 +293,8 @@ headless `azalea` client only exposes an absolute set-rotation.
      the `self_*` scalars (HP/vel/look/`self_held`/`self_absorption`/
      `self_eating`/`self_bow_draw`/`self_burning`/`self_shield_disabled`/
      `self_arrows`/`self_slot`/`self_swap_lockout`/`self_food` (0-20)/
-     `self_sneaking`/`self_mining` (0-1 block-break progress)/`self_effects` (9 floats,
+     `self_sneaking`/`self_mining` (0-1 block-break progress)/`self_sprint_ready` (1 while
+     the server counts the bot as sprinting, 0 after a sprint hit until the next W-tap)/`self_effects` (9 floats,
      `amplifier + 1` per status effect) ...), an `inventory` list
      (per-item counts, order = `spec.json`'s `inventory_items`), a `hotbar`
      list (the `kit::Item` id in each of the 9 physical slots - see
@@ -307,12 +304,14 @@ headless `azalea` client only exposes an absolute set-rotation.
      `[top_rel, water, lava, cobweb]` columns for the yaw-rotated
      `block_view_size` x `block_view_size` grid around the bot. An
      other-player block is `{present, hp, rel_x, rel_y, rel_z, vel_x,
-     vel_y, vel_z, ground_height, blocking, eating, held_ranged, sneaking}`;
+     vel_y, vel_z, ground_height, blocking, eating, held_ranged, sneaking,
+     hurt}`;
      `rel_x/y/z` are relative to the bot, rotated into its own yaw frame -
      `rel_x` toward its left, `rel_z` straight ahead - and so are `vel_x/z`
-     and `self_vel_x/z` (see `training/sim/src/observation.rs`). A model
-     exported before `wire_version` 10 expects the old, mirrored frame and
-     must be retrained; the server warns when it loads one. `ground_height` is
+     and `self_vel_x/z` (see `training/sim/src/observation.rs`). The
+     server refuses a model exported for another `wire_version`: convert a
+     version 10 or 11 checkpoint with `training/python/upgrade_checkpoint.py` and
+     export it again, retrain older ones. `ground_height` is
      the top of the highest full block under that player minus the one under the
      bot, and `top_rel` the same per column minus the bot's own y, divided by
      `terrain_max_amplitude`; report 0 only if you have no world data. (The sim's
@@ -367,7 +366,7 @@ POST /act
       "rel_x": 1.1, "rel_y": 0.0, "rel_z": 2.4,
       "vel_x": -0.5, "vel_y": 0.0, "vel_z": 0.2,
       "ground_height": 0.0, "blocking": 1.0, "eating": 0.0,
-      "held_ranged": 0.0, "sneaking": 0.0 }
+      "held_ranged": 0.0, "sneaking": 0.0, "hurt": 0.0 }
   ],
   "teammates": [],
   "projectiles": [],
@@ -422,8 +421,8 @@ The `azalea_bot` reference client fills all of this from live game state -
 real inventory / hotbar / arrow counts, real nearby arrows, a real block
 view scanned from the loaded world, the real block-top height under and
 around the bot's feet (`self_slope_forward` / `self_slope_right`), real `self_food` (hunger bar) and `self_sneaking`
-(crouch state), best-effort enemy HP, each nearby player's `sneaking` bit
-and (from `SetEquipment`) their main-hand item, so `blocking` / `eating` /
+(crouch state), best-effort enemy HP, each nearby player's `sneaking` bit,
+their `hurt` timer (20 ticks from each `DamageEvent` packet), and (from `SetEquipment`) their main-hand item, so `blocking` / `eating` /
 `held_ranged` are real rather than a bare "hand active" bit. The
 `enemies` / `teammates` split follows `SetPlayerTeam`; with no scoreboard
 teams in play everyone is an enemy, as before.
@@ -446,7 +445,12 @@ normalizes correctly.
 
 `inference_server.py` takes the policy's **deterministic mode** by default
 (`tanh(mean)` continuous, each binary head thresholded at 0.5, `argmax`
-held-slot). That is stable but predictable - a frozen policy is easy for a
+held-slot), except for the buttons in `spec.json`'s `sampled_buttons` (jump),
+which are pressed by their chance, as in training. A jump is right in a few ticks out of
+many, so its chance rarely passes 0.5: thresholded, the policy stayed stuck below a block
+(5% of its matches against a standing enemy were draws, 0 of 2205 with the chance).
+A model exported without that field is thresholded everywhere.
+The rest is stable but predictable - a frozen policy is easy for a
 human opponent to read. Pass `--sample` to instead draw every action from
 the trained distribution (`tanh(mean + std·noise)`, a Bernoulli per binary
 head, a categorical held-slot), which "uses the training more"; `--temperature`

@@ -131,6 +131,7 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_jump_penalty": ("reward", "jump_penalty"),
     "reward_strafe_bias_penalty": ("reward", "strafe_bias_penalty"),
     "reward_combo_bonus": ("reward", "combo_bonus"),
+    "reward_crit_bonus": ("reward", "crit_bonus"),
 }
 
 # Default `--num-arenas` is derived from the detected CPU count rather than
@@ -340,6 +341,20 @@ def build_actions(act_out: dict, num_slots: int) -> np.ndarray:
     rows[:, 4 : 4 + b] = binary  # jump, attack, sprint, use_item, sneak (0.0/1.0 samples)
     rows[:, 4 + b] = slot  # held-slot action: 0..8 select, 9..25 hotkey item id (a-9)
     return rows  # ndarray [num_slots, ACTION_FLOATS_PER_SLOT]; env.step consumes it without a copy
+
+
+def act_for(model: ActorCritic, obs: torch.Tensor, hidden, live: np.ndarray) -> dict:
+    """`model.act`, computed only for the `live` slots. Opponents play the others and
+    those never train, so their lines are left 0. (An LSTM policy does all slots, to
+    keep its state in one piece.)"""
+    if hidden is not None or live.all():
+        return model.act(obs, hidden)
+    rows = torch.as_tensor(np.nonzero(live)[0])
+    full = {}
+    for key, part in model.act(obs[rows]).items():
+        if part is not None:
+            full[key] = part.new_zeros((len(live), *part.shape[1:])).index_copy_(0, rows, part)
+    return {**full, "hidden": None}
 
 
 def main():
@@ -682,6 +697,19 @@ def main():
         help="(sim default 0 = off) extra reward for the 2nd, 3rd, ... melee hit in a row without being "
         "hit back: this times the hits already in the row (at most 3); the victim loses the same.",
     )
+    sim.add_argument(
+        "--reward-crit-bonus",
+        type=float,
+        default=None,
+        help="(sim default 0 = off) extra reward per critical hit that did its full damage.",
+    )
+    parser.add_argument(
+        "--explore-chance",
+        type=float,
+        default=0.0,
+        help="keep the chance to jump, and to let go of sprint, at least this high per tick, so the policy "
+        "can learn when they help although they usually don't, e.g. 0.01 (default 0 = off; not with --lstm).",
+    )
     parser.add_argument(
         "--mirror-coef",
         type=float,
@@ -840,10 +868,9 @@ def main():
         type=int,
         default=0,
         help="intra-op CPU threads for torch DURING ROLLOUT COLLECTION (default 0 = auto: "
-        "min(4, cpu_count // 3)). Each rollout step is one small forward pass, so this saturates "
-        "fast - a handful of threads gives ~1.4x, a thread-per-core then regresses by fighting the "
-        "Rust sim's own pool for cores. The PPO update wants far more - see --update-threads. Set 1 "
-        "for the old strictly-single-thread rollout.",
+        "min(4, cpu_count - 1)). The policies and the Rust sim take turns, so torch can have nearly "
+        "every core: with a pool of opponents on a 4-core server, 3 threads were 1.35x faster than 1. "
+        "Set 1 to disable.",
     )
     parser.add_argument(
         "--update-threads",
@@ -902,7 +929,7 @@ def main():
     if args.torch_threads > 0:
         rollout_threads = args.torch_threads
     else:
-        rollout_threads = min(4, max(1, cpu // 3))
+        rollout_threads = min(4, max(1, cpu - 1))
     if args.update_threads > 0:
         update_threads = args.update_threads
     else:
@@ -1195,16 +1222,17 @@ def main():
                 # Locked so a concurrent --pipeline-rollout weight sync
                 # (main thread, after its PPO update) can't race a forward
                 # pass here - a no-op lock when collect_model isn't shared.
+                live_slots = np.ones(num_slots, dtype=bool)
+                if opp_idx.size:
+                    live_slots[opp_idx] = ~opponents.controlled()
                 with model_lock:
-                    act_out = collect_model.act(obs, hidden)
+                    act_out = act_for(collect_model, obs, hidden, live_slots)
                 actions = build_actions(act_out, num_slots)
 
-                live_slots = np.ones(num_slots, dtype=bool)
                 if opp_idx.size:
                     opp_actions = actions[opp_idx]
                     opponents.act(obs[opp_idx], cur_obs_np[opp_idx], opp_actions)
                     actions[opp_idx] = opp_actions
-                    live_slots[opp_idx] = ~opponents.controlled()
                     trained_slots &= live_slots
 
                 next_obs_np, rewards, dones, info = env.step(actions)
@@ -1364,6 +1392,7 @@ def main():
                     max_grad_norm=args.max_grad_norm,
                     sample_mask=iter_mask_t,
                     mirror_coef=args.mirror_coef,
+                    explore_chance=args.explore_chance,
                     style=style,
                     style_coef=args.style_coef,
                 )
@@ -1386,6 +1415,9 @@ def main():
                 if pool.pinned_loss:
                     rates = ", ".join(f"{n} {100 * (1 - r):.0f}%" for n, r in pool.pinned_loss.items())
                     log.info("win rate against each pinned opponent: %s", rates)
+                if scripted_matches:
+                    rates = ", ".join(f"{s} {100 * (1 - r):.0f}%" for s, r in pool.scripted_loss.items())
+                    log.info("win rate against each scripted style: %s", rates)
 
             if not np.isfinite(stats["policy_loss"]) or not np.isfinite(stats["value_loss"]):
                 log.error(

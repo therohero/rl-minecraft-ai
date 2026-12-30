@@ -18,11 +18,15 @@
   "max_look_delta": 0.2,
   "movement_keys": true,
   "random_start_view": 0.5,
+  "random_turns_per_minute": 0.0,
+  "random_start_blocked": 0.0,
   "sprint_forward_threshold": 0.5,
   "slope_sample_distance": 1.0,
   "min_ping_ms": 5.0,
-  "max_ping_ms": 100.0,
+  "max_ping_ms": 200.0,
   "ping_jitter_ms": 15.0,
+  "lag_spikes_per_minute": 0.0,
+  "lag_spike_max_ms": 200.0,
   "combat": {
     "sword_base_damage": 7.0,
     "attack_reach": 3.0,
@@ -164,6 +168,7 @@
     "fidget_penalty": 0.0,
     "jump_penalty": 0.0,
     "strafe_bias_penalty": 0.0,
-    "combo_bonus": 0.0
+    "combo_bonus": 0.0,
+    "crit_bonus": 0.0
   }
 }

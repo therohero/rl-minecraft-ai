@@ -31,18 +31,25 @@ commit that finishes it.
   against every playstyle. The strafing is
   fixed (update 2852, the user couldn't beat it once), but it looked at the sky when an
   enemy that doesn't fight ended up behind it. Three league rounds and a run just for that
-  only got it to turn around in 0 to 3 of 7 live tries, so `azalea_bot` now does it with a
-  reflex (`turnaround.rs`).
+  only got it to turn around in 0 to 3 of 7 live tries. A reflex in `azalea_bot` hid that
+  for a while; the user wants the policy itself to aim, so it is gone and sword-v1.1 trains with
+  `random_turns_per_minute` (its view is thrown around mid-match). The real cause was the
+  sim: attacking thin air emptied the sword charge there, but live the clients don't click at
+  nothing, so live it had to turn around in a state it had never trained in (fixed). sword-v1.1 also has to land
+  only sprint hits and crits (`--reward-sweep-penalty`; 46% of sword-v1's hits were neither).
+  At update 6600 practically all its hits were sprint hits (under 1% crits), because the jump penalty had
+  taught it never to jump: it lost to the "basic" bot (27%) and drew 5-7% of its matches against a standing
+  enemy, stuck below a block. Rewards alone didn't bring jumping back: a jump
+  is worth +0.47 when stuck and -0.08 otherwise, and the many normal ticks pushed its chance to zero
+  everywhere, so it now trains with `--explore-chance`. `--reward-crit-bonus` is only meant to get it
+  started: once it can crit, train on without it and the combo bonus and compare. Goals:
+  idle 100% (unrounded: not one match lost or drawn), crit 99.5%, select 95%, punish 85%, combo 75%, basic 75%, without jumping all the time.
+- [ ] **Measure sword-v1.1 at 50, 100 and 200 ms ping live.** The sim now has late
+  attacks and knockback, pings up to 200 ms and lag spikes, but live it was only ever
+  tested at about 0 ms.
 - [ ] **Train against a copy of the user's playstyle.** `clone_player.py` makes the copy from
   the test server's recordings, `--style-checkpoint` lets it practise. Needs more recorded
   fights in varied styles (5 minutes so far), then a league run with it as a pinned opponent.
-- [ ] **Turn-around reflex in the mod.** `/fight` plays the same policies, so it gets stuck the
-  same way; port `turnaround.rs`.
-- [ ] **Slow the sim's attacker after a sprint hit.** In vanilla the server takes the
-  sprint bonus off the speed after a sprint hit, so a player only walks until the next
-  W-tap. The live bot does that since 2026-12-30; the sim (`sprint_spent` in `player.rs`)
-  still lets it run on at full speed, so policies never learn that a W-tap also gives
-  speed. Needs a training run afterwards.
 - [ ] **Make new copies of the user's playstyle.** `clone_player.py` had A and D swapped
   until 2026-12-30, so every older copy strafes mirrored.
 - [ ] **Replace the TorchScript export.** torch 2.16 removed `torch.jit.trace`, so
@@ -51,7 +58,7 @@ commit that finishes it.
   (it already imports `features.py`); then lift the cap in `requirements.txt`,
   `ensure_deps.py`, `Dockerfile` and `ci.yml`.
 - [ ] **Mirror the wasted-swing, fidget, jump and strafe penalties and the combo
-  bonus in `train_from_episodes.py`.** The other three human-likeness penalties are
+  and crit bonuses in `train_from_episodes.py`.** The other three human-likeness penalties are
   mirrored; these are sim-only.
 
 ## Live bridge (`azalea-bot/`)
@@ -91,8 +98,8 @@ commit that finishes it.
   explosions, 5 deaths/respawns, and full bow-draw and crossbow-charge/fire
   cycles. Only gap left vs. "real player hitting the bot": it was a zombie/mob,
   not a human - the knockback source is real server-side combat either way, but
-  worth a human-hit pass too if anything looks off later. Still open: standing still while using
-  an item should become a proper 0.2x slowed walk. Also one unexplained ~10 s
+  worth a human-hit pass too if anything looks off later. Using an item is a proper
+  0.2x slowed walk now (vendored azalea-client), not yet checked against GrimAC. Also one unexplained ~10 s
   Simulation burst (offsets ~0.12 / ~0.005) on `rlbot` after ~4 min of clean play
   (20:23, "just jumping around"); a traced bot ran 3.5 min clean afterwards, and
   the 2026-09-28 session (~12 min, past that mark) didn't reproduce it either. If
@@ -102,9 +109,6 @@ commit that finishes it.
 - [ ] **Move azalea to its 0.18.0 release** once that is on crates.io; it is pinned to a
   git commit now. The vendored copies in `azalea-bot/vendor/` move along, and the
   patches in them could be offered upstream.
-- [ ] **Move the local test server to Minecraft 26.4.1.** `~/dev/rl-minecraft-test-server` is
-  still 1.21.11 (reached through ViaProxy); a 26.4.1 one is next to it, in
-  `rl-minecraft-test-server-26.4.1`, port 25567.
 
 ## Mod (`mod/`)
 

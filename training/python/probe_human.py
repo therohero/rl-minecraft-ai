@@ -6,6 +6,8 @@ it against the scripted bot and measures what an onlooker would notice:
   * **facing** - share of ticks with the enemy within 30 deg of the crosshair;
   * **lost enemy** - share of ticks in which the enemy has been behind the player
     for over 2 s (some matches start looking away, so it has to turn around);
+  * **turn back** - of the times the enemy was suddenly behind (over 135 deg, less than
+    90 a tick before, or at the start), the share in which it faced it within 1.5 s;
   * **spins** - full 360 deg turns in one direction, per minute;
   * **turn rate** - mean crosshair yaw speed (deg/s);
   * **shake** - how often per second the yaw turn flips direction (> 1 deg/tick
@@ -18,6 +20,9 @@ it against the scripted bot and measures what an onlooker would notice:
 
   * **strafing** - share of strafing that went to the fighter's favourite side
     (50 = balanced, 100 = always circles the same way);
+  * **plain hits** - share of hits that are neither sprint hits nor crits (sweeps,
+    and hits before the sword recharged);
+  * **crits** - share of hits that did clearly more damage than a sprint hit;
   * **sprint hits / W-taps** - share of hits with sprint knockback, and how often
     per second forward is let go (needed before the next sprint hit).
 
@@ -44,6 +49,7 @@ from opponents import SCRIPTED_STYLES, STRAFE_HABITS, ScriptedOpponent, enemy0_o
 
 TICKS_PER_SECOND = 20
 FACING_RAD = math.radians(30)
+TURN_BACK_TICKS = 30
 SHAKE_RAD = math.radians(1)
 REACH = 3.5
 STRAFE_DEAD_ZONE = 0.25  # below this neither live client presses a strafe key
@@ -51,6 +57,7 @@ STRAFE_DEAD_ZONE = 0.25  # below this neither live client presses a strafe key
 LIMITS = {
     "facing_pct": (75.0, True),
     "lost_enemy_pct": (1.0, False),
+    "turn_back_pct": (90.0, True),
     "spins_per_min": (1.0, False),
     "shakes_per_s": (3.0, False),
     "swing_on_target_pct": (50.0, True),
@@ -60,6 +67,7 @@ LIMITS = {
     "button_changes_per_s": (4.0, False),
     "strafe_one_side_pct": (75.0, False),
     "sprint_hit_pct": (30.0, True),
+    "plain_hit_pct": (10.0, False),
     "win_pct": (50.0, True),
 }
 
@@ -70,6 +78,9 @@ class Tracker:
     def __init__(self, n: int) -> None:
         self.behind = np.zeros(n)  # ticks in a row with the enemy behind
         self.lost = 0
+        self.prev_error = np.zeros(n)
+        self.turning = np.full(n, -1)  # ticks since the enemy was suddenly behind, -1 = it isn't
+        self.turn_backs = self.turned_back = 0
         self.turned = np.zeros(n)  # signed yaw since the last direction change
         self.prev_yaw = np.zeros(n)
         self.ticks = self.seen = self.facing = self.spins = self.shakes = 0
@@ -96,6 +107,7 @@ class Tracker:
         self.facing += int((present & (error < FACING_RAD)).sum())
         self.behind = np.where(present & (error > math.pi / 2) & ~dones, self.behind + 1, 0)
         self.lost += int((self.behind > 2 * TICKS_PER_SECOND).sum())
+        self._update_turn_back(error, present, dones)
         self.yaw_sum += float(np.abs(yaw).sum())
         self.swings += int(attack.sum())
         self.on_target += int((attack & present & (error < FACING_RAD) & (np.hypot(rel_x, rel_z) < REACH)).sum())
@@ -118,11 +130,24 @@ class Tracker:
         self.turned[full | dones] = 0.0
         self.prev_yaw = np.where(dones, 0.0, yaw)
 
+    def _update_turn_back(self, error: np.ndarray, present: np.ndarray, dones: np.ndarray) -> None:
+        self.turning = np.where(self.turning >= 0, self.turning + 1, -1)
+        faced = (self.turning >= 0) & present & (error < FACING_RAD)
+        self.turned_back += int(faced.sum())
+        self.turn_backs += int((faced | (self.turning >= TURN_BACK_TICKS)).sum())
+        self.turning[faced | (self.turning >= TURN_BACK_TICKS)] = -1
+        self.turning[(self.turning < 0) & present & (error > math.radians(135)) & (self.prev_error < math.pi / 2)] = 0
+        # A match that ends cuts the turn short, which says nothing about it.
+        self.turning[dones] = -1
+        self.prev_error = np.where(dones, 0.0, error)
+
     def summary(self) -> dict:
         seconds = max(self.ticks, 1) / TICKS_PER_SECOND
         return {
             "facing_pct": 100 * self.facing / max(self.seen, 1),
             "lost_enemy_pct": 100 * self.lost / max(self.seen, 1),
+            # With none to judge (views aren't thrown around) it counts as fine.
+            "turn_back_pct": 100 * self.turned_back / self.turn_backs if self.turn_backs else 100.0,
             "spins_per_min": 60 * self.spins / seconds,
             "turn_deg_per_s": math.degrees(self.yaw_sum) / seconds,
             "shakes_per_s": self.shakes / seconds,
@@ -143,19 +168,32 @@ class ComboCounter:
 
     def __init__(self, n: int) -> None:
         self.streak = np.zeros(n, dtype=int)
-        self.hits = self.combo_hits = self.longest = self.sprint_hits = 0
+        self.hits = self.combo_hits = self.longest = self.sprint_hits = self.plain_hits = 0
+        self.damages: list[np.ndarray] = []
+        self.sprint_damages: list[np.ndarray] = []
 
-    def update(self, dealt: np.ndarray, taken: np.ndarray, dones: np.ndarray, sprint_hit: np.ndarray) -> None:
+    def update(self, dealt: np.ndarray, taken: np.ndarray, dones: np.ndarray, sprint_hit: np.ndarray,
+               plain_hit: np.ndarray) -> None:
         hit, got_hit = dealt > 0, taken > 0
         self.sprint_hits += int((hit & sprint_hit).sum())
+        self.plain_hits += int((hit & plain_hit).sum())
         self.hits += int(hit.sum())
+        self.damages.append(dealt[hit])
+        self.sprint_damages.append(dealt[hit & sprint_hit])
         self.combo_hits += int((hit & ~got_hit & (self.streak > 0)).sum())
         self.streak = np.where(got_hit | dones, 0, self.streak + hit)
         self.longest = max(self.longest, int(self.streak.max(initial=0)))
 
+    def crit_pct(self) -> float:
+        """The sim doesn't report crits, but a sprint hit never is one."""
+        sprint = np.concatenate(self.sprint_damages or [np.zeros(0)])
+        # Against somebody who never sprints there is nothing to compare with.
+        return 100 * float((np.concatenate(self.damages) > 1.2 * np.median(sprint)).mean()) if sprint.size else 0.0
+
     def summary(self) -> dict:
-        return {"combo_hit_pct": 100 * self.combo_hits / max(self.hits, 1), "longest_combo": self.longest,
-                "sprint_hit_pct": 100 * self.sprint_hits / max(self.hits, 1)}
+        return {"crit_pct": self.crit_pct(), "combo_hit_pct": 100 * self.combo_hits / max(self.hits, 1), "longest_combo": self.longest,
+                "sprint_hit_pct": 100 * self.sprint_hits / max(self.hits, 1),
+                "plain_hit_pct": 100 * self.plain_hits / max(self.hits, 1)}
 
 
 def verdict(stats: dict, limits: dict = LIMITS) -> dict:
@@ -190,8 +228,11 @@ def main() -> int:
         mine = (np.arange(env.num_slots) // team) % 2 == 0
         me, bot = Tracker(int(mine.sum())), Tracker(int((~mine).sum()))
         my_combos, bot_combos = ComboCounter(int(mine.sum())), ComboCounter(int((~mine).sum()))
-        scripted = ScriptedOpponent(SCRIPTED_STYLES if args.style == "all" else (args.style,), STRAFE_HABITS)
         won = lost = drawn = 0
+        styles = SCRIPTED_STYLES if args.style == "all" else (args.style,)
+        style_of = np.arange(env.num_arenas) * team % len(styles)
+        scripted = ScriptedOpponent(styles, STRAFE_HABITS)
+        ended, wins = np.zeros(len(styles)), np.zeros(len(styles))
         obs = env.reset()
         for _ in range(args.ticks):
             actions = np.zeros((env.num_slots, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
@@ -202,11 +243,14 @@ def main() -> int:
             bot.update(obs[~mine], actions[~mine], dones[~mine])
             dealt, taken = info["raw"][:, features.WIRE_DAMAGE_DEALT], info["raw"][:, features.WIRE_DAMAGE_TAKEN]
             # Neither a plain hit nor (falling only) a critical one.
-            sprint_hit = (info["raw"][:, features.WIRE_SWEPT] < 0.5) & (obs[:, 8] > 0.5)
+            plain_hit = info["raw"][:, features.WIRE_SWEPT] > 0.5
+            sprint_hit = ~plain_hit & (obs[:, 29] > 0.5)
             for counter, rows in ((my_combos, mine), (bot_combos, ~mine)):
-                counter.update(dealt[rows], taken[rows], dones[rows], sprint_hit[rows])
+                counter.update(dealt[rows], taken[rows], dones[rows], sprint_hit[rows], plain_hit[rows])
             first = np.arange(env.num_arenas) * 2 * team
             won += int(info["won"][first].sum())
+            np.add.at(ended, style_of, dones[first])
+            np.add.at(wins, style_of, info["won"][first])
             lost += int(info["lost"][first].sum())
             drawn += int((dones[first] & ~info["won"][first] & ~info["lost"][first]).sum())
             obs = next_obs
@@ -218,7 +262,8 @@ def main() -> int:
 
     matches = max(won + lost + drawn, 1)
     stats = {**me.summary(), **my_combos.summary(), "win_pct": 100 * won / matches, "loss_pct": 100 * lost / matches,
-             "draw_pct": 100 * drawn / matches, "matches": won + lost + drawn, "update": ckpt.get("update")}
+             "draw_pct": 100 * drawn / matches, "matches": won + lost + drawn,
+             "win_pct_by_style": {s: round(100 * w / max(n, 1), 1) for s, w, n in zip(styles, wins, ended)}, "update": ckpt.get("update")}
     limits = dict(LIMITS)
     if (ckpt.get("sim_config") or {}).get("kit", "sword") != "sword":
         del limits["use_pct"]  # shield, bow and food need right-click
@@ -236,6 +281,7 @@ def main() -> int:
         note = f"{'>=' if lim[1] else '<='} {lim[0]:g}  {'PASS' if ok[k] else 'FAIL'}" if lim else ""
         print(f"{k:<22}{stats[k]:>9.1f}{ref[k]:>10.1f}   {note}")
     print(f"{'win_pct':<22}{stats['win_pct']:>9.1f}{'':>10}   >= {LIMITS['win_pct'][0]:g}  {'PASS' if ok['win_pct'] else 'FAIL'}")
+    print("won against each style: " + ", ".join(f"{s} {w:.0f}%" for s, w in stats["win_pct_by_style"].items()))
     print("looks human-like" if all(ok.values()) else "does NOT look human-like yet")
     return 0
 
