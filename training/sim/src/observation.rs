@@ -70,6 +70,7 @@ pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation
             eating: s.eating,
             held_ranged: s.held_ranged,
             sneaking: s.sneaking,
+            hurt: s.hurt,
         }
     };
     let fill = |src: &[(f32, usize)], count: usize| -> Vec<OtherPlayer> {

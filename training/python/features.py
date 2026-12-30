@@ -45,7 +45,7 @@ OBS_EFFECT_FLOATS = EFFECT_COUNT
 OBS_SELF_FLOATS = OBS_SELF_SCALARS + OBS_EFFECT_FLOATS
 OBS_INVENTORY_FLOATS = ITEM_COUNT - 1
 OBS_HOTBAR_FLOATS = HOTBAR_SLOTS
-OBS_OTHER_FLOATS = 13
+OBS_OTHER_FLOATS = 14
 OBS_PROJ_FLOATS = 7
 OBS_BLOCKCOL_FLOATS = 4  # [top_rel, water, lava, cobweb]
 OBS_GLOBAL_FLOATS = 3
@@ -122,7 +122,7 @@ def require_current_obs(ckpt: dict, name: str) -> None:
         raise ValueError(
             f"{name} was trained on observation version {version}, but this code uses {WIRE_VERSION} "
             "(see sim/src/protocol.rs) - "
-            + ("convert it with upgrade_checkpoint.py" if version == 10 else "it has to be retrained (--fresh)")
+            + ("convert it with upgrade_checkpoint.py" if version in (10, 11) else "it has to be retrained (--fresh)")
         )
 
 
@@ -161,7 +161,7 @@ def _events_base() -> int:
 
 
 # Mirrors sim/src/protocol.rs::WIRE_VERSION; also stamped into checkpoints.
-WIRE_VERSION = 11
+WIRE_VERSION = 12
 
 WIRE_FLOATS_PER_SLOT = wire_floats_per_slot()
 OBS_DIM = obs_dim()
@@ -228,6 +228,7 @@ def _other_block_row(o: dict) -> list:
         float(o.get("eating", 0.0)),
         float(o.get("held_ranged", 0.0)),
         float(o.get("sneaking", 0.0)),
+        float(o.get("hurt", 0.0)),
     ]
 
 
@@ -410,7 +411,7 @@ def wire_batch_to_obs(raw: np.ndarray) -> np.ndarray:
         out[:, w + 1] = raw[:, r + 1] / c.max_hp
         out[:, w + 2 : w + 8] = raw[:, r + 2 : r + 8]
         out[:, w + 8] = raw[:, r + 8] / c.terrain_max_amplitude
-        out[:, w + 9 : w + 13] = raw[:, r + 9 : r + 13]  # blocking, eating, held_ranged, sneaking
+        out[:, w + 9 : w + 14] = raw[:, r + 9 : r + 14]  # blocking, eating, held_ranged, sneaking, hurt
         w += OBS_OTHER_FLOATS
         r += OBS_OTHER_FLOATS
 

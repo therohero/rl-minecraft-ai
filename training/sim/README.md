@@ -318,7 +318,7 @@ correctly:
     match ended, `randomize_spawns` re-rolls terrain + spawns *in place* -
     the "instant reset" the training loop needs.
 
-## Observation layout (wire row, `WIRE_VERSION 11`)
+## Observation layout (wire row, `WIRE_VERSION 12`)
 
 Horizontal positions and velocities are in the observer's yaw frame: x is
 toward its left, z is straight ahead (before v10 positions were rotated the
@@ -334,8 +334,8 @@ repeat for the nearest `k` (short lists zero-padded; `present` flag first).
 | self_effects | `EFFECT_COUNT` = 9 | `amplifier + 1` while active else 0, per `effects.rs::Effect`: speed, slowness, strength, weakness, regeneration, poison, instant_health, instant_damage, fire_resistance (the two instants never persist ⇒ always 0) |
 | inventory | `ITEM_COUNT-1` = 16 | per-item counts (sword…golden_head, then the 5 splash potions), clamped + normalized |
 | hotbar | `HOTBAR_SLOTS` = 9 | the kit's slot→item id layout |
-| enemies | 13 × `max_observed_enemies` | present, hp+absorption, rel xyz (yaw-rotated), vel xyz, ground_height, blocking, eating, held_ranged, sneaking |
-| teammates | 13 × `max_observed_teammates` | same shape as an enemy block |
+| enemies | 14 × `max_observed_enemies` | present, hp+absorption, rel xyz (yaw-rotated), vel xyz, ground_height, blocking, eating, held_ranged, sneaking, hurt (what is left of their 20-tick damage timer) |
+| teammates | 14 × `max_observed_teammates` | same shape as an enemy block |
 | projectiles | 7 × `max_observed_projectiles` | present, rel xyz, vel xyz |
 | block view | 4 × `block_view_size²` | per column: top_rel (normalized), water, lava, cobweb - row-major, back-left first |
 | globals | 3 | time_left, enemies_alive, teammates_alive |

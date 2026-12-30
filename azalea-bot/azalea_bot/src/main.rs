@@ -446,6 +446,8 @@ struct OtherObs {
     eating: f64,
     held_ranged: f64,
     sneaking: f64,
+    /// Their 20-tick damage timer, like `self_hurt`.
+    hurt: f64,
 }
 
 /// One observed in-flight arrow / bolt (see `ProjectileObs`).
@@ -939,6 +941,9 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
             .mc_id
             .and_then(|id| state.trk.lock().unwrap().mainhand_of(id))
             .map(Item::from_kind);
+        let hurt = p.mc_id.map_or(0.0, |id| {
+            state.trk.lock().unwrap().hurt_of(id, c.hurt_invulnerability_seconds)
+        });
         let held_ranged = matches!(mainhand, Some(Item::Bow) | Some(Item::Crossbow));
         let eating = p.using_item && matches!(mainhand, Some(m) if m.is_food());
         // Sim `blocking` is a raised shield; the live signal is "hand active"
@@ -961,6 +966,7 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
             eating: if eating { 1.0 } else { 0.0 },
             held_ranged: if held_ranged { 1.0 } else { 0.0 },
             sneaking: if p.sneaking { 1.0 } else { 0.0 },
+            hurt,
         }
     };
 

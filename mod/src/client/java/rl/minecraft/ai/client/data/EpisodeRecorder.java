@@ -35,7 +35,7 @@ import java.time.format.DateTimeFormatter;
 public final class EpisodeRecorder implements AutoCloseable {
     private static final Gson GSON = new Gson();
     /** Which observation layout/meaning the logged {@code obs} uses: {@code sim/src/protocol.rs::WIRE_VERSION}. */
-    private static final int WIRE_VERSION = 11;
+    private static final int WIRE_VERSION = 12;
     private static final DateTimeFormatter STAMP =
         DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneId.systemDefault());
 

@@ -193,7 +193,7 @@ def main():
     other_fields = [
         "present (0/1)", "hp+absorption (/max_hp)", "rel_x", "rel_y", "rel_z",
         "vel_x", "vel_y", "vel_z", "ground_height (/terrain_max_amplitude)",
-        "blocking (0..1)", "eating (0/1)", "held_ranged (0/1)", "sneaking (0/1)",
+        "blocking (0..1)", "eating (0/1)", "held_ranged (0/1)", "sneaking (0/1)", "hurt (0..1)",
     ]
     # The `inventory` block: per-item counts for item ids 1..ITEM_COUNT-1
     # (id 0 = empty is not stored), mirroring sim/src/kit.rs::Item order.

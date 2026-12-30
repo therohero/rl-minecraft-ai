@@ -303,12 +303,13 @@ headless `azalea` client only exposes an absolute set-rotation.
      `[top_rel, water, lava, cobweb]` columns for the yaw-rotated
      `block_view_size` x `block_view_size` grid around the bot. An
      other-player block is `{present, hp, rel_x, rel_y, rel_z, vel_x,
-     vel_y, vel_z, ground_height, blocking, eating, held_ranged, sneaking}`;
+     vel_y, vel_z, ground_height, blocking, eating, held_ranged, sneaking,
+     hurt}`;
      `rel_x/y/z` are relative to the bot, rotated into its own yaw frame -
      `rel_x` toward its left, `rel_z` straight ahead - and so are `vel_x/z`
      and `self_vel_x/z` (see `training/sim/src/observation.rs`). The
      server refuses a model exported for another `wire_version`: convert a
-     version 10 checkpoint with `training/python/upgrade_checkpoint.py` and
+     version 10 or 11 checkpoint with `training/python/upgrade_checkpoint.py` and
      export it again, retrain older ones. `ground_height` is
      the top of the highest full block under that player minus the one under the
      bot, and `top_rel` the same per column minus the bot's own y, divided by
@@ -364,7 +365,7 @@ POST /act
       "rel_x": 1.1, "rel_y": 0.0, "rel_z": 2.4,
       "vel_x": -0.5, "vel_y": 0.0, "vel_z": 0.2,
       "ground_height": 0.0, "blocking": 1.0, "eating": 0.0,
-      "held_ranged": 0.0, "sneaking": 0.0 }
+      "held_ranged": 0.0, "sneaking": 0.0, "hurt": 0.0 }
   ],
   "teammates": [],
   "projectiles": [],
@@ -419,8 +420,8 @@ The `azalea_bot` reference client fills all of this from live game state -
 real inventory / hotbar / arrow counts, real nearby arrows, a real block
 view scanned from the loaded world, the real block-top height under and
 around the bot's feet (`self_slope_forward` / `self_slope_right`), real `self_food` (hunger bar) and `self_sneaking`
-(crouch state), best-effort enemy HP, each nearby player's `sneaking` bit
-and (from `SetEquipment`) their main-hand item, so `blocking` / `eating` /
+(crouch state), best-effort enemy HP, each nearby player's `sneaking` bit,
+their `hurt` timer (20 ticks from each `DamageEvent` packet), and (from `SetEquipment`) their main-hand item, so `blocking` / `eating` /
 `held_ranged` are real rather than a bare "hand active" bit. The
 `enemies` / `teammates` split follows `SetPlayerTeam`; with no scoreboard
 teams in play everyone is an enemy, as before.

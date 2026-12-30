@@ -264,8 +264,8 @@ built. It is defined in four files that have to stay in lockstep:
 
 `sim/src/protocol.rs::WIRE_VERSION` is bumped on any incompatible layout or
 meaning change (v10 fixed a mirrored enemy direction, so older checkpoints need
-retraining; v11 added `self_sprint_ready`, and `training/python/upgrade_checkpoint.py
-old.pt new.pt` converts a v10 checkpoint). Other versions are refused. `features.py` and the mod's
+retraining; v11 added `self_sprint_ready` and v12 other players' `hurt` timer, and
+`training/python/upgrade_checkpoint.py old.pt new.pt` converts a v10 or v11 checkpoint). Other versions are refused. `features.py` and the mod's
 `EpisodeRecorder.java` carry the same number; the sim drops datagrams whose
 version doesn't match. The `Hello` handshake sends every
 normalization constant and the full resolved `SimConfig`, so the Python

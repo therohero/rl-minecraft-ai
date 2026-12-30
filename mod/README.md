@@ -376,7 +376,7 @@ format changes. A live server has no equivalent for some sim-only fields:
 - Other players' velocity is how far they moved last tick, with the sim's
   friction applied - servers only send real velocity on knockback.
   `self_vel_y` is shifted by one gravity step, because the sim reports the speed of the last move.
-- `self_hurt` counts the 20-tick invulnerability window, not the 10-tick red flash.
+- `self_hurt` and other players' `hurt` count the 20-tick invulnerability window, not the 10-tick red flash.
 
 Everything else is read straight off live client state, including
 `self_shield_disabled` (the real item-cooldown manager), `self_mining`

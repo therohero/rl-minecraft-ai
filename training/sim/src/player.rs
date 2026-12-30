@@ -32,7 +32,7 @@ pub(crate) struct PublicSnapshot {
     /// raycasts against this stale box, not the target's current one.
     pub height: f32,
     pub hp: f32,
-    /// `hurt_fraction`, which only the player themselves gets to see.
+    /// `hurt_fraction`: the server tells every client about a full hit.
     pub hurt: f32,
     pub absorption: f32,
     /// 1.0 = shield actively blocking, else the raise fraction.

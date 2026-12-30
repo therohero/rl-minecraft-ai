@@ -115,7 +115,7 @@ impl From<[f32; 10]> for Action {
 /// v11: `self_sprint_ready` - whether a charged hit now would be a sprint hit.
 ///     A policy couldn't tell before, so it couldn't time its W-taps.
 ///     `python/upgrade_checkpoint.py` converts a v10 checkpoint.
-pub const WIRE_VERSION: u8 = 11;
+pub const WIRE_VERSION: u8 = 12;
 
 pub const MSG_HELLO_REQ: u8 = 1;
 pub const MSG_HELLO_RESP: u8 = 2;
@@ -137,7 +137,7 @@ pub const OBS_INVENTORY_FLOATS: usize = ITEM_COUNT - 1;
 /// The `Item` id sitting in each physical hotbar slot.
 pub const OBS_HOTBAR_FLOATS: usize = HOTBAR_SLOTS;
 /// Floats in one enemy / teammate block.
-pub const OBS_OTHER_FLOATS: usize = 13;
+pub const OBS_OTHER_FLOATS: usize = 14;
 /// Floats in one in-flight projectile block.
 pub const OBS_PROJ_FLOATS: usize = 7;
 /// Floats in one block-grid column: `[top_rel_height, water, lava, cobweb]`.
@@ -200,6 +200,9 @@ pub struct OtherPlayer {
     pub held_ranged: f32,
     /// 1.0 if this player is crouched (shorter hitbox, edge-guarding).
     pub sneaking: f32,
+    /// What is left of their 20-tick damage timer, 0..1 like `self_hurt`: a hit
+    /// that isn't stronger than the last does nothing while it is above 0.5.
+    pub hurt: f32,
 }
 
 /// One observed in-flight arrow / bolt, observer-relative.
@@ -366,6 +369,7 @@ impl Observation {
                 o.eating,
                 o.held_ranged,
                 o.sneaking,
+                o.hurt,
             ]);
         }
         debug_assert_eq!(self.projectiles.len(), cfg().max_observed_projectiles);

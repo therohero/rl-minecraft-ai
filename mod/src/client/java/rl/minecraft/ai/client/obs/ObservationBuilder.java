@@ -250,6 +250,7 @@ public final class ObservationBuilder {
         r.addProperty("eating", using && main.isFood() ? 1.0 : 0.0);
         r.addProperty("held_ranged", main.isRanged() ? 1.0 : 0.0);
         r.addProperty("sneaking", p.isShiftKeyDown() ? 1.0 : 0.0);
+        r.addProperty("hurt", clamp01(p.damageCooldownTime / HURT_WINDOW_TICKS));
         return r;
     }
 

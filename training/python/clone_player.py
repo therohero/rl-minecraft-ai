@@ -98,7 +98,7 @@ def samples(path: str, player: str) -> tuple[np.ndarray, np.ndarray]:
     `[move_x, move_z, yaw_delta, pitch_delta, jump, attack, sprint, use_item,
     sneak]`, with keys as -1 / 0 / 1 and turns in radians."""
     states, swings, hits = read_recording(path)
-    hurt = _hurt_by_tick(hits[player])
+    hurt = {name: _hurt_by_tick(ticks) for name, ticks in hits.items()}
     rows, actions = [], []
     for t in sorted(states):
         # Seen at the end of tick t, answered in tick t + 1; t - 1 gives the velocities.
@@ -120,13 +120,14 @@ def samples(path: str, player: str) -> tuple[np.ndarray, np.ndarray]:
         rows.append(features.observation_to_row({
             "self_hp": me["hp"], "self_vel_x": rot(vel)[0], "self_vel_y": vel[1], "self_vel_z": rot(vel)[1],
             "self_yaw": me["yaw"], "self_pitch": me["pitch"], "self_on_ground": me["ground"],
-            "self_attack_cooldown": me["charge"], "self_hurt": hurt.get(t, 0.0),
+            "self_attack_cooldown": me["charge"], "self_hurt": hurt.get(player, {}).get(t, 0.0),
             "self_sprint_ready": float(me["sprinting"]),
             "self_dist_from_center": 0.5, "time_left": 0.0,
             "enemies": [{
                 "hp": enemy["hp"] + enemy["absorption"],
                 "rel_x": rot(rel)[0], "rel_y": rel[1], "rel_z": rot(rel)[1],
                 "vel_x": rot(enemy_vel)[0], "vel_y": enemy_vel[1], "vel_z": rot(enemy_vel)[1],
+                "hurt": hurt.get(others[0], {}).get(t, 0.0),
             }],
         }))
         keys = after[player]["keys"]

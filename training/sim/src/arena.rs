@@ -2037,4 +2037,16 @@ mod tests {
             assert!((got - share).abs() < 0.02, "{from} to {to} ms: {got}");
         }
     }
+
+    #[test]
+    fn a_hit_starts_the_damage_timer_the_attacker_sees() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        a.players[0].time_since_last_attack = FULLY_CHARGED;
+        let seen: Vec<f32> = (0..12)
+            .map(|k| a.step(&[if k == 0 { attack_action() } else { noop() }, noop()])[0].enemies[0].hurt)
+            .collect();
+        assert_eq!(seen[0], 1.0);
+        assert!((seen[10] - 0.5).abs() < 1e-5, "{seen:?}");
+        assert!(seen.windows(2).all(|w| w[1] < w[0]), "{seen:?}");
+    }
 }

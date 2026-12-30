@@ -47,7 +47,7 @@ def _self_dict_from_raw(raw):
 
 _OTHER_KEYS = [
     "present", "hp", "rel_x", "rel_y", "rel_z", "vel_x", "vel_y", "vel_z",
-    "ground_height", "blocking", "eating", "held_ranged", "sneaking",
+    "ground_height", "blocking", "eating", "held_ranged", "sneaking", "hurt",
 ]
 _PROJ_KEYS = ["present", "rel_x", "rel_y", "rel_z", "vel_x", "vel_y", "vel_z"]
 _COL_KEYS = ["top_rel", "water", "lava", "cobweb"]
