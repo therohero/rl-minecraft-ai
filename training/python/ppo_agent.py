@@ -391,10 +391,14 @@ def explore_loss(model: ActorCritic, obs: torch.Tensor, chance: float) -> torch.
     `chance` is not enough there: a jump was worth +0.5 and still stayed at 2%, so there
     it is tried at least `_CLIMB_CHANCE` of the time. Zero once the chances are high enough."""
     limit = math.log(chance / (1.0 - chance))
-    climb = math.log(_CLIMB_CHANCE / (1.0 - _CLIMB_CHANCE))
-    jump_limit = torch.where(_below_a_step(obs), max(climb, limit), limit)
+    climb_limit = math.log(_CLIMB_CHANCE / (1.0 - _CLIMB_CHANCE))
     buttons = model(obs)[2]
-    return (F.relu(jump_limit - buttons[:, _JUMP]).pow(2) + F.relu(limit + buttons[:, _SPRINT]).pow(2)).mean()
+    jump = buttons[:, _JUMP]
+    everywhere = (F.relu(limit - jump).pow(2) + F.relu(limit + buttons[:, _SPRINT]).pow(2)).mean()
+    # Averaged over the ticks below a step only: among all of them it would be nothing.
+    below = _below_a_step(obs)
+    climb = (F.relu(climb_limit - jump).pow(2) * below).sum() / below.sum().clamp(min=1)
+    return everywhere + climb
 
 
 # Far above what the reward pulls at an action with a chance of 1%.

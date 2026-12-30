@@ -334,3 +334,6 @@ def test_a_player_below_a_step_tries_to_jump_more_often():
         model.binary_logits.weight.zero_()
         model.binary_logits.bias[:] = torch.tensor([-2.0, 0.0, 0.0, 0.0, 0.0])  # jumps 12% of the time
         assert [explore_loss(model, row[None], 0.03).item() > 0 for row in obs] == [False, True, False, False]
+        alone = explore_loss(model, obs[1:2], 0.03)
+        among_many = explore_loss(model, torch.cat([obs[1:2], obs[:1].expand(999, -1)]), 0.03)
+        torch.testing.assert_close(alone, among_many)  # being rare doesn't weaken it
