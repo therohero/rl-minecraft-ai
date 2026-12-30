@@ -704,6 +704,13 @@ def main():
         help="(sim default 0 = off) extra reward per critical hit that did its full damage.",
     )
     parser.add_argument(
+        "--explore-chance",
+        type=float,
+        default=0.0,
+        help="keep the chance to jump, and to let go of sprint, at least this high per tick, so the policy "
+        "can learn when they help although they usually don't, e.g. 0.01 (default 0 = off; not with --lstm).",
+    )
+    parser.add_argument(
         "--mirror-coef",
         type=float,
         default=0.0,
@@ -1385,6 +1392,7 @@ def main():
                     max_grad_norm=args.max_grad_norm,
                     sample_mask=iter_mask_t,
                     mirror_coef=args.mirror_coef,
+                    explore_chance=args.explore_chance,
                     style=style,
                     style_coef=args.style_coef,
                 )

@@ -311,7 +311,8 @@ def main() -> int:
             "--reward-turn-jerk-penalty", "0.02", "--reward-aim-error-penalty", "0.03",
             "--reward-swing-waste-penalty", "0.04", "--reward-fidget-penalty", "0.05",
             "--reward-combo-bonus", "0.3", "--reward-crit-bonus", "0.2", "--reward-jump-penalty", "0.07",
-            "--reward-strafe-bias-penalty", "0.06", "--attack-reach", "2.65", "--mirror-coef", "0.5"])
+            "--reward-strafe-bias-penalty", "0.06", "--attack-reach", "2.65", "--mirror-coef", "0.5",
+            "--explore-chance", "0.01"])
         _require(_last_update_in_log(shp) == 4, f"shaping run stopped early: {_last_update_in_log(shp)}", shp)
         _require('"approach_per_block":0.05' in shp and '"aim_bonus":0.05' in shp
                  and '"draw_penalty":2.0' in shp and '"turn_penalty":0.05' in shp

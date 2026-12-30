@@ -425,6 +425,10 @@ five strafe habits (their own, always right, always left, the same way as the en
 or the opposite way). The styles the policy still loses to come up most;
 the training log shows the win rate against each.
 
+`--explore-chance 0.01` keeps the policy trying to jump and to let go of sprint in 1%
+of the ticks. Both usually cost a little and are only sometimes needed (a block in the way,
+a crit), so without it the policy stops doing them before it learns when they help.
+
 Seven more flags, also off by default, push toward human-looking behaviour:
 `--reward-turn-penalty` (per radian the crosshair moves, so spinning costs),
 `--reward-turn-jerk-penalty` (per radian the turn rate changes, so shaking

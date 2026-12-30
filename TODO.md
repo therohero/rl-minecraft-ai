@@ -39,7 +39,10 @@ commit that finishes it.
   only sprint hits and crits (`--reward-sweep-penalty`; 46% of sword-v1's hits were neither).
   At update 6600 practically all its hits were sprint hits (under 1% crits), because the jump penalty had
   taught it never to jump: it lost to the "basic" bot (27%) and drew 5-7% of its matches against a standing
-  enemy, stuck below a block. It now trains with `--reward-crit-bonus` and a smaller jump penalty. Goals:
+  enemy, stuck below a block. Rewards alone didn't bring jumping back: a jump
+  is worth +0.47 when stuck and -0.08 otherwise, and the many normal ticks pushed its chance to zero
+  everywhere, so it now trains with `--explore-chance`. `--reward-crit-bonus` is only meant to get it
+  started: once it can crit, train on without it and the combo bonus and compare. Goals:
   idle and crit 100% (unrounded: not one match lost or drawn), select 95%, punish 85%, combo 75%, basic 75%, without jumping all the time.
 - [ ] **Measure sword-v1.1 at 50, 100 and 200 ms ping live.** The sim now has late
   attacks and knockback, pings up to 200 ms and lag spikes, but live it was only ever

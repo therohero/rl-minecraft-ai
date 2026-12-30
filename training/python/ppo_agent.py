@@ -367,6 +367,26 @@ def style_loss(model: ActorCritic, style: ActorCritic, obs: torch.Tensor) -> tor
     return (moves.pow(2).sum(-1) + presses.pow(2).sum(-1)).mean()
 
 
+# Buttons in the action's order: jump, attack, sprint, use, sneak.
+_JUMP, _SPRINT = 0, 2
+
+
+def explore_loss(model: ActorCritic, obs: torch.Tensor, chance: float) -> torch.Tensor:
+    """Keeps trying to jump, and to let go of sprint, in at least `chance` of the ticks.
+
+    Both are bad in most ticks but decide some: only a jump gets over a block and
+    only a hit without sprint is a crit. The many bad ticks push them to a chance of
+    zero everywhere before the policy can tell the few good ones apart, and an
+    action it never tries it can't learn. Zero once the chances are high enough."""
+    limit = math.log(chance / (1.0 - chance))
+    buttons = model(obs)[2]
+    return (F.relu(limit - buttons[:, _JUMP]).pow(2) + F.relu(limit + buttons[:, _SPRINT]).pow(2)).mean()
+
+
+# Far above what the reward pulls at an action with a chance of 1%.
+_EXPLORE_COEF = 0.02
+
+
 def ppo_update(
     model: ActorCritic,
     optimizer: torch.optim.Optimizer,
@@ -383,10 +403,12 @@ def ppo_update(
     mirror_coef: float = 0.0,
     style: ActorCritic | None = None,
     style_coef: float = 0.0,
+    explore_chance: float = 0.0,
 ):
     """`mirror_coef`: weight of `mirror_loss` (MLP policy only).
     `style`, `style_coef`: the policy to stay close to and the weight of
     `style_loss` (MLP policy only).
+    `explore_chance`: see `explore_loss`, 0 = off (MLP policy only).
 
     `sample_mask`: optional bool `[num_slots]` - when given, only slots
     marked `True` (the learner-controlled ones) contribute to the update.
@@ -394,8 +416,8 @@ def ppo_update(
     transitions drive the sim) but must not train the policy toward imitating
     a frozen snapshot or the scripted bot."""
     if getattr(buffer, "lstm_hidden", 0) > 0:
-        if mirror_coef or style is not None:
-            raise ValueError("mirror_coef and style are not supported with an LSTM policy")
+        if mirror_coef or explore_chance or style is not None:
+            raise ValueError("mirror_coef, explore_chance and style are not supported with an LSTM policy")
         return _ppo_update_recurrent(
             model, optimizer, buffer, advantages, returns,
             epochs=epochs, minibatch_size=minibatch_size, clip_ratio=clip_ratio,
@@ -454,6 +476,8 @@ def ppo_update(
                 loss = loss + mirror_coef * mirror_loss(model, obs[idx])
             if style is not None:
                 loss = loss + style_coef * style_loss(model, style, obs[idx])
+            if explore_chance:
+                loss = loss + _EXPLORE_COEF * explore_loss(model, obs[idx], explore_chance)
 
             optimizer.zero_grad()
             loss.backward()

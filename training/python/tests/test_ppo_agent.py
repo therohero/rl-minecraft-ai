@@ -7,7 +7,15 @@ import torch
 import features
 from features import BINARY_ACTION_DIM, CONTINUOUS_ACTION_DIM, HOTBAR_ACTION_DIM
 from opponents import enemy0_offset
-from ppo_agent import ActorCritic, PolicyStack, RolloutBuffer, mirror_loss, sample_actions, style_loss
+from ppo_agent import (
+    ActorCritic,
+    PolicyStack,
+    RolloutBuffer,
+    explore_loss,
+    mirror_loss,
+    sample_actions,
+    style_loss,
+)
 
 
 CPU = torch.device("cpu")
@@ -291,3 +299,22 @@ def test_sampled_actions_follow_the_policy():
     assert abs(out["binary_action"].mean() - torch.sigmoid(torch.tensor(1.0))) < 0.01
     share = torch.bincount(out["slot_action"], minlength=3) / n
     torch.testing.assert_close(share, torch.softmax(slots[0], 0), atol=0.01, rtol=0.0)
+
+
+def test_explore_loss_brings_a_lost_jump_back_and_leaves_the_rest_alone():
+    torch.manual_seed(0)
+    model = ActorCritic(obs_dim=6, hidden_size=16, num_layers=1)
+    with torch.no_grad():
+        model.binary_logits.weight.zero_()
+        model.binary_logits.bias[:] = torch.tensor([-9.0, -9.0, 9.0, -9.0, -9.0])
+    obs, opt = torch.randn(64, 6), torch.optim.SGD([model.binary_logits.bias], lr=0.2)
+    for _ in range(300):
+        opt.zero_grad()
+        explore_loss(model, obs, 0.01).backward()
+        opt.step()
+    jump, attack, sprint, *_ = torch.sigmoid(model(obs)[2]).mean(0).tolist()
+    assert 0.008 < jump < 0.02 and 0.98 < sprint < 0.992
+    assert attack < 0.001, "only jump and sprint are kept alive"
+    with torch.no_grad():
+        model.binary_logits.bias[0], model.binary_logits.bias[2] = 2.0, 0.0
+        assert explore_loss(model, obs, 0.01) == 0.0, "nothing to do above the floor"
