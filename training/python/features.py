@@ -22,7 +22,7 @@ CONTINUOUS_ACTION_DIM = 4
 # Binary actions: jump, attack, sprint, use_item, sneak
 BINARY_ACTION_DIM = 5
 # Item types (must match kit.rs) - width of the `inventory` observation block.
-ITEM_COUNT = 32
+ITEM_COUNT = 34
 # Status-effect types (must match effects.rs::EFFECT_COUNT) - width of the
 # `self_effects` observation block.
 EFFECT_COUNT = 10
@@ -40,7 +40,7 @@ ACTION_FLOATS_PER_SLOT = 10
 # v11 adds self_sprint_ready after self_mining. v9 adds the `self_effects` block (one float per effects.rs::Effect,
 # amplifier + 1 while active, else 0) right after self_mining, and widens the
 # `inventory` block by the 5 new splash-potion items. v8 added self_mining.
-OBS_SELF_SCALARS = 36  # the fixed self scalars before the effects block
+OBS_SELF_SCALARS = 37  # the fixed self scalars before the effects block
 OBS_EFFECT_FLOATS = EFFECT_COUNT
 OBS_SELF_FLOATS = OBS_SELF_SCALARS + OBS_EFFECT_FLOATS
 OBS_INVENTORY_FLOATS = ITEM_COUNT - 1
@@ -369,6 +369,7 @@ def observation_to_row(obs: dict) -> list:
         obs.get("self_crossbow_loaded", 0.0),
         obs.get("self_elytra", 0.0),
         obs.get("self_gliding", 0.0),
+        obs.get("self_head_cooldown", 0.0),
     ]
     row += _effects_row(obs.get("self_effects"))
     row += _inventory_row(obs.get("inventory"))
@@ -436,7 +437,7 @@ def wire_batch_to_obs(raw: np.ndarray) -> np.ndarray:
     out[:, 29] = raw[:, 27]  # self_sprint_ready
     out[:, 30] = raw[:, 28] / _ITEM_NORM  # self_offhand
     out[:, 31] = raw[:, 29] / _FALL_NORM  # self_fall_distance
-    out[:, 32:38] = raw[:, 30:36]  # cooldowns, spear, crossbow, elytra, gliding
+    out[:, 32:39] = raw[:, 30:37]  # cooldowns, spear, crossbow, elytra, gliding, head cooldown
     w = OBS_SELF_SCALARS + 2
     # self_effects block: passes through, normalized.
     out[:, w : w + OBS_EFFECT_FLOATS] = (
@@ -457,7 +458,7 @@ def wire_batch_to_obs(raw: np.ndarray) -> np.ndarray:
     w += OBS_HOTBAR_FLOATS
     r += OBS_HOTBAR_FLOATS
 
-    # the held item again, one-hot: 32 ids on one scalar are hard to tell apart
+    # the held item again, one-hot: 34 ids on one scalar are hard to tell apart
     out[:, w : w + ITEM_COUNT] = np.rint(raw[:, 15:16]) == np.arange(ITEM_COUNT)
     w += ITEM_COUNT
 

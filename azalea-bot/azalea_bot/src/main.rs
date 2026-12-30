@@ -120,11 +120,12 @@ use azalea::BlockPos;
 use azalea::block::BlockState;
 use azalea::block::fluid_state::FluidKind;
 use azalea::entity::metadata::{
-    AbstractArrow, AbstractEntityShiftKeyDown, AbstractLivingUsingItem, Health, OnFire,
-    Player as PlayerMarker, PlayerAbsorption,
+    AbstractArrow, AbstractEntityShiftKeyDown, AbstractLivingUsingItem, EndCrystal, EnderPearl, FallFlying, Health, OnFire,
+    Player as PlayerMarker, PlayerAbsorption, SplashPotion, WindCharge,
 };
 use azalea::entity::{LocalEntity, Position};
-use azalea::registry::item::components::PotionContents;
+use azalea::registry::data::Enchantment;
+use azalea::registry::item::components::{ChargedProjectiles, Enchantments, PotionContents};
 use azalea::inventory::operations::SwapClick;
 use azalea::registry::item::ItemStackData;
 use azalea::core::game_type::GameMode;
@@ -151,7 +152,7 @@ use tracker::{Relation, Tracker};
 const HOTBAR_SLOTS: usize = 9;
 /// Width of the `inventory` observation block - all `kit::Item`s except
 /// `Empty` (`sim/src/kit.rs::ITEM_COUNT - 1`).
-const INVENTORY_ITEMS: usize = 16;
+const INVENTORY_ITEMS: usize = 33;
 
 /// Sim/normalisation constants the observation build needs. Defaults mirror
 /// `SimConfig::default()`; the real values for the loaded policy are fetched
@@ -168,6 +169,7 @@ struct Consts {
     max_observed_enemies: usize,
     max_observed_teammates: usize,
     max_observed_projectiles: usize,
+    max_observed_crystals: usize,
     /// Combat-timing constants the bot needs to normalise the observation
     /// fields it now derives itself (see `mod tracker`), mirroring
     /// `sim/src/config.rs::CombatConfig`. Fetched from `spec.json`'s
@@ -225,6 +227,7 @@ impl Default for Consts {
             max_observed_enemies: 3,
             max_observed_teammates: 2,
             max_observed_projectiles: 2,
+            max_observed_crystals: 0,
             bow_max_draw_seconds: 1.0,
             axe_shield_disable_seconds: 5.0,
             swap_lockout_seconds: 0.05,
@@ -250,6 +253,8 @@ struct Spec {
     max_observed_teammates: Option<usize>,
     #[serde(default)]
     max_observed_projectiles: Option<usize>,
+    #[serde(default)]
+    max_observed_crystals: Option<usize>,
     #[serde(default)]
     block_view_size: Option<usize>,
     #[serde(default)]
@@ -301,6 +306,7 @@ impl Spec {
             max_observed_projectiles: self
                 .max_observed_projectiles
                 .unwrap_or(d.max_observed_projectiles),
+            max_observed_crystals: self.max_observed_crystals.unwrap_or(d.max_observed_crystals),
             bow_max_draw_seconds: cc.bow_max_draw_seconds.unwrap_or(d.bow_max_draw_seconds),
             axe_shield_disable_seconds: cc
                 .axe_shield_disable_seconds
@@ -451,6 +457,13 @@ struct OtherObs {
     sneaking: f64,
     /// Their 20-tick damage timer, like `self_hurt`.
     hurt: f64,
+    held_mace: f64,
+    held_spear: f64,
+    /// Crystals, obsidian, anchors or glowstone in hand.
+    held_explosive: f64,
+    /// A totem in either hand.
+    totem: f64,
+    gliding: f64,
 }
 
 /// One observed in-flight arrow / bolt (see `ProjectileObs`).
@@ -463,9 +476,19 @@ struct ProjectileObs {
     vel_x: f64,
     vel_y: f64,
     vel_z: f64,
+    /// 1 arrow, 2 splash potion, 3 ender pearl, 4 wind charge.
+    kind: f64,
 }
 
-/// One yaw-rotated block-grid column: `[top_rel, water, lava, cobweb]`,
+#[derive(Debug, Default, Clone, Serialize)]
+struct CrystalObs {
+    present: bool,
+    rel_x: f64,
+    rel_y: f64,
+    rel_z: f64,
+}
+
+/// One yaw-rotated block-grid column: `[top_rel, water, lava, cobweb, obsidian, anchor]`,
 /// matching `sim/src/protocol.rs::BlockColumnObs`. `top_rel` is already
 /// normalised by `terrain_max_amplitude` (features.py passes it through).
 #[derive(Debug, Default, Clone, Serialize)]
@@ -474,6 +497,10 @@ struct BlockColumnObs {
     water: f64,
     lava: f64,
     cobweb: f64,
+    /// 1 if the top block is obsidian.
+    obsidian: f64,
+    /// (charge + 1) / 5 if the top block is a respawn anchor.
+    anchor: f64,
 }
 
 /// Mirrors the fields python/features.py::observation_to_row expects (the
@@ -528,8 +555,19 @@ pub(crate) struct Observation {
     /// 1 while the server counts us as sprinting (its speed bonus is on us), so a
     /// charged hit has sprint knockback; 0 after such a hit until the next W-tap.
     self_sprint_ready: f64,
+    /// The `kit::Item` id in the off-hand.
+    self_offhand: f64,
+    /// Blocks fallen so far.
+    self_fall_distance: f64,
+    /// Item cooldowns left, 0..1.
+    self_pearl_cooldown: f64,
+    self_wind_cooldown: f64,
+    self_crossbow_loaded: f64,
+    self_elytra: f64,
+    self_gliding: f64,
+    self_head_cooldown: f64,
     /// One float per `effects::Effect` (Speed, Slowness, Strength, Weakness,
-    /// Regeneration, Poison, InstantHealth, InstantDamage, FireResistance):
+    /// Regeneration, Poison, InstantHealth, InstantDamage, FireResistance, SlowFalling):
     /// `amplifier + 1` while active, else 0. The two instant effects never
     /// persist so they're always 0.
     self_effects: Vec<f64>,
@@ -542,6 +580,8 @@ pub(crate) struct Observation {
     enemies: Vec<OtherObs>,
     teammates: Vec<OtherObs>,
     projectiles: Vec<ProjectileObs>,
+    /// The nearest end crystals.
+    crystals: Vec<CrystalObs>,
     block_view: Vec<BlockColumnObs>,
     time_left: f64,
     enemies_alive: f64,
@@ -952,6 +992,11 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
         let hurt = p.mc_id.map_or(0.0, |id| {
             state.trk.lock().unwrap().hurt_of(id, c.hurt_invulnerability_seconds)
         });
+        let offhand = p
+            .mc_id
+            .and_then(|id| state.trk.lock().unwrap().offhand_of(id))
+            .map(Item::from_kind);
+        let is = |items: &[Item]| if mainhand.is_some_and(|m| items.contains(&m)) { 1.0 } else { 0.0 };
         let held_ranged = matches!(mainhand, Some(Item::Bow) | Some(Item::Crossbow));
         let eating = p.using_item && matches!(mainhand, Some(m) if m.is_food());
         // Sim `blocking` is a raised shield; the live signal is "hand active"
@@ -975,6 +1020,11 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
             held_ranged: if held_ranged { 1.0 } else { 0.0 },
             sneaking: if p.sneaking { 1.0 } else { 0.0 },
             hurt,
+            held_mace: is(&[Item::Mace, Item::BreachMace]),
+            held_spear: is(&[Item::Spear]),
+            held_explosive: is(&[Item::EndCrystal, Item::Obsidian, Item::RespawnAnchor, Item::Glowstone]),
+            totem: is(&[Item::Totem]).max(if offhand == Some(Item::Totem) { 1.0 } else { 0.0 }),
+            gliding: if p.gliding { 1.0 } else { 0.0 },
         }
     };
 
@@ -1005,20 +1055,25 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
     enemies.resize_with(c.max_observed_enemies, OtherObs::default);
     teammates.resize_with(c.max_observed_teammates, OtherObs::default);
 
-    let projectiles = nearest_arrows(bot, self_pos, &rot, c.max_observed_projectiles);
+    let projectiles = nearest_projectiles(bot, self_pos, &rot, c.max_observed_projectiles);
     let block_view = block_column_view(bot, self_pos, self_yaw, c.block_view_size, c.terrain_max_amplitude);
 
     // The four fields the 26.4.1 protocol doesn't hand a client directly,
     // reconstructed by `mod tracker` (packets + the bot's own inputs).
-    let (t_hurt, t_shield_disabled, t_bow_draw, t_swap_lockout) = {
+    let (t_hurt, t_shield_disabled, t_bow_draw, t_swap_lockout, t_pearl, t_wind, t_head) = {
         let trk = state.trk.lock().unwrap();
         (
             trk.self_hurt(c.hurt_invulnerability_seconds),
             trk.self_shield_disabled(c.axe_shield_disable_seconds),
             trk.self_bow_draw(c.bow_max_draw_seconds),
             trk.self_swap_lockout(c.swap_lockout_seconds),
+            trk.cooldown_left("minecraft:ender_pearl"),
+            trk.cooldown_left("minecraft:wind_charge"),
+            trk.cooldown_left("minecraft:player_head"),
         )
     };
+
+    let worn = read_worn(bot);
 
     // Looked up first: it takes the same lock the tab list below holds.
     let my_uuid = bot.uuid();
@@ -1064,12 +1119,21 @@ fn build_observation(bot: &Client, state: &State) -> Option<Observation> {
         self_swap_lockout: t_swap_lockout,
         self_mining: own_component::<MineProgress>(bot).map(|p| p.0 as f64).unwrap_or(0.0),
         self_sprint_ready: if sprint_ready(bot) { 1.0 } else { 0.0 },
+        self_offhand: worn.offhand.id() as f64,
+        self_fall_distance: self_physics.fall_distance.max(0.0),
+        self_pearl_cooldown: t_pearl,
+        self_wind_cooldown: t_wind,
+        self_head_cooldown: t_head,
+        self_crossbow_loaded: if worn.crossbow_loaded { 1.0 } else { 0.0 },
+        self_elytra: if worn.elytra { 1.0 } else { 0.0 },
+        self_gliding: if own_component::<FallFlying>(bot).is_some_and(|f| f.0) { 1.0 } else { 0.0 },
         self_effects: read_effects(bot),
         inventory,
         hotbar,
         enemies,
         teammates,
         projectiles,
+        crystals: nearest_crystals(bot, self_pos, &rot, c.max_observed_crystals),
         block_view,
         time_left: c.match_time_seconds,
         enemies_alive,
@@ -1099,29 +1163,67 @@ enum Item {
     SplashPoison = 14,
     SplashSpeed = 15,
     SplashStrength = 16,
+    SplashFireResistance = 17,
+    Mace = 18,
+    BreachMace = 19,
+    Spear = 20,
+    WindCharge = 21,
+    EnderPearl = 22,
+    Totem = 23,
+    EndCrystal = 24,
+    Obsidian = 25,
+    RespawnAnchor = 26,
+    Glowstone = 27,
+    Steak = 28,
+    Shield = 29,
+    Elytra = 30,
+    FireworkRocket = 31,
+    /// A sword with Knockback.
+    KnockbackSword = 32,
+    SplashRegeneration = 33,
 }
+
+/// Every item in id order, the inverse of `Item::id`.
+const ITEMS: [Item; INVENTORY_ITEMS + 1] = [
+    Item::Empty,
+    Item::Sword,
+    Item::Axe,
+    Item::Pickaxe,
+    Item::Bow,
+    Item::Crossbow,
+    Item::Planks,
+    Item::Cobweb,
+    Item::WaterBucket,
+    Item::LavaBucket,
+    Item::GoldenApple,
+    Item::GoldenHead,
+    Item::SplashHealing,
+    Item::SplashHarming,
+    Item::SplashPoison,
+    Item::SplashSpeed,
+    Item::SplashStrength,
+    Item::SplashFireResistance,
+    Item::Mace,
+    Item::BreachMace,
+    Item::Spear,
+    Item::WindCharge,
+    Item::EnderPearl,
+    Item::Totem,
+    Item::EndCrystal,
+    Item::Obsidian,
+    Item::RespawnAnchor,
+    Item::Glowstone,
+    Item::Steak,
+    Item::Shield,
+    Item::Elytra,
+    Item::FireworkRocket,
+    Item::KnockbackSword,
+    Item::SplashRegeneration,
+];
 
 impl Item {
     fn from_id(id: usize) -> Item {
-        match id {
-            1 => Item::Sword,
-            2 => Item::Axe,
-            3 => Item::Pickaxe,
-            4 => Item::Bow,
-            5 => Item::Crossbow,
-            6 => Item::Planks,
-            7 => Item::Cobweb,
-            8 => Item::WaterBucket,
-            9 => Item::LavaBucket,
-            10 => Item::GoldenApple,
-            11 => Item::GoldenHead,
-            12 => Item::SplashHealing,
-            13 => Item::SplashHarming,
-            14 => Item::SplashPoison,
-            15 => Item::SplashSpeed,
-            16 => Item::SplashStrength,
-            _ => Item::Empty,
-        }
+        ITEMS.get(id).copied().unwrap_or(Item::Empty)
     }
 
     /// Maps a live Minecraft item to the training kit's item id, or `Empty`
@@ -1162,20 +1264,48 @@ impl Item {
             ItemKind::WaterBucket => Item::WaterBucket,
             ItemKind::LavaBucket => Item::LavaBucket,
             ItemKind::GoldenApple => Item::GoldenApple,
-            ItemKind::EnchantedGoldenApple => Item::GoldenHead,
+            // UHC servers make golden heads out of player heads.
+            ItemKind::EnchantedGoldenApple | ItemKind::PlayerHead => Item::GoldenHead,
+            ItemKind::Mace => Item::Mace,
+            ItemKind::WoodenSpear
+            | ItemKind::StoneSpear
+            | ItemKind::CopperSpear
+            | ItemKind::IronSpear
+            | ItemKind::GoldenSpear
+            | ItemKind::DiamondSpear
+            | ItemKind::NetheriteSpear => Item::Spear,
+            ItemKind::WindCharge => Item::WindCharge,
+            ItemKind::EnderPearl => Item::EnderPearl,
+            ItemKind::TotemOfUndying => Item::Totem,
+            ItemKind::EndCrystal => Item::EndCrystal,
+            ItemKind::Obsidian => Item::Obsidian,
+            ItemKind::RespawnAnchor => Item::RespawnAnchor,
+            ItemKind::Glowstone => Item::Glowstone,
+            ItemKind::CookedBeef => Item::Steak,
+            ItemKind::Shield => Item::Shield,
+            ItemKind::Elytra => Item::Elytra,
+            ItemKind::FireworkRocket => Item::FireworkRocket,
             _ => Item::Empty,
         }
     }
 
-    /// Like [`Item::from_kind`], but for a splash potion also reads the
-    /// `PotionContents` data component to tell the five brewed contents the
+    /// Like [`Item::from_kind`], but tells the two maces and the two swords
+    /// apart by their enchantments, and for a splash potion also reads the
+    /// `PotionContents` data component to tell the brewed contents the
     /// kit models apart - `ItemKind` alone is the same generic
     /// `minecraft:splash_potion` for all of them since 1.20.5's item
     /// components. Any other potion (water, awkward, night vision, ...) -
     /// not in the kit - maps to `Empty`, same as `from_kind` would.
     fn from_stack(kind: ItemKind, data: &ItemStackData) -> Item {
+        let has = |enchantment: Enchantment| {
+            data.get_component::<Enchantments>().is_some_and(|e| e.levels.contains_key(&enchantment))
+        };
         if kind != ItemKind::SplashPotion {
-            return Item::from_kind(kind);
+            return match Item::from_kind(kind) {
+                Item::Mace if has(Enchantment::Breach) => Item::BreachMace,
+                Item::Sword if has(Enchantment::Knockback) => Item::KnockbackSword,
+                item => item,
+            };
         }
         data.get_component::<PotionContents>()
             .and_then(|pc| pc.potion)
@@ -1193,6 +1323,8 @@ impl Item {
             Potion::Poison | Potion::LongPoison | Potion::StrongPoison => Item::SplashPoison,
             Potion::Swiftness | Potion::LongSwiftness | Potion::StrongSwiftness => Item::SplashSpeed,
             Potion::Strength | Potion::LongStrength | Potion::StrongStrength => Item::SplashStrength,
+            Potion::FireResistance | Potion::LongFireResistance => Item::SplashFireResistance,
+            Potion::Regeneration | Potion::LongRegeneration | Potion::StrongRegeneration => Item::SplashRegeneration,
             _ => Item::Empty,
         }
     }
@@ -1202,14 +1334,14 @@ impl Item {
     }
 
     fn is_food(self) -> bool {
-        matches!(self, Item::GoldenApple | Item::GoldenHead)
+        matches!(self, Item::GoldenApple | Item::GoldenHead | Item::Steak)
     }
 
-    /// A held item whose right-click raises a guard. The bot can't see the
-    /// off-hand shield separately, so "holding a sword and right-clicking"
-    /// is the closest live signal for a raised shield.
+    /// A held item whose right-click raises a guard. Which hand is in use isn't
+    /// known, so "holding a sword and right-clicking" is the closest live signal
+    /// for a shield raised in the off-hand.
     fn is_shieldish(self) -> bool {
-        matches!(self, Item::Sword | Item::Axe | Item::Empty)
+        matches!(self, Item::Sword | Item::KnockbackSword | Item::Axe | Item::Empty | Item::Shield)
     }
 
     /// Holding this can mine a placed block (`uhc` kit) - see
@@ -1258,7 +1390,7 @@ fn sprint_ready(bot: &Client) -> bool {
 
 /// The `self_effects` block: `amplifier + 1` per `effects::Effect` in order
 /// (Speed, Slowness, Strength, Weakness, Regeneration, Poison, InstantHealth,
-/// InstantDamage, FireResistance), else 0. Instant effects never persist.
+/// InstantDamage, FireResistance, SlowFalling), else 0. Instant effects never persist.
 fn read_effects(bot: &Client) -> Vec<f64> {
     use azalea::registry::builtin::MobEffect;
     let active = own_component::<azalea::entity::ActiveEffects>(bot);
@@ -1278,7 +1410,33 @@ fn read_effects(bot: &Client) -> Vec<f64> {
         0.0, // instant_health
         0.0, // instant_damage
         lvl(MobEffect::FireResistance),
+        lvl(MobEffect::SlowFalling),
     ]
+}
+
+/// What the bot wears or holds outside the hotbar counts.
+struct Worn {
+    offhand: Item,
+    elytra: bool,
+    /// Whether the crossbow in either hand is loaded.
+    crossbow_loaded: bool,
+}
+
+fn read_worn(bot: &Client) -> Worn {
+    let none = Worn { offhand: Item::Empty, elytra: false, crossbow_loaded: false };
+    let Ok(inv) = bot.component::<azalea::entity::inventory::Inventory>() else { return none };
+    let azalea::inventory::Menu::Player(menu) = &*inv.inventory_menu else { return none };
+    let hotbar = *inv.inventory_menu.hotbar_slots_range().start() + inv.selected_hotbar_slot as usize;
+    let held = inv.inventory_menu.slot(hotbar);
+    let loaded = |s: &azalea::registry::item::ItemStack| {
+        s.kind() == ItemKind::Crossbow
+            && s.get_component::<ChargedProjectiles>().is_some_and(|c| !c.items.is_empty())
+    };
+    Worn {
+        offhand: menu.offhand.as_present().map_or(Item::Empty, |d| Item::from_stack(d.kind, d)),
+        elytra: menu.armor[1].kind() == ItemKind::Elytra,
+        crossbow_loaded: loaded(&menu.offhand) || held.is_some_and(loaded),
+    }
 }
 
 /// Reads the live inventory: `(inventory counts, hotbar layout[9],
@@ -1394,6 +1552,7 @@ fn nearest_players(bot: &Client, state: &State) -> Vec<PlayerSnapshot> {
             hp,
             sneaking,
             using_item,
+            gliding: component_of::<FallFlying>(bot, e).is_some_and(|f| f.0),
             mc_id,
             relation,
         })
@@ -1428,6 +1587,7 @@ struct PlayerSnapshot {
     hp: f64,
     sneaking: bool,
     using_item: bool,
+    gliding: bool,
     /// Network entity id, for looking this player's held item up in the
     /// tracker's equipment map.
     mc_id: Option<MinecraftEntityId>,
@@ -1437,19 +1597,25 @@ struct PlayerSnapshot {
 /// Nearest in-flight arrows, nearest first, position + velocity rotated
 /// into the bot's yaw frame - the same ordering `sim/src/observation.rs`
 /// produces.
-fn nearest_arrows(
+fn nearest_projectiles(
     bot: &Client,
     self_pos: azalea::Vec3,
     rot: &impl Fn(f64, f64) -> (f64, f64),
     max: usize,
 ) -> Vec<ProjectileObs> {
-    let mut out: Vec<ProjectileObs> = bot
-        .nearest_entity_ids_by::<&Position, With<AbstractArrow>>(|_: &Position| true)
-        .unwrap_or_default()
-        .into_vec()
+    let mut found: Vec<(Entity, f64)> = entities_with::<AbstractArrow>(bot)
+        .map(|e| (e, 1.0))
+        .chain(entities_with::<SplashPotion>(bot).map(|e| (e, 2.0)))
+        .chain(entities_with::<EnderPearl>(bot).map(|e| (e, 3.0)))
+        .chain(entities_with::<WindCharge>(bot).map(|e| (e, 4.0)))
+        .collect();
+    let pos_of = |e: Entity| component_of::<Position>(bot, e).map(|p| azalea::Vec3::from(&p));
+    let distance = |e: Entity| pos_of(e).map_or(f64::MAX, |p| p.distance_squared_to(self_pos));
+    found.sort_by(|a, b| distance(a.0).total_cmp(&distance(b.0)));
+    let mut out: Vec<ProjectileObs> = found
         .into_iter()
-        .filter_map(|e| {
-            let pos = azalea::Vec3::from(&component_of::<Position>(bot, e)?);
+        .filter_map(|(e, kind)| {
+            let pos = pos_of(e)?;
             let vel = component_of::<azalea::entity::Physics>(bot, e)?.velocity;
             let (rx, rz) = rot(pos.x - self_pos.x, pos.z - self_pos.z);
             let (vrx, vrz) = rot(vel.x, vel.z);
@@ -1461,12 +1627,39 @@ fn nearest_arrows(
                 vel_x: vrx,
                 vel_y: vel.y,
                 vel_z: vrz,
+                kind,
             })
         })
         .take(max)
         .collect();
     out.resize_with(max, ProjectileObs::default);
     out
+}
+
+fn nearest_crystals(
+    bot: &Client,
+    self_pos: azalea::Vec3,
+    rot: &impl Fn(f64, f64) -> (f64, f64),
+    max: usize,
+) -> Vec<CrystalObs> {
+    let mut out: Vec<CrystalObs> = entities_with::<EndCrystal>(bot)
+        .take(max)
+        .filter_map(|e| {
+            let pos = azalea::Vec3::from(&component_of::<Position>(bot, e)?);
+            let (rel_x, rel_z) = rot(pos.x - self_pos.x, pos.z - self_pos.z);
+            Some(CrystalObs { present: true, rel_x, rel_y: pos.y - self_pos.y, rel_z })
+        })
+        .collect();
+    out.resize_with(max, CrystalObs::default);
+    out
+}
+
+/// Every loaded entity with the marker `M`, nearest first.
+fn entities_with<M: bevy_ecs::component::Component>(bot: &Client) -> impl Iterator<Item = Entity> {
+    bot.nearest_entity_ids_by::<&Position, With<M>>(|_: &Position| true)
+        .unwrap_or_default()
+        .into_vec()
+        .into_iter()
 }
 
 /// Port of `sim/src/blocks.rs::column_view` against the client's loaded
@@ -1536,10 +1729,22 @@ fn block_column_view(
             }
 
             let top_rel = ((surface_y as f64 - pos.y) * inv_amp).clamp(-3.0, 3.0);
-            out.push(BlockColumnObs { top_rel, water, lava, cobweb });
+            let top = world.get_block_state(BlockPos::new(bx, surface_y - 1, bz)).unwrap_or(BlockState::AIR);
+            let obsidian = if top.to_trait().id() == "obsidian" { 1.0 } else { 0.0 };
+            let anchor = anchor_charge(top).map_or(0.0, |charge| (charge + 1) as f64 / 5.0);
+            out.push(BlockColumnObs { top_rel, water, lava, cobweb, obsidian, anchor });
         }
     }
     out
+}
+
+/// The charge (0 to 4) of a respawn anchor.
+fn anchor_charge(bs: BlockState) -> Option<u32> {
+    let block = bs.to_trait();
+    if block.id() != "respawn_anchor" {
+        return None;
+    }
+    block.get_property("charges")?.parse().ok()
 }
 
 fn is_cobweb(bs: BlockState) -> bool {
@@ -1863,7 +2068,7 @@ mod tests {
     }
 
     #[test]
-    fn splash_potion_contents_map_to_the_five_kit_ids() {
+    fn splash_potion_contents_map_to_the_kit_ids() {
         assert_eq!(Item::from_potion(Potion::Healing), Item::SplashHealing);
         assert_eq!(Item::from_potion(Potion::StrongHealing), Item::SplashHealing);
         assert_eq!(Item::from_potion(Potion::Harming), Item::SplashHarming);
@@ -1872,30 +2077,31 @@ mod tests {
         assert_eq!(Item::from_potion(Potion::StrongPoison), Item::SplashPoison);
         assert_eq!(Item::from_potion(Potion::Swiftness), Item::SplashSpeed);
         assert_eq!(Item::from_potion(Potion::Strength), Item::SplashStrength);
+        assert_eq!(Item::from_potion(Potion::LongRegeneration), Item::SplashRegeneration);
+        assert_eq!(Item::from_potion(Potion::LongFireResistance), Item::SplashFireResistance);
     }
 
     #[test]
     fn a_potion_the_kit_does_not_model_is_empty() {
         assert_eq!(Item::from_potion(Potion::Water), Item::Empty);
         assert_eq!(Item::from_potion(Potion::NightVision), Item::Empty);
-        assert_eq!(Item::from_potion(Potion::Regeneration), Item::Empty);
         assert_eq!(Item::from_potion(Potion::WaterBreathing), Item::Empty);
     }
 
     #[test]
     fn item_ids_round_trip_through_from_id() {
-        for item in [
-            Item::Sword,
-            Item::Axe,
-            Item::Pickaxe,
-            Item::GoldenHead,
-            Item::SplashHealing,
-            Item::SplashStrength,
-        ] {
-            assert_eq!(Item::from_id(item.id()), item);
+        for (id, item) in ITEMS.into_iter().enumerate() {
+            assert_eq!((item.id(), Item::from_id(id)), (id, item));
         }
         assert_eq!(Item::from_id(0), Item::Empty);
         assert_eq!(Item::from_id(999), Item::Empty); // out of range -> Empty, not a panic
+    }
+
+    #[test]
+    fn only_a_respawn_anchor_has_a_charge() {
+        let empty = BlockState::from(azalea::registry::builtin::BlockKind::RespawnAnchor);
+        assert_eq!(anchor_charge(empty), Some(0));
+        assert_eq!(anchor_charge(BlockState::AIR), None);
     }
 
     #[test]

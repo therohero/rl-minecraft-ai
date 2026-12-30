@@ -51,6 +51,9 @@ pub struct Tracker {
     my_team: Option<String>,
     /// Other entities' main-hand item, from `ClientboundSetEquipment`.
     mainhand: HashMap<MinecraftEntityId, ItemKind>,
+    offhand: HashMap<MinecraftEntityId, ItemKind>,
+    /// Our own item cooldowns by group: `(ticks left, ticks in total)`.
+    cooldowns: HashMap<String, (u32, u32)>,
     /// Other players' last few per-tick positions, oldest first.
     positions: HashMap<MinecraftEntityId, VecDeque<Vec3>>,
     /// Ticks left on our hurt-invulnerability flash (counts down).
@@ -87,12 +90,15 @@ impl Tracker {
             }
             ClientboundGamePacket::SetEquipment(p) => {
                 for (slot, stack) in &p.slots.slots {
-                    if *slot == EquipmentSlot::Mainhand {
-                        if stack.is_present() {
-                            self.mainhand.insert(p.entity_id, stack.kind());
-                        } else {
-                            self.mainhand.remove(&p.entity_id);
-                        }
+                    let hand = match slot {
+                        EquipmentSlot::Mainhand => &mut self.mainhand,
+                        EquipmentSlot::Offhand => &mut self.offhand,
+                        _ => continue,
+                    };
+                    if stack.is_present() {
+                        hand.insert(p.entity_id, stack.kind());
+                    } else {
+                        hand.remove(&p.entity_id);
                     }
                 }
             }
@@ -105,8 +111,13 @@ impl Tracker {
             ClientboundGamePacket::DamageEvent(p) => {
                 self.others_hurt_ticks.insert(p.entity_id, HURT_WINDOW_TICKS);
             }
-            ClientboundGamePacket::Cooldown(p) if p.cooldown_group.to_string() == "minecraft:shield" => {
-                self.shield_disabled_ticks = p.duration;
+            ClientboundGamePacket::Cooldown(p) => {
+                let group = p.cooldown_group.to_string();
+                if group == "minecraft:shield" {
+                    self.shield_disabled_ticks = p.duration;
+                } else {
+                    self.cooldowns.insert(group, (p.duration, p.duration.max(1)));
+                }
             }
             _ => {}
         }
@@ -166,6 +177,15 @@ impl Tracker {
         self.mainhand.get(&id).copied()
     }
 
+    pub fn offhand_of(&self, id: MinecraftEntityId) -> Option<ItemKind> {
+        self.offhand.get(&id).copied()
+    }
+
+    /// The part of an item group's cooldown that is left, 0 once it can be used.
+    pub fn cooldown_left(&self, group: &str) -> f64 {
+        self.cooldowns.get(group).map_or(0.0, |&(left, total)| left as f64 / total as f64)
+    }
+
     /// Record where every visible player is this tick (players no longer
     /// listed are forgotten). Call exactly once per tick.
     pub fn track_positions(&mut self, players: impl Iterator<Item = (MinecraftEntityId, Vec3)>) {
@@ -207,6 +227,10 @@ impl Tracker {
             *ticks > 0
         });
         self.shield_disabled_ticks = self.shield_disabled_ticks.saturating_sub(1);
+        self.cooldowns.retain(|_, (left, _)| {
+            *left = left.saturating_sub(1);
+            *left > 0
+        });
         self.swap_lockout_ticks = self.swap_lockout_ticks.saturating_sub(1);
         self.bow_draw_ticks = if drawing_bow {
             self.bow_draw_ticks.saturating_add(1)
@@ -268,6 +292,17 @@ fn hurt_fraction(ticks_left: u32, window_seconds: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cooldown_runs_out() {
+        let mut t = Tracker::new();
+        t.cooldowns.insert("minecraft:ender_pearl".to_string(), (2, 2));
+        assert_eq!(t.cooldown_left("minecraft:ender_pearl"), 1.0);
+        t.advance(false);
+        assert_eq!(t.cooldown_left("minecraft:ender_pearl"), 0.5);
+        t.advance(false);
+        assert_eq!(t.cooldown_left("minecraft:ender_pearl"), 0.0);
+    }
 
     #[test]
     fn no_teams_means_everyone_is_an_enemy() {

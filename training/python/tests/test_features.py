@@ -39,7 +39,7 @@ def _self_dict_from_raw(raw):
         "self_arrows", "self_slot", "self_swap_lockout", "self_food",
         "self_sneaking", "self_mining", "self_sprint_ready",
         "self_offhand", "self_fall_distance", "self_pearl_cooldown", "self_wind_cooldown",
-        "self_spear_charge", "self_crossbow_loaded", "self_elytra", "self_gliding",
+        "self_spear_charge", "self_crossbow_loaded", "self_elytra", "self_gliding", "self_head_cooldown",
     ]
     assert len(keys) == features.OBS_SELF_SCALARS
     d = {k: float(v) for k, v in zip(keys, raw)}

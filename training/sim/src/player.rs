@@ -151,6 +151,8 @@ pub struct Player {
     pub place_cooldown: f32,
     pub pearl_cooldown: f32,
     pub wind_cooldown: f32,
+    /// Golden heads have a cooldown, golden apples don't.
+    pub head_cooldown: f32,
     /// What `use_item` is being held down with.
     pub using: Item,
     /// Ticks until a held use button clicks again (vanilla `rightClickDelay`).
@@ -256,6 +258,7 @@ impl Player {
             place_cooldown: 0.0,
             pearl_cooldown: 0.0,
             wind_cooldown: 0.0,
+            head_cooldown: 0.0,
             using: Item::Empty,
             use_delay: 0,
             use_down: false,
@@ -334,6 +337,7 @@ impl Player {
         self.eat_progress = 0.0;
         self.place_cooldown = 0.0;
         self.pearl_cooldown = 0.0;
+        self.head_cooldown = 0.0;
         self.wind_cooldown = 0.0;
         self.using = Item::Empty;
         self.use_delay = 0;
@@ -476,13 +480,7 @@ impl Player {
         if !self.holds(Item::Totem) {
             return;
         }
-        self.counts[Item::Totem.index()] -= 1;
-        if self.held == Item::Totem {
-            self.hotbar[self.slot] = Item::Empty;
-            self.held = Item::Empty;
-        } else {
-            self.offhand = Item::Empty;
-        }
+        self.consume(Item::Totem);
         self.totems_popped += 1;
         self.hp = 1.0;
         self.effects.clear();
@@ -582,6 +580,7 @@ impl Player {
             let owned = self.counts[item.index()] > 0;
             match item {
                 Item::Steak => owned && self.food < MAX_FOOD,
+                Item::GoldenHead => owned && self.head_cooldown <= 0.0,
                 Item::Shield => self.shield_available(),
                 Item::FireworkRocket => owned && self.gliding,
                 Item::Spear | Item::Elytra => owned,
@@ -594,10 +593,20 @@ impl Player {
         [self.held, self.offhand].into_iter().find(|&i| works(i)).unwrap_or(Item::Empty)
     }
 
-    /// One less of `item`; an emptied off-hand or hotbar slot is cleared.
+    /// One less of `item`, out of the hand that used it; an emptied off-hand or hotbar
+    /// slot is cleared.
     pub(crate) fn consume(&mut self, item: Item) {
         let left = &mut self.counts[item.index()];
         *left = left.saturating_sub(1);
+        if !item.stacks() {
+            if self.held == item {
+                self.hotbar[self.slot] = Item::Empty;
+                self.held = Item::Empty;
+            } else if self.offhand == item {
+                self.offhand = Item::Empty;
+            }
+            return;
+        }
         if *left > 0 {
             return;
         }
@@ -701,6 +710,9 @@ fn finish_eating(p: &mut Player, item: Item) {
     let c = &cfg().combat;
     p.eat_progress = 0.0;
     p.consume(item);
+    if item == Item::GoldenHead {
+        p.head_cooldown = c.golden_head_cooldown_seconds;
+    }
     let (absorb, regen_s, regen_r, food, sat) = match item {
         Item::Steak => (0.0, 0.0, 0.0, 8.0, 12.8),
         Item::GoldenHead => (
@@ -733,10 +745,8 @@ fn finish_eating(p: &mut Player, item: Item) {
 /// slot if the kit still has a sword, otherwise the first empty slot,
 /// otherwise slot 0.
 fn fallback_slot(p: &Player) -> usize {
-    if p.counts[Item::Sword.index()] > 0 {
-        if let Some(i) = p.hotbar.iter().position(|&it| it == Item::Sword) {
-            return i;
-        }
+    if let Some(i) = p.hotbar.iter().position(|&it| it.is_sword() && p.counts[it.index()] > 0) {
+        return i;
     }
     p.hotbar.iter().position(|&it| it == Item::Empty).unwrap_or(0)
 }
@@ -759,7 +769,13 @@ pub(crate) fn apply_look_and_hotbar(p: &mut Player, action: &Action) {
 pub(crate) fn apply_use_and_movement(p: &mut Player, action: &Action) {
     let c = &cfg().combat;
     // Decay per-step timers.
-    for timer in [&mut p.shield_disabled_time, &mut p.place_cooldown, &mut p.pearl_cooldown, &mut p.wind_cooldown] {
+    for timer in [
+        &mut p.shield_disabled_time,
+        &mut p.place_cooldown,
+        &mut p.pearl_cooldown,
+        &mut p.wind_cooldown,
+        &mut p.head_cooldown,
+    ] {
         *timer = (*timer - DT).max(0.0);
     }
     p.speared.retain_mut(|(_, ticks)| {
@@ -875,7 +891,7 @@ pub(crate) fn apply_use_and_movement(p: &mut Player, action: &Action) {
     } else if slowed_by_item {
         input_scale *= USE_ITEM_MOVE_MULTIPLIER;
     } else if p.sneaking {
-        input_scale *= c.sneak_speed_multiplier;
+        input_scale *= (c.sneak_speed_multiplier + 0.15 * p.gear.swift_sneak as f32).min(1.0);
     }
     accel *= (input_scale * square).min(1.0);
     let fwd = p.forward();
@@ -1001,12 +1017,13 @@ fn apply_hotbar_action(p: &mut Player, slot_action: usize) {
     } else {
         // Hotkey an item into the selected slot.
         let item = Item::from_index(slot_action - HOTBAR_SLOTS);
-        // What is in the off-hand is not in the inventory. Only totems, which don't
-        // stack, can be in several places.
-        let in_offhand = item == p.offhand && !(item == Item::Totem && p.counts[item.index()] > 1);
-        let owned = item == Item::Empty || p.counts[item.index()] > 0 && !in_offhand;
+        // Only what doesn't stack can be in several places at once.
+        let on_bar = p.hotbar.iter().position(|&it| it == item);
+        let placed = p.hotbar.iter().chain([&p.offhand]).filter(|&&it| it == item).count();
+        let in_inventory = if item.stacks() { placed == 0 } else { p.counts[item.index()] as usize > placed };
+        let owned = item == Item::Empty || p.counts[item.index()] > 0 && (in_inventory || on_bar.is_some());
         if owned && p.hotbar[p.slot] != item {
-            if let Some(k) = p.hotbar.iter().position(|&it| it == item) {
+            if let Some(k) = on_bar.filter(|_| !in_inventory) {
                 p.hotbar[k] = p.hotbar[p.slot]; // swap the two slots
             }
             p.hotbar[p.slot] = item;

@@ -12,7 +12,7 @@ from upgrade_checkpoint import NEVER, OLD_SLOT_DIM, upgrade
 def new_columns(version: int) -> list[int]:
     """The policy inputs that observation `version` didn't have yet, found through
     the wire row so they are where the features really put them."""
-    marked = list(range(28, 36))  # what version 13 knows about yourself
+    marked = list(range(28, features.OBS_SELF_SCALARS))  # what version 13 knows about yourself
     if version == 10:
         marked.append(27)  # self_sprint_ready
     marked.append(features.OBS_SELF_FLOATS - 1)  # the last effect

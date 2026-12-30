@@ -320,7 +320,7 @@ pub(crate) fn weapon_for(base_item: Item, held: Item, gear: &Gear) -> Weapon {
     let c = &cfg().combat;
     let tier = if gear.netherite { 1.0 } else { 0.0 };
     let (base, recharge) = match base_item {
-        Item::Sword => (c.sword_base_damage + tier, c.attack_recharge_seconds),
+        Item::Sword | Item::KnockbackSword => (c.sword_base_damage + tier, c.attack_recharge_seconds),
         Item::Axe => (c.axe_base_damage + tier, c.axe_attack_recharge_seconds),
         Item::Pickaxe => (c.pickaxe_base_damage + tier, 1.0 / 1.2),
         Item::Mace | Item::BreachMace => (6.0, 1.0 / 0.6),
@@ -329,7 +329,7 @@ pub(crate) fn weapon_for(base_item: Item, held: Item, gear: &Gear) -> Weapon {
         _ => (1.0, 0.25),
     };
     let sharpness = match held {
-        Item::Sword => gear.sharpness,
+        Item::Sword | Item::KnockbackSword => gear.sharpness,
         Item::Axe => gear.axe_sharpness,
         Item::Spear => gear.spear_sharpness,
         _ => 0,
@@ -342,10 +342,10 @@ pub(crate) fn weapon_for(base_item: Item, held: Item, gear: &Gear) -> Weapon {
         ..Weapon::default()
     };
     match held {
-        Item::Sword => Weapon {
+        Item::Sword | Item::KnockbackSword => Weapon {
             sweeps: true,
             sweep_ratio: if gear.sweeping > 0 { gear.sweeping as f32 / (gear.sweeping + 1) as f32 } else { 0.0 },
-            knockback: gear.knockback,
+            knockback: gear.knockback.max((held == Item::KnockbackSword) as u32),
             fire_aspect: gear.fire_aspect,
             ..weapon
         },

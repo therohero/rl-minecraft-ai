@@ -106,7 +106,7 @@ fn every_kit_survives_random_play() {
                 for p in &a.players {
                     assert!(p.hp <= MAX_HP && p.armor.points >= 0.0);
                     let used = p.held != Item::Empty && p.held == p.offhand;
-                    assert!(!used || p.held == Item::Totem, "{kit:?}: {:?} in both hands", p.held);
+                    assert!(!used || !p.held.stacks(), "{kit:?}: {:?} in both hands", p.held);
                 }
                 if a.time_left > 90.0 && a.time_left < 900.0 {
                     a.time_left = 1000.0;
@@ -371,7 +371,7 @@ fn a_pearl_takes_you_there_for_some_health() {
     }
     let p = &a.players[0];
     assert!(p.pos.z > 3.0, "{:?}", p.pos);
-    assert_eq!(p.counts[Item::EnderPearl.index()], 15);
+    assert_eq!(p.counts[Item::EnderPearl.index()], 31);
     // Protection IV on everything and Feather Falling IV: 80% off.
     assert!((taken - 1.0).abs() < 1e-3, "{taken}");
 }
@@ -416,12 +416,12 @@ fn a_levelled_spear_hurts_by_speed() {
 fn switching_weapons_starts_the_charge_over() {
     let mut a = fight(Kit::Smp, 2.0);
     let other = keep(&a, 1);
-    a.step(&[Action { slot: 1, ..NOOP }, other]);
+    a.step(&[Action { slot: 3, ..NOOP }, other]);
     assert_eq!(a.players[0].time_since_last_attack, 0.0);
     // On the switching tick itself the old charge and speed still count.
     let mut a = fight(Kit::Smp, 2.0);
     a.players[0].pitch = 0.3;
-    let hit = a.step(&[Action { slot: 1, attack: true, ..NOOP }, other])[0].damage_dealt;
+    let hit = a.step(&[Action { slot: 3, attack: true, ..NOOP }, other])[0].damage_dealt;
     assert!(hit > 1.0, "{hit}");
 }
 
@@ -477,4 +477,65 @@ fn a_quick_charge_crossbow_shoots_three_slow_falling_arrows() {
         step0(&mut a, NOOP);
     }
     assert!(a.players[1].effects.has(Effect::SlowFalling));
+}
+
+#[test]
+fn a_thrown_potion_empties_its_slot() {
+    let mut a = fight(Kit::Nethop, 9.0);
+    let heal = Item::SplashHealing;
+    let other = keep(&a, 1);
+    a.step(&[Action { slot: 1, ..NOOP }, other]);
+    a.players[0].pitch = DOWN;
+    click_use(&mut a);
+    let p = &a.players[0];
+    assert_eq!((p.hotbar[1], p.held, p.counts[heal.index()]), (Item::Empty, Item::Empty, 17));
+    assert_eq!(p.hotbar.iter().filter(|&&i| i == heal).count(), 4, "the others stay where they are");
+    // The next one comes out of the inventory, not off the bar.
+    a.step(&[Action { slot: HOTBAR_SLOTS + heal.index(), ..NOOP }, other]);
+    let p = &a.players[0];
+    assert_eq!(p.held, heal);
+    assert_eq!(p.hotbar.iter().filter(|&&i| i == heal).count(), 5);
+}
+
+#[test]
+fn only_the_knockback_sword_has_knockback() {
+    let gear = loadout(Kit::Smp).gear;
+    let knockback = |item| combat::weapon_for(item, item, &gear).knockback;
+    assert_eq!((knockback(Item::Sword), knockback(Item::KnockbackSword), knockback(Item::Axe)), (0, 1, 0));
+}
+
+#[test]
+fn a_golden_head_heals_four_hearts_once_every_ten_seconds() {
+    let mut a = fight(Kit::Uhc, 9.0);
+    a.players[0].hp = 5.0;
+    hold(&mut a.players[0], Item::GoldenHead);
+    for _ in 0..21 {
+        step0(&mut a, Action { use_item: true, ..NOOP });
+    }
+    let heads = |a: &Arena| a.players[0].counts[Item::GoldenHead.index()];
+    assert_eq!((heads(&a), a.players[0].absorption), (1, 4.0));
+    for _ in 0..150 {
+        step0(&mut a, Action { use_item: true, ..NOOP });
+    }
+    assert_eq!(heads(&a), 1, "still on cooldown");
+    assert!((a.players[0].hp - 13.0).abs() < 0.2, "{}", a.players[0].hp);
+    for _ in 0..80 {
+        step0(&mut a, Action { use_item: true, ..NOOP });
+    }
+    assert_eq!(heads(&a), 0);
+}
+
+#[test]
+fn a_splash_of_regeneration_heals_over_a_minute_and_a_half() {
+    let mut a = fight(Kit::Pot, 9.0);
+    a.players[0].hp = 5.0;
+    a.players[0].food = 10.0; // no natural regeneration
+    hold(&mut a.players[0], Item::SplashRegeneration);
+    a.players[0].pitch = DOWN;
+    click_use(&mut a);
+    for _ in 0..300 {
+        step0(&mut a, NOOP);
+    }
+    // Regeneration I gives 1 health every 50 ticks.
+    assert!((10.0..=11.0).contains(&a.players[0].hp), "{}", a.players[0].hp);
 }

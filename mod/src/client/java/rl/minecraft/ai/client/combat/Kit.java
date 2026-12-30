@@ -15,7 +15,24 @@ public enum Kit {
     SWORD(EnumSet.of(KitItem.SWORD)),
     AXE(EnumSet.of(KitItem.SWORD, KitItem.AXE, KitItem.BOW, KitItem.CROSSBOW)),
     UHC(EnumSet.of(KitItem.SWORD, KitItem.AXE, KitItem.PICKAXE, KitItem.BOW, KitItem.CROSSBOW,
-        KitItem.PLANKS, KitItem.COBWEB, KitItem.WATER_BUCKET, KitItem.GOLDEN_APPLE));
+        KitItem.PLANKS, KitItem.COBWEB, KitItem.WATER_BUCKET, KitItem.LAVA_BUCKET, KitItem.GOLDEN_APPLE,
+        KitItem.GOLDEN_HEAD)),
+    POT(EnumSet.of(KitItem.SWORD, KitItem.SPLASH_HEALING, KitItem.SPLASH_STRENGTH, KitItem.SPLASH_SPEED,
+        KitItem.SPLASH_REGENERATION)),
+    NETHOP(EnumSet.of(KitItem.KNOCKBACK_SWORD, KitItem.GOLDEN_APPLE, KitItem.SPLASH_HEALING,
+        KitItem.SPLASH_STRENGTH, KitItem.SPLASH_SPEED, KitItem.TOTEM)),
+    SMP(EnumSet.of(KitItem.SWORD, KitItem.KNOCKBACK_SWORD, KitItem.AXE, KitItem.GOLDEN_APPLE,
+        KitItem.ENDER_PEARL, KitItem.SPLASH_STRENGTH, KitItem.SPLASH_SPEED, KitItem.SPLASH_FIRE_RESISTANCE,
+        KitItem.TOTEM, KitItem.SHIELD)),
+    MACE(EnumSet.of(KitItem.SWORD, KitItem.AXE, KitItem.MACE, KitItem.BREACH_MACE, KitItem.WIND_CHARGE,
+        KitItem.ENDER_PEARL, KitItem.GOLDEN_APPLE, KitItem.ELYTRA, KitItem.SPLASH_STRENGTH,
+        KitItem.SPLASH_SPEED, KitItem.TOTEM, KitItem.SHIELD)),
+    SPEAR(EnumSet.of(KitItem.SWORD, KitItem.AXE, KitItem.SPEAR, KitItem.MACE, KitItem.WIND_CHARGE,
+        KitItem.ENDER_PEARL, KitItem.GOLDEN_APPLE, KitItem.SPLASH_STRENGTH,
+        KitItem.SPLASH_SPEED, KitItem.TOTEM, KitItem.SHIELD)),
+    /** Crystal PvP. */
+    VANILLA(EnumSet.of(KitItem.KNOCKBACK_SWORD, KitItem.GOLDEN_APPLE, KitItem.SHIELD, KitItem.OBSIDIAN,
+        KitItem.END_CRYSTAL, KitItem.RESPAWN_ANCHOR, KitItem.GLOWSTONE, KitItem.ENDER_PEARL, KitItem.TOTEM));
 
     /** Lower-case name the trainer's {@code --kit} flag and spec.json use. */
     public final String id;
@@ -38,7 +55,8 @@ public enum Kit {
         var inv = player.getInventory();
         for (int i = 0; i < inv.getContainerSize(); i++) {
             KitItem it = KitItem.of(inv.getItem(i));
-            if (it != KitItem.EMPTY) carried.add(it);
+            // Steak says nothing: people carry food with every kit.
+            if (it != KitItem.EMPTY && it != KitItem.STEAK) carried.add(it);
         }
         if (carried.isEmpty()) return SWORD;
 

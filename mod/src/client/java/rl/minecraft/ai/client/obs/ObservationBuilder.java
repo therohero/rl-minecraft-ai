@@ -19,13 +19,21 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge;
+import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl;
+import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownSplashPotion;
+import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
@@ -47,6 +55,9 @@ import net.minecraft.world.phys.Vec3;
 public final class ObservationBuilder {
     private static final Identifier SPRINT_BONUS = Identifier.withDefaultNamespace("sprinting");
     private static final ItemStack SHIELD_PROBE = new ItemStack(Items.SHIELD);
+    private static final ItemStack HEAD_PROBE = new ItemStack(Items.PLAYER_HEAD);
+    private static final ItemStack PEARL_PROBE = new ItemStack(Items.ENDER_PEARL);
+    private static final ItemStack WIND_CHARGE_PROBE = new ItemStack(Items.WIND_CHARGE);
 
     /** A live server has no arena centre; this is a typical mid-arena value from training. */
     private static final double NEUTRAL_DIST_FROM_CENTER = 0.5;
@@ -120,6 +131,17 @@ public final class ObservationBuilder {
         o.addProperty("self_sneaking", self.isShiftKeyDown() ? 1.0 : 0.0);
         o.addProperty("self_food", self.getFoodData().getFoodLevel());
 
+        ItemStack main = self.getMainHandItem();
+        ItemStack off = self.getOffhandItem();
+        o.addProperty("self_offhand", KitItem.of(off).ordinal());
+        o.addProperty("self_fall_distance", self.fallDistance);
+        o.addProperty("self_pearl_cooldown", self.getCooldowns().getCooldownPercent(PEARL_PROBE, 0.0f));
+        o.addProperty("self_wind_cooldown", self.getCooldowns().getCooldownPercent(WIND_CHARGE_PROBE, 0.0f));
+        o.addProperty("self_crossbow_loaded", CrossbowItem.isCharged(main) || CrossbowItem.isCharged(off) ? 1.0 : 0.0);
+        o.addProperty("self_elytra", self.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA) ? 1.0 : 0.0);
+        o.addProperty("self_head_cooldown", self.getCooldowns().getCooldownPercent(HEAD_PROBE, 0.0f));
+        o.addProperty("self_gliding", self.isFallFlying() ? 1.0 : 0.0);
+
         // self_effects: one entry per effects.rs::Effect, in that order;
         // amplifier + 1 while active, else 0. The two instant effects never
         // persist, so they're always 0.
@@ -133,6 +155,7 @@ public final class ObservationBuilder {
         eff.add(0.0); // instant_health
         eff.add(0.0); // instant_damage
         eff.add(effLevel(self, MobEffects.FIRE_RESISTANCE));
+        eff.add(effLevel(self, MobEffects.SLOW_FALLING));
         o.add("self_effects", eff);
 
         // --- inventory counts + hotbar layout + arrows + selected slot ---
@@ -183,32 +206,34 @@ public final class ObservationBuilder {
         o.add("enemies", enemies);
         o.add("teammates", teammates);
 
-        // --- nearest arrows ---
-        JsonArray projectiles = new JsonArray();
-        List<AbstractArrow> arrowsList = new ArrayList<>();
-        for (var e : world.entitiesForRendering()) {
-            if (e instanceof AbstractArrow ppe && ppe.isAlive()) arrowsList.add(ppe);
+        // --- nearest projectiles and end crystals ---
+        List<Entity> flying = new ArrayList<>();
+        List<Entity> crystals = new ArrayList<>();
+        for (Entity e : world.entitiesForRendering()) {
+            if (!e.isAlive()) continue;
+            if (projectileKind(e) > 0) flying.add(e);
+            if (e instanceof EndCrystal) crystals.add(e);
         }
-        arrowsList.sort(Comparator.comparingDouble(self::distanceToSqr));
-        for (int i = 0; i < spec.maxObservedProjectiles; i++) {
-            JsonObject row = new JsonObject();
-            if (i < arrowsList.size()) {
-                AbstractArrow a = arrowsList.get(i);
-                double[] rel = rot(a.getX() - pos.x, a.getZ() - pos.z, sinY, cosY);
-                double[] rv = rot(a.getDeltaMovement().x, a.getDeltaMovement().z, sinY, cosY);
-                row.addProperty("present", 1.0);
-                row.addProperty("rel_x", rel[0]);
-                row.addProperty("rel_y", a.getY() - pos.y);
-                row.addProperty("rel_z", rel[1]);
-                row.addProperty("vel_x", rv[0]);
-                row.addProperty("vel_y", a.getDeltaMovement().y);
-                row.addProperty("vel_z", rv[1]);
-            } else {
-                row.addProperty("present", 0.0);
-            }
+        flying.sort(Comparator.comparingDouble(self::distanceToSqr));
+        crystals.sort(Comparator.comparingDouble(self::distanceToSqr));
+        JsonArray projectiles = new JsonArray();
+        for (Entity e : flying.subList(0, Math.min(flying.size(), spec.maxObservedProjectiles))) {
+            JsonObject row = relativeRow(e, pos, sinY, cosY);
+            double[] rv = rot(e.getDeltaMovement().x, e.getDeltaMovement().z, sinY, cosY);
+            row.addProperty("vel_x", rv[0]);
+            row.addProperty("vel_y", e.getDeltaMovement().y);
+            row.addProperty("vel_z", rv[1]);
+            row.addProperty("kind", projectileKind(e));
             projectiles.add(row);
         }
+        padPresentRows(projectiles, spec.maxObservedProjectiles);
         o.add("projectiles", projectiles);
+        JsonArray crystalRows = new JsonArray();
+        for (Entity e : crystals.subList(0, Math.min(crystals.size(), spec.maxObservedCrystals))) {
+            crystalRows.add(relativeRow(e, pos, sinY, cosY));
+        }
+        padPresentRows(crystalRows, spec.maxObservedCrystals);
+        o.add("crystals", crystalRows);
 
         // --- yaw-rotated block-column grid ---
         o.add("block_view", blockColumnView(world, pos, sinY, cosY, spec.blockViewSize,
@@ -251,7 +276,30 @@ public final class ObservationBuilder {
         r.addProperty("held_ranged", main.isRanged() ? 1.0 : 0.0);
         r.addProperty("sneaking", p.isShiftKeyDown() ? 1.0 : 0.0);
         r.addProperty("hurt", clamp01(p.damageCooldownTime / HURT_WINDOW_TICKS));
+        r.addProperty("held_mace", main.isMace() ? 1.0 : 0.0);
+        r.addProperty("held_spear", main == KitItem.SPEAR ? 1.0 : 0.0);
+        r.addProperty("held_explosive", main.isExplosive() ? 1.0 : 0.0);
+        r.addProperty("totem", main == KitItem.TOTEM || KitItem.of(p.getOffhandItem()) == KitItem.TOTEM ? 1.0 : 0.0);
+        r.addProperty("gliding", p.isFallFlying() ? 1.0 : 0.0);
         return r;
+    }
+
+    /** The sim's {@code ProjectileKind} id, or 0 for anything else. */
+    private static int projectileKind(Entity e) {
+        if (e instanceof AbstractArrow) return 1;
+        if (e instanceof ThrownSplashPotion) return 2;
+        if (e instanceof ThrownEnderpearl) return 3;
+        return e instanceof WindCharge ? 4 : 0;
+    }
+
+    private static JsonObject relativeRow(Entity e, Vec3 pos, double sinY, double cosY) {
+        double[] rel = rot(e.getX() - pos.x, e.getZ() - pos.z, sinY, cosY);
+        JsonObject row = new JsonObject();
+        row.addProperty("present", 1.0);
+        row.addProperty("rel_x", rel[0]);
+        row.addProperty("rel_y", e.getY() - pos.y);
+        row.addProperty("rel_z", rel[1]);
+        return row;
     }
 
     private static void padPresentRows(JsonArray arr, int target) {
@@ -309,6 +357,10 @@ public final class ObservationBuilder {
                         break;
                     }
                 }
+                m.set(bx, surfaceY - 1, bz);
+                BlockState top = world.getBlockState(m);
+                double anchor = top.is(Blocks.RESPAWN_ANCHOR)
+                    ? (top.getValue(RespawnAnchorBlock.CHARGE) + 1) / 5.0 : 0.0;
                 double water = 0, lava = 0, cobweb = 0;
                 for (int y = feetY - 1; y <= feetY + 3; y++) {
                     m.set(bx, y, bz);
@@ -323,6 +375,8 @@ public final class ObservationBuilder {
                 c.addProperty("water", water);
                 c.addProperty("lava", lava);
                 c.addProperty("cobweb", cobweb);
+                c.addProperty("obsidian", top.is(Blocks.OBSIDIAN) ? 1.0 : 0.0);
+                c.addProperty("anchor", anchor);
                 out.add(c);
             }
         }

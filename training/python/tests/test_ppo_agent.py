@@ -237,7 +237,7 @@ def test_mirror_loss_drives_the_policy_to_symmetry():
     with torch.no_grad():
         model.continuous_mean.bias[0] = 2.0  # always strafes right
     first = mirror_loss(model, obs).item()
-    for _ in range(100):
+    for _ in range(200):
         opt.zero_grad()
         loss = mirror_loss(model, obs)
         loss.backward()

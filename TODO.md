@@ -4,20 +4,18 @@ Features and improvements to build. Derived from gaps and `// not implemented`
 notes in the code — prune / reprioritise freely. An item leaves this list in the
 commit that finishes it.
 
-## All MCTiers kits (`feature/all-kits`)
+## All MCTiers kits
 
-The sim gets every MCTiers mode (sword, axe, uhc, pot, nethop, smp, mace, spear, vanilla = crystal),
-with rules read from the decompiled 26.4.1 game. One policy per kit. Stages, each with tests:
+The sim, the trainer and what both live clients see cover every MCTiers mode; one policy per kit. Left:
 
-- [ ] Items, kits, netherite armour, Blast Protection (also its explosion knockback resistance), Feather Falling,
-  damage in vanilla's order (hurt timer on the raw damage, then armour), charge reset on a weapon switch.
-- [ ] Off-hand and the swap key, totems, steak, ender pearls, wind charges, mace (Density, Breach, Wind Burst), spear
-  (stab, Lunge, charge).
-- [ ] Explosions (exposure, knockback, broken blocks and ground), end crystals, obsidian, respawn anchors, glowstone.
-- [ ] Observation and action for all of it: wire version 13, `features.py`, `export_model.py`, checkpoint conversion, the mod.
-- [ ] Elytra and rockets, slow falling arrows.
-- [ ] Live clients: use the new items in `azalea_bot` and the mod.
-- [ ] Scripted opponents that play the new kits.
+- [ ] **Live clients: use the new items.** Neither `azalea_bot` nor the mod presses F, takes off a chestplate
+  for an elytra, glides, places crystals or anchors, or charges a spear (`self_spear_charge` stays 0) yet.
+- [ ] **Scripted opponents that play the new kits.** They only swing the sword, so a from-scratch run has nobody
+  to learn totems, potions or crystals from.
+- [ ] **Match length, arena size and network size for the big kits.** The defaults (90 s, radius 12, 2x256) fit sword.
+- [ ] **Confirm the axe and sword kits.** The wiki gives sword
+  Sharpness V and three Protection IV pieces, where ours has none and two. sword-v1.1 trains on ours.
+- [ ] Durability (an elytra in the mace kit lasts 150 s) and bottles o' enchanting.
 
 ## Training (`training/`)
 

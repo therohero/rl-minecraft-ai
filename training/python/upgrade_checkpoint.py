@@ -24,11 +24,11 @@ def _columns(version: int, constants: dict) -> list[str]:
     new = version >= 13
     names = [f"self{k}" for k in range(29)]
     names += ["sprint_ready"] if version >= 11 else []
-    names += [f"self_v13_{k}" for k in range(8)] if new else []
+    names += [f"self_v13_{k}" for k in range(9)] if new else []
     names += [f"effect{k}" for k in range(10 if new else 9)]
-    names += [f"item{k}" for k in range(1, 32 if new else 17)]
+    names += [f"item{k}" for k in range(1, 34 if new else 17)]
     names += [f"hotbar{k}" for k in range(9)]
-    names += [f"held{k}" for k in range(32)] if new else []
+    names += [f"held{k}" for k in range(34)] if new else []
     other = 19 if new else 14 if version == 12 else 13
     for i in range(constants["max_observed_enemies"] + constants["max_observed_teammates"]):
         names += [f"other{i}_{k}" for k in range(other)]

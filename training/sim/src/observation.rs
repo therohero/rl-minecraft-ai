@@ -221,6 +221,7 @@ pub(crate) fn build(arena: &Arena, me_idx: usize, ev: StepEvents) -> Observation
         self_crossbow_loaded: flag(me.crossbow_loaded),
         self_elytra: flag(me.elytra_on),
         self_gliding: flag(me.gliding),
+        self_head_cooldown: me.head_cooldown / cfg().combat.golden_head_cooldown_seconds.max(crate::physics::DT),
         self_effects: me.effects.levels().to_vec(),
         inventory,
         hotbar,

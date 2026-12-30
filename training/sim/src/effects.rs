@@ -69,6 +69,7 @@ impl Effect {
             Item::SplashPoison => (Effect::Poison, c.potion_poison_amplifier as u8),
             Item::SplashSpeed => (Effect::Speed, c.potion_speed_amplifier as u8),
             Item::SplashFireResistance => (Effect::FireResistance, 0),
+            Item::SplashRegeneration => (Effect::Regeneration, 0),
             Item::SplashStrength => (Effect::Strength, c.potion_strength_amplifier as u8),
             _ => return None,
         })
@@ -83,7 +84,8 @@ impl Effect {
             Effect::Speed => c.potion_speed_seconds,
             Effect::Strength => c.potion_strength_seconds,
             Effect::Poison => c.potion_poison_seconds,
-            Effect::FireResistance => 180.0,
+            Effect::FireResistance => 480.0,
+            Effect::Regeneration => 90.0,
             _ => 0.0,
         }
     }

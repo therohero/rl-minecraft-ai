@@ -197,7 +197,10 @@ pub struct CombatConfig {
     pub golden_apple_saturation: f32,
     /// Golden head (UHC): more absorption, longer Regen, and it heals at
     /// **twice** the golden apple's rate.
+    /// MCTiers UHC heads: eaten in 1 s, then a 10 s cooldown; Absorption I (2 hearts) and 5 s
+    /// of Regeneration III (4 hearts).
     pub golden_head_eat_seconds: f32,
+    pub golden_head_cooldown_seconds: f32,
     pub golden_head_absorption: f32,
     pub golden_head_regen_seconds: f32,
     pub golden_head_regen_rate: f32,
@@ -398,9 +401,10 @@ impl Default for CombatConfig {
             golden_apple_regen_rate: 0.8, // Regeneration II ~= 4 HP over 5 s
             golden_apple_food: 4.0,
             golden_apple_saturation: 9.6,
-            golden_head_eat_seconds: 1.6,
-            golden_head_absorption: 6.0,
-            golden_head_regen_seconds: 8.0,
+            golden_head_eat_seconds: 1.0,
+            golden_head_cooldown_seconds: 10.0,
+            golden_head_absorption: 4.0,
+            golden_head_regen_seconds: 5.0,
             golden_head_regen_rate: 1.6, // 2x the golden apple
             golden_head_food: 4.0,
             golden_head_saturation: 9.6,

@@ -49,6 +49,9 @@ pub enum Item {
     Shield = 29,
     Elytra = 30,
     FireworkRocket = 31,
+    /// A sword with Knockback. SMP kits carry one next to the sword without.
+    KnockbackSword = 32,
+    SplashRegeneration = 33,
 }
 
 /// Every item in id order, the inverse of `Item::index`.
@@ -85,11 +88,13 @@ const ITEMS: [Item; ITEM_COUNT] = [
     Item::Shield,
     Item::Elytra,
     Item::FireworkRocket,
+    Item::KnockbackSword,
+    Item::SplashRegeneration,
 ];
 
 /// Number of `Item` variants - width of the per-player count array and the
 /// `inventory` observation block.
-pub const ITEM_COUNT: usize = 32;
+pub const ITEM_COUNT: usize = 34;
 
 /// Physical hotbar slots (vanilla: keys 1-9).
 pub const HOTBAR_SLOTS: usize = 9;
@@ -112,6 +117,15 @@ impl Item {
 
     pub fn index(self) -> usize {
         self as usize
+    }
+
+    pub fn is_sword(self) -> bool {
+        matches!(self, Item::Sword | Item::KnockbackSword)
+    }
+
+    /// Whether one slot holds several. What doesn't stack leaves its slot empty when used.
+    pub fn stacks(self) -> bool {
+        !(self.is_splash_potion() || matches!(self, Item::Totem | Item::WaterBucket | Item::LavaBucket))
     }
 
     pub fn is_ranged(self) -> bool {
@@ -145,6 +159,7 @@ impl Item {
                 | Item::SplashSpeed
                 | Item::SplashStrength
                 | Item::SplashFireResistance
+                | Item::SplashRegeneration
         )
     }
 
@@ -191,7 +206,8 @@ pub struct Gear {
     pub sharpness: u32,
     pub axe_sharpness: u32,
     pub spear_sharpness: u32,
-    /// Sword enchantments.
+    /// Sword enchantments. `knockback` is what a config adds to every sword; a
+    /// `KnockbackSword` always has Knockback I.
     pub sweeping: u32,
     pub fire_aspect: u32,
     pub knockback: u32,
@@ -210,6 +226,8 @@ pub struct Gear {
     pub wind_burst: u32,
     pub breach: u32,
     pub lunge: u32,
+    /// On the leggings: 0.15 more sneaking speed per level.
+    pub swift_sneak: u32,
     /// Arrows are tipped with Slow Falling.
     pub slow_falling_arrows: bool,
 }
@@ -262,25 +280,18 @@ impl Loadout {
         self.hotbar[..items.len()].copy_from_slice(items);
     }
 
-    /// The netherite sword and axe of the netherite kits.
-    fn netherite_melee(&mut self) {
-        self.gear = Gear {
-            netherite: true,
-            sharpness: 5,
-            axe_sharpness: 5,
-            sweeping: 3,
-            knockback: 1,
-            ..Gear::default()
-        };
-        self.give(&[(Item::Sword, 1), (Item::Axe, 1)]);
+    /// Netherite armour with Feather Falling IV boots, and Sharpness V weapons.
+    fn netherite_gear(&mut self) {
+        self.gear = Gear { netherite: true, sharpness: 5, axe_sharpness: 5, ..Gear::default() };
         self.armor = netherite();
         self.armor.fall_epf = FEATHER_FALLING_4;
     }
 }
 
-/// What a kit's players start with. The contents of the MCTiers kits come from the
-/// Minecraft Wiki's PvP tutorial, crystal's from a screenshot of the kit. Neither says
-/// how many potions, pearls and apples the others carry, so those counts are a guess.
+/// What a kit's players start with. uhc, nethop, smp, mace and spear are the kits MCTiers
+/// posts on its Discord servers, vanilla (crystal) is from a screenshot of the kit and pot
+/// from a player's description; sword and axe come from the Minecraft Wiki.
+/// Left out: durability, bottles o' enchanting and the shulker box with spare potions.
 pub fn loadout(kit: Kit) -> Loadout {
     let mut l = Loadout::empty();
     match kit {
@@ -309,141 +320,185 @@ pub fn loadout(kit: Kit) -> Loadout {
                 (Item::Cobweb, 8),
                 (Item::WaterBucket, 4),
                 (Item::LavaBucket, 2),
-                (Item::GoldenApple, 12),
+                (Item::GoldenApple, 8),
+                (Item::GoldenHead, 2),
                 (Item::Shield, 1),
             ]);
-            // Only 9 slots: the lava bucket doesn't get one, but the policy can
-            // still hotkey it into the selected slot.
+            // The bow and pickaxe are in the inventory, a hotkey away.
             l.lay_out(&[
                 Item::Sword,
                 Item::Axe,
-                Item::Pickaxe,
-                Item::Bow,
+                Item::GoldenHead,
+                Item::GoldenApple,
+                Item::WaterBucket,
+                Item::LavaBucket,
                 Item::Crossbow,
                 Item::Planks,
                 Item::Cobweb,
-                Item::WaterBucket,
-                Item::GoldenApple,
             ]);
             l.offhand = Item::Shield;
-            l.arrows = 16;
+            l.arrows = 10;
             l.crossbow_preloaded = true;
             l.gear = Gear {
-                sharpness: 1,
-                axe_sharpness: 1,
+                sharpness: 3,
                 power: 1,
                 piercing: 1,
-                efficiency: 5,
+                efficiency: 3,
+                axe_efficiency: 3,
                 ..Gear::default()
             };
-            l.armor = diamond(4.0 * 2.0);
+            l.armor = diamond(4.0 * 3.0);
         }
         Kit::Pot => {
             l.give(&[
                 (Item::Sword, 1),
-                (Item::SplashHealing, 26),
+                (Item::SplashHealing, 25),
                 (Item::SplashStrength, 3),
                 (Item::SplashSpeed, 3),
-                (Item::Steak, 64),
+                (Item::SplashRegeneration, 3),
+                (Item::Steak, 5),
             ]);
             l.lay_out(&[
                 Item::Sword,
                 Item::SplashHealing,
                 Item::SplashStrength,
                 Item::SplashSpeed,
+                Item::SplashRegeneration,
                 Item::Steak,
+                Item::SplashHealing,
+                Item::SplashHealing,
+                Item::SplashHealing,
             ]);
             l.gear = Gear { sharpness: 5, ..Gear::default() };
             l.armor = diamond(4.0 * 4.0);
             l.armor.fall_epf = FEATHER_FALLING_4;
         }
         Kit::Nethop => {
-            l.netherite_melee();
-            l.counts[Item::Axe.index()] = 0;
-            l.gear.axe_sharpness = 0;
+            l.netherite_gear();
+            l.gear.sweeping = 3;
             l.give(&[
-                (Item::SplashHealing, 20),
-                (Item::SplashStrength, 3),
-                (Item::SplashSpeed, 3),
+                (Item::KnockbackSword, 1),
+                (Item::SplashHealing, 18),
+                (Item::SplashStrength, 6),
+                (Item::SplashSpeed, 6),
                 (Item::GoldenApple, 64),
-                (Item::Totem, 5),
+                (Item::Totem, 3),
+            ]);
+            l.lay_out(&[
+                Item::KnockbackSword,
+                Item::SplashHealing,
+                Item::SplashHealing,
+                Item::SplashHealing,
+                Item::SplashHealing,
+                Item::Totem,
+                Item::SplashSpeed,
+                Item::SplashStrength,
+                Item::SplashHealing,
+            ]);
+            l.offhand = Item::GoldenApple;
+        }
+        Kit::Smp => {
+            l.netherite_gear();
+            l.gear.sweeping = 3;
+            l.gear.fire_aspect = 2;
+            l.gear.swift_sneak = 3;
+            l.give(&[
+                (Item::Sword, 1),
+                (Item::KnockbackSword, 1),
+                (Item::Axe, 1),
+                (Item::Shield, 1),
+                (Item::EnderPearl, 32),
+                (Item::GoldenApple, 128),
+                (Item::SplashStrength, 12),
+                (Item::SplashSpeed, 12),
+                (Item::SplashFireResistance, 3),
+                (Item::Totem, 1),
             ]);
             l.lay_out(&[
                 Item::Sword,
                 Item::GoldenApple,
-                Item::SplashHealing,
+                Item::EnderPearl,
+                Item::Axe,
+                Item::KnockbackSword,
                 Item::SplashStrength,
                 Item::SplashSpeed,
-                Item::Empty,
-                Item::Empty,
-                Item::Empty,
+                Item::SplashFireResistance,
                 Item::Totem,
             ]);
-            l.offhand = Item::Totem;
+            l.offhand = Item::Shield;
         }
-        Kit::Smp => {
-            l.netherite_melee();
-            l.gear.fire_aspect = 2;
+        Kit::Mace => {
+            l.netherite_gear();
+            l.gear.density = 5;
+            l.gear.wind_burst = 1;
+            l.gear.breach = 4;
             l.give(&[
+                (Item::Sword, 1),
+                (Item::Axe, 1),
+                (Item::Mace, 1),
+                (Item::BreachMace, 1),
                 (Item::Shield, 1),
-                (Item::EnderPearl, 16),
-                (Item::GoldenApple, 64),
-                (Item::SplashStrength, 4),
-                (Item::SplashSpeed, 4),
-                (Item::SplashFireResistance, 2),
+                (Item::Elytra, 1),
+                (Item::WindCharge, 128),
+                (Item::EnderPearl, 48),
+                (Item::GoldenApple, 128),
+                (Item::SplashStrength, 11),
+                (Item::SplashSpeed, 10),
                 (Item::Totem, 2),
             ]);
             l.lay_out(&[
                 Item::Sword,
                 Item::Axe,
-                Item::GoldenApple,
                 Item::EnderPearl,
-                Item::SplashStrength,
-                Item::SplashSpeed,
-                Item::SplashFireResistance,
-                Item::Empty,
-                Item::Totem,
-            ]);
-            l.offhand = Item::Shield;
-        }
-        Kit::Mace | Kit::Spear => {
-            l.netherite_melee();
-            l.gear.density = 5;
-            l.gear.wind_burst = 1;
-            l.gear.breach = 4;
-            l.give(&[
-                (Item::Shield, 1),
-                (Item::Mace, 1),
-                (Item::BreachMace, 1),
-                (Item::WindCharge, 128),
-                (Item::EnderPearl, 32),
-                (Item::GoldenApple, 64),
-                (Item::Totem, 5),
-            ]);
-            l.lay_out(&[
-                Item::Sword,
-                Item::Axe,
+                Item::GoldenApple,
+                Item::WindCharge,
+                Item::Elytra,
                 Item::Mace,
                 Item::BreachMace,
-                Item::WindCharge,
-                Item::EnderPearl,
-                Item::GoldenApple,
-                Item::Empty,
-                Item::Totem,
+                Item::Shield,
             ]);
-            l.offhand = Item::Shield;
-            if kit == Kit::Spear {
-                l.gear.spear_sharpness = 5;
-                l.gear.lunge = 3;
-                l.give(&[(Item::Spear, 1), (Item::Steak, 64)]);
-                l.hotbar[7] = Item::Spear;
-            }
+            l.offhand = Item::Totem;
+        }
+        Kit::Spear => {
+            l.netherite_gear();
+            l.gear.density = 5;
+            l.gear.wind_burst = 1;
+            l.gear.spear_sharpness = 5;
+            l.gear.lunge = 3;
+            l.give(&[
+                (Item::Sword, 1),
+                (Item::Axe, 1),
+                (Item::Spear, 1),
+                (Item::Mace, 1),
+                (Item::Shield, 1),
+                (Item::WindCharge, 192),
+                (Item::EnderPearl, 64),
+                (Item::GoldenApple, 64),
+                (Item::Steak, 64),
+                (Item::SplashStrength, 10),
+                (Item::SplashSpeed, 10),
+                (Item::Totem, 2),
+            ]);
+            l.lay_out(&[
+                Item::EnderPearl,
+                Item::Sword,
+                Item::Axe,
+                Item::Steak,
+                Item::WindCharge,
+                Item::GoldenApple,
+                Item::Spear,
+                Item::Mace,
+                Item::Shield,
+            ]);
+            l.default_slot = 1;
+            l.offhand = Item::Totem;
         }
         // Crystal PvP. The chestplate and helmet have Protection IV, the leggings and
         // boots Blast Protection IV: 2 points per level against explosions, and 0.15
         // explosion knockback resistance per level, so 2 * 4 * 0.15 = 1.2, capped at 1.
         Kit::Vanilla => {
-            l.netherite_melee();
+            l.netherite_gear();
+            l.gear.sweeping = 3;
             l.armor = Armor {
                 protection_epf: 8.0,
                 blast_epf: 16.0,
@@ -457,6 +512,8 @@ pub fn loadout(kit: Kit) -> Loadout {
             l.gear.multishot = true;
             l.gear.slow_falling_arrows = true;
             l.give(&[
+                (Item::KnockbackSword, 1),
+                (Item::Axe, 1),
                 (Item::Shield, 1),
                 (Item::GoldenApple, 64),
                 (Item::Obsidian, 128),
@@ -472,7 +529,7 @@ pub fn loadout(kit: Kit) -> Loadout {
                 (Item::FireworkRocket, 24),
             ]);
             l.lay_out(&[
-                Item::Sword,
+                Item::KnockbackSword,
                 Item::GoldenApple,
                 Item::Shield,
                 Item::Obsidian,

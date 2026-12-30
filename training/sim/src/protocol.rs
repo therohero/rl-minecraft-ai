@@ -131,9 +131,9 @@ pub const MAX_PAYLOAD: usize = 60_000;
 
 pub const ACTION_FLOATS_PER_SLOT: usize = 10;
 
-/// Fixed leading "self" fields of a wire observation row (the 36 scalars in
+/// Fixed leading "self" fields of a wire observation row (the 37 scalars in
 /// `write_wire` plus the `self_effects` block).
-pub const OBS_SELF_FLOATS: usize = 36 + OBS_EFFECT_FLOATS;
+pub const OBS_SELF_FLOATS: usize = 37 + OBS_EFFECT_FLOATS;
 /// One float per `effects::Effect`: `amplifier + 1` while active, else 0.
 pub const OBS_EFFECT_FLOATS: usize = EFFECT_COUNT;
 /// Per-item inventory counts (all `kit::Item`s except `Empty`).
@@ -323,6 +323,8 @@ pub struct Observation {
     /// 1.0 if an elytra is worn instead of the chestplate.
     pub self_elytra: f32,
     pub self_gliding: f32,
+    /// Golden head cooldown left, 0..1.
+    pub self_head_cooldown: f32,
 
     /// One float per `effects::Effect` in discriminant order: `amplifier + 1`
     /// while that effect is active, else 0. All zero unless a config hands
@@ -399,6 +401,7 @@ impl Observation {
             self.self_crossbow_loaded,
             self.self_elytra,
             self.self_gliding,
+            self.self_head_cooldown,
         ]);
         debug_assert_eq!(self.self_effects.len(), OBS_EFFECT_FLOATS);
         out.extend_from_slice(&self.self_effects);

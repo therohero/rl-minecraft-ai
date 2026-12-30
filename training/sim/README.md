@@ -54,27 +54,49 @@ to train a policy against:
   negates knockback, at the cost of sneak-speed movement. It does **not**
   interrupt the sword's attack-charge. An **axe hit disables a shield for
   5 s**.
-- **kits** (`--kit sword|axe|uhc`): the classic sword loadout (diamond
-  sword + full diamond armour, **no shield**); an axe kit adding a shield,
-  a diamond axe, a bow, a crossbow and 6 arrows; and the full Ultra
-  Hardcore kit - a shield, Sharpness/Power/Piercing gear, an **Efficiency 3
-  diamond pickaxe** (mines placed blocks - see below), golden apples &
-  heads, placeable planks/cobweb/water/lava, and (inherently) no natural
-  regen. Weapons, enchants and armour come from `kit.rs`.
+- **kits** (`--kit`), one per MCTiers mode. uhc, nethop, smp, mace and spear are the kits
+  MCTiers posts on its Discord servers, vanilla (crystal) is from a screenshot, pot from a
+  player's description; sword and axe follow the Minecraft Wiki.
+
+  | kit | what is in it |
+  |---|---|
+  | `sword` | plain diamond sword, diamond armour with 2x Protection IV and 2x III, no shield |
+  | `axe` | sword, axe, bow, crossbow, 6 arrows, shield, nothing enchanted |
+  | `uhc` | Sharpness III sword, Efficiency III axe and pickaxe, Power I bow, Piercing I crossbow, 10 arrows, shield, 8 golden apples, 2 golden heads, 128 planks, 8 cobwebs, 4 water, 2 lava, Protection III diamond; no natural regeneration |
+  | `pot` | Sharpness V diamond sword, Protection IV diamond, 25 healing II, 3 strength II, 3 speed II, 3 regeneration (1:30), 5 steak |
+  | `nethop` | netherite, one Knockback I sword, 18 healing, 6 strength, 6 speed, 3 totems, 64 golden apples in the off-hand |
+  | `smp` | netherite, Fire Aspect II swords with and without Knockback I, axe, shield, 128 golden apples, 32 pearls, 12 strength, 12 speed, 3 fire resistance, 1 totem, Swift Sneak III |
+  | `mace` | netherite, sword, axe, Density V + Wind Burst I mace, Breach IV mace, shield, elytra, 128 golden apples, 48 pearls, 128 wind charges, 11 strength, 10 speed, 2 totems |
+  | `spear` | netherite, sword, axe, Lunge III spear, Density V + Wind Burst I mace, shield, 64 golden apples, 64 steak, 64 pearls, 192 wind charges, 10 strength, 10 speed, 2 totems |
+  | `vanilla` | crystal PvP: netherite with 2x Protection IV and 2x Blast Protection IV, end crystals, obsidian, respawn anchors, glowstone, pearls, 14 totems, Breach IV mace, Quick Charge III Multishot crossbow with slow falling arrows, elytra and rockets |
+
+  Netherite weapons have Sharpness V. Left out: durability, bottles o' enchanting and the shulker
+  box of spare potions.
+- **off-hand and totems**: the last action of the held-slot head is the F key, which swaps the
+  hands. A use goes to the off-hand if the main hand has nothing to use. A totem in either hand
+  saves its holder; the next one has to be put into a hand first. Potions, totems and buckets
+  don't stack, so using one leaves its hotbar slot empty.
+- **explosions** (`explosion.rs`): end crystals (on obsidian, hit to detonate) and charged respawn
+  anchors do vanilla's damage by distance and exposure, push, and dig up to `ground_break_depth`
+  blocks into the ground. 8 levels of Blast Protection take away all of the push. Placing and
+  detonating reach the server half a trip late. `difficulty` (default `normal`) scales the damage.
+- **maces, wind charges, pearls, the spear, elytra and rockets** follow the 26.4.1 code: a smash
+  adds damage for every block fallen and resets the fall, wind charges throw you up without fall
+  damage, pearls cost 5 damage and have a cooldown, the spear stabs between 2 and 4.5 blocks,
+  lunges, and hurts by speed while levelled.
 - **splash potions** (`effects.rs`, `--config splash_potions`): a plain
   `use_item` **throws** one - it arcs under gravity and breaks on the first
   solid/entity contact, applying a status effect in a `splash_radius` cloud
-  with linear distance falloff. **Sneak + hold `use_item`** for
-  `potion_drink_seconds` (~1.6 s) instead **drinks** it (self-only, full
+  with linear distance falloff. With `potion_drink_seconds` above 0 (off by
+  default, as vanilla can't), **sneak + hold `use_item`** instead **drinks** it (self-only, full
   strength, `drink_duration_multiplier`x the splash duration; movement slows
-  and `self_eating` fills, like the golden apple). Five types - Healing,
-  Harming, Poison, Speed, Strength - driving the vanilla effect table
+  and `self_eating` fills, like the golden apple). Seven types - Healing,
+  Harming, Poison, Speed, Strength, Fire Resistance, Regeneration - driving the vanilla effect table
   (Speed/Slowness move ±%, Strength/Weakness flat melee ±, Regeneration/Poison
-  HP-over-time, Instant Health/Damage, Fire Resistance). **No kit carries
-  potions by default** - a config's `splash_potions: { poison: 2, ... }`
-  hands them to both teams.
+  HP-over-time, Instant Health/Damage, Fire Resistance). A config's
+  `splash_potions: { poison: 2, ... }` adds more to any kit.
 - **a 9-slot physical hotbar** (`kit.rs::HOTBAR_SLOTS`): the held-item
-  action (`HOTBAR_ACTION_DIM` = 9 + `ITEM_COUNT` classes) either selects a
+  action (`HOTBAR_ACTION_DIM` = 9 + `ITEM_COUNT` + 1 classes) either selects a
   *slot* (key 1-9) or **hotkeys** an owned item into the selected slot (the
   vanilla number-key swap - so every kit item is reachable past 9 slots;
   a hotkey'd item that's displaced stays in the inventory). The policy
@@ -127,7 +149,7 @@ to train a policy against:
   schedule fires that tick (the other kind's cells act as flood barriers),
   reuses its BFS buffers across ticks so a steady state allocates nothing,
   and skips the whole pass when no source is live.
-- **mining** (`uhc` only) - hold `attack` with a **pickaxe or axe** in hand
+- **mining** (kits with a pickaxe or axe) - hold `attack` with a **pickaxe or axe** in hand
   and, while the eye ray is on a **placed** block within `place_reach`, a
   break timer fills; at 100% the block is removed. Break time is
   `block_hardness * mine_seconds_per_hardness / speed`, where hardness is a
@@ -148,14 +170,14 @@ to train a policy against:
   as `self_mining` (0..1).
 - **golden apple / head**: a timed `use_item` "eat" (slowed, can't attack).
   Vanilla-like - **no instant heal**: it grants absorption and food
-  immediately and the HP comes back over time via Regeneration (the golden
-  head heals at twice the apple's rate).
+  immediately and the HP comes back over time via Regeneration. The golden
+  head is MCTiers': eaten in 1 s, 4 hearts over 5 s, 2 absorption hearts, 10 s cooldown.
 - fall damage - a **cobweb** arrests the fall and negates it.
 - **enchants** (`--config enchants`, all off by default): **Fire Aspect**
   ignites a melee target, **Flame** ignites an arrow target, **Punch** adds
   arrow knockback, **Knockback** adds melee knockback, and **Knockback
   Resistance** (an armour attribute, 0..1) scales *all* incoming knockback
-  down. Sharpness / Power / Piercing are on the `uhc` kit already.
+  down. The kits bring their own on top.
 - a **circular arena** with optional rolling terrain and a velocity-killing
   rim (no edge to fall off).
 - **UHC perimeter wall** - the `uhc` kit rings the arena rim with a solid
@@ -318,7 +340,7 @@ correctly:
     match ended, `randomize_spawns` re-rolls terrain + spawns *in place* -
     the "instant reset" the training loop needs.
 
-## Observation layout (wire row, `WIRE_VERSION 12`)
+## Observation layout (wire row, `WIRE_VERSION 13`)
 
 Horizontal positions and velocities are in the observer's yaw frame: x is
 toward its left, z is straight ahead (before v10 positions were rotated the
@@ -330,20 +352,21 @@ repeat for the nearest `k` (short lists zero-padded; `present` flag first).
 
 | block | floats | contents |
 |---|---|---|
-| self | 28 | hp, vel xyz, yaw, pitch, on_ground, attack_cooldown, ping_ms, shield, dist_from_center, ground_height, slope_forward, slope_right, hurt, held, absorption, eating, bow_draw, burning, shield_disabled, arrows, slot, swap_lockout, food, sneaking, mining, sprint_ready (a charged hit now would be a sprint hit; 0 after one until the next W-tap) |
-| self_effects | `EFFECT_COUNT` = 9 | `amplifier + 1` while active else 0, per `effects.rs::Effect`: speed, slowness, strength, weakness, regeneration, poison, instant_health, instant_damage, fire_resistance (the two instants never persist ⇒ always 0) |
-| inventory | `ITEM_COUNT-1` = 16 | per-item counts (sword…golden_head, then the 5 splash potions), clamped + normalized |
+| self | 37 | hp, vel xyz, yaw, pitch, on_ground, attack_cooldown, ping_ms, shield, dist_from_center, ground_height, slope_forward, slope_right, hurt, held, absorption, eating, bow_draw, burning, shield_disabled, arrows, slot, swap_lockout, food, sneaking, mining, sprint_ready (a charged hit now would be a sprint hit; 0 after one until the next W-tap), offhand item, fall_distance, pearl_cooldown, wind_cooldown, spear_charge, crossbow_loaded, elytra, gliding, head_cooldown |
+| self_effects | `EFFECT_COUNT` = 10 | `amplifier + 1` while active else 0, per `effects.rs::Effect`: speed, slowness, strength, weakness, regeneration, poison, instant_health, instant_damage, fire_resistance, slow_falling (the two instants never persist ⇒ always 0) |
+| inventory | `ITEM_COUNT-1` = 33 | per-item counts in `kit.rs::Item` order, clamped + normalized |
 | hotbar | `HOTBAR_SLOTS` = 9 | the kit's slot→item id layout |
-| enemies | 14 × `max_observed_enemies` | present, hp+absorption, rel xyz (yaw-rotated), vel xyz, ground_height, blocking, eating, held_ranged, sneaking, hurt (what is left of their 20-tick damage timer) |
-| teammates | 14 × `max_observed_teammates` | same shape as an enemy block |
-| projectiles | 7 × `max_observed_projectiles` | present, rel xyz, vel xyz |
-| block view | 4 × `block_view_size²` | per column: top_rel (normalized), water, lava, cobweb - row-major, back-left first |
+| enemies | 19 × `max_observed_enemies` | present, hp+absorption, rel xyz (yaw-rotated), vel xyz, ground_height, blocking, eating, held_ranged, sneaking, hurt (what is left of their 20-tick damage timer), held_mace, held_spear, held_explosive, totem, gliding |
+| teammates | 19 × `max_observed_teammates` | same shape as an enemy block |
+| projectiles | 8 × `max_observed_projectiles` | present, rel xyz, vel xyz, kind (1 arrow, 2 splash potion, 3 pearl, 4 wind charge) |
+| crystals | 4 × `max_observed_crystals` (4 with `vanilla`, else 0) | present, rel xyz |
+| block view | 4 × `block_view_size²` | per column: top_rel (normalized), water, lava, cobweb - row-major, back-left first. While crystals are observed 6 floats: also obsidian on top, and a respawn anchor's (charge + 1) / 5 |
 | globals | 3 | time_left, enemies_alive, teammates_alive |
 | events | 7 | reward, damage_dealt, damage_taken, swept, won, lost, done - **dropped** before the policy sees it; the trainer reads reward/done/won/lost off these columns directly |
 
 The policy input is slightly wider than the wire row: `features.py` expands
-`self_yaw` / `self_pitch` each into a `(sin, cos)` pair (+2) and drops the 7
-event floats.
+`self_yaw` / `self_pitch` each into a `(sin, cos)` pair (+2), adds the held item one-hot (+`ITEM_COUNT`, after the hotbar) and
+drops the 7 event floats.
 
 ## Where things live
 
@@ -356,8 +379,11 @@ event floats.
 | `src/player.rs` | the `Player` entity and its whole per-tick self-update: input (look / hotbar / item use), physics integration (`integrate` - gravity/swim, then `collision::move_with_collision`; the pre-move block contact is sampled once by `arena` and passed in), the hunger / saturation / exhaustion economy, environmental effects (`apply_block_effects`, incl. fluid push), consumables, damage application, spawn / respawn, the per-tick public-state snapshot ring that laggy observers read |
 | `src/collision.rs` | vanilla per-axis AABB move against the voxel world: swept-box candidate gather (`solid_boxes`), Y/X/Z clip, the 0.6 `maxUpStep` step-up, the sneak edge back-off, and `push_out_of_solids` |
 | `src/combat.rs` | melee: `swing` (the client's half: eye-ray target pick against the attacker's ping-delayed view of others) and `land` (the server's, half a ping later: reach re-check against the target's current position, damage + knockback, sprint-reset, attack exhaustion, sweep AoE), per-weapon stats, attack-charge scaling, crit (falling / not-in-water) / sweep (walking speed at most) / sprint classification, shield block (arc), axe disable, i-frame / last-damage rule |
+| `src/explosion.rs` | blasts: exposure, damage, push, broken blocks and ground |
+| `src/crystal.rs` | end crystals and where one fits |
+| `src/spear.rs` | the spear's stab, Lunge and charge |
 | `src/projectile.rs` | in-flight arrows / bolts **and thrown splash potions**: spawning, ballistic flight, swept-ray collision; arrows deal damage through armour / shield / i-frames + Piercing + knockback, potions break and apply their effect in a `splash_radius` cloud with distance falloff |
-| `src/effects.rs` | the status-effect table on each `Player` (`StatusEffects`): the 9 `Effect`s, vanilla stacking rules, per-tick Regen/Poison, the move-speed and melee-damage modifiers, and the splash-potion → effect mapping |
+| `src/effects.rs` | the status-effect table on each `Player` (`StatusEffects`): the 10 `Effect`s, vanilla stacking rules, per-tick Regen/Poison, the move-speed and melee-damage modifiers, and the splash-potion → effect mapping |
 | `src/observation.rs` | `Arena` state -> the wire `Observation` one slot sees (self-relative, nearest few others / arrows, inventory + hotbar, block-grid view, reward + event flags) - the mirror of `training/python/features.py` |
 | `src/kit.rs` | the `Item` enum, `HOTBAR_SLOTS` / `HOTBAR_ACTION_DIM`, and the per-kit loadout (items + counts, the 9-slot hotbar layout, enchant levels, armour) |
 | `src/blocks.rs` | the sparse block grid over the voxel terrain: the unified `is_solid_cell` predicate (terrain ground + placed solids + the implicit `uhc` rim wall), `Cell` (stored `(x,z,y)`-ordered), voxel-DDA ray-blocking + face-offset placement (`raycast_place_target`) + pickaxe mine targeting (`raycast_mine_target` - placed blocks only, never floor/wall), water/lava flow on per-fluid schedules (per-kind selective reflood, reused scratch, skipped when sourceless) + **source-first** drain, flow-vector push, lava+water -> stone/cobblestone/obsidian, fluid/cobweb overlap, `support_y`, the column-view observation |
@@ -374,11 +400,11 @@ the full list. Top-level fields, by area:
 
 | area | fields |
 |---|---|
-| **match setup** | `kit`, `team_size`, `friendly_fire`, `match_time_seconds`, `natural_regen` |
+| **match setup** | `kit`, `difficulty`, `team_size`, `friendly_fire`, `match_time_seconds`, `natural_regen` |
 | **input model** | `attribute_swapping`; `input_order` - `legacy` (`hotbar->attack->use`, as in 26.4.1; the default) or `modern` (26.2-pre-2 `attack->use->hotbar`, which forces `attribute_swapping` off and adds a `combat.swap_lockout_seconds` cost per hotbar switch) |
 | **arena** | `arena_radius`, `terrain_max_amplitude`, `terrain_flat_only`, and the rim wall `arena_walls` / `arena_wall_height` (forced on for the `uhc` kit) |
-| **observation** | `max_observed_enemies` / `_teammates` / `_projectiles`, `block_view_size` |
-| **splash potions** | `splash_potions: { healing, harming, poison, speed, strength }` - per-player starting counts, all 0 by default (no kit carries potions) |
+| **observation** | `max_observed_enemies` / `_teammates` / `_projectiles` / `_crystals`, `block_view_size` |
+| **splash potions** | `splash_potions: { healing, harming, poison, speed, strength }` - per-player counts on top of the kit's, all 0 by default |
 | **enchants** | `enchants: { fire_aspect, flame, punch, knockback, knockback_resistance }` - per-player levels (0..1 for resistance), all 0 by default |
 | **latency (domain randomization)** | `min_ping_ms` / `max_ping_ms` (5 / 200), `ping_jitter_ms`; `lag_spikes_per_minute` (default 0) and `lag_spike_max_ms`. A player's ping is rolled once per match: 20-50 ms 45 % of the time, 50-125 ms 30 %, 5-20 ms 17 %, 125-200 ms 8 % (`arena.rs::PING_BANDS`) |
 | **regularizer** | `max_look_delta` (the per-tick crosshair clamp) |
@@ -443,7 +469,6 @@ A few things stay a conscious simplification or a training-only choice:
 - **Splash potions (thrown *and* drunk) and the Fire Aspect / Flame /
   Punch / Knockback / Knockback Resistance enchants are modelled; there's
   no *separate* drink-potion item and no rest of the enchant table
-  (Sharpness/Power/Piercing aside)** - and no kit carries potions or these
-  enchants unless a config opts in (`splash_potions`, `enchants`).
+  (Sharpness/Power/Piercing aside)**. `splash_potions` and `enchants` add them to any kit.
 - **The golden head** is a UHC-server item, not vanilla; it lives only in
   the `uhc` kit.

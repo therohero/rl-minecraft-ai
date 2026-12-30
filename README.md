@@ -215,7 +215,7 @@ definition.
   vanilla per-tick movement/collision on a voxel world, raycast melee with
   the vanilla two-step (client picks off its latency-stale view, server
   re-validates reach), the 1.0 s i-frame window, shields, sweep, bows,
-  three kits, placeable blocks + flowing fluids, hunger, opt-in splash
+  every MCTiers kit, placeable blocks + flowing fluids, hunger, opt-in splash
   potions (9-effect status table) and enchants (Fire Aspect / Flame /
   Punch / Knockback / Knockback Resistance), and simulated network latency
   as a domain-randomization knob. It runs `N` arenas in

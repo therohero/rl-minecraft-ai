@@ -183,6 +183,7 @@ def main():
         "self_sprint_ready (0/1)", "self_offhand (/16)", "self_fall_distance (/10)",
         "self_pearl_cooldown (0..1)", "self_wind_cooldown (0..1)", "self_spear_charge (0..1)",
         "self_crossbow_loaded (0/1)", "self_elytra (0/1)", "self_gliding (0/1)",
+        "self_head_cooldown (0..1)",
     ]
     # The `self_effects` block (WIRE_VERSION 9), one float per effects.rs::Effect
     # in enum order: `(amplifier + 1) / 4` while active, else 0.
@@ -206,7 +207,8 @@ def main():
         "splash_healing", "splash_harming", "splash_poison", "splash_speed", "splash_strength",
         "splash_fire_resistance", "mace", "breach_mace", "spear", "wind_charge", "ender_pearl",
         "totem", "end_crystal", "obsidian", "respawn_anchor", "glowstone", "steak", "shield",
-        "elytra", "firework_rocket",
+        "elytra", "firework_rocket", "knockback_sword",
+        "splash_regeneration",
     ]
     proj_fields = ["present (0/1)", "rel_x", "rel_y", "rel_z", "vel_x", "vel_y", "vel_z", "kind (/4)"]
     crystal_fields = ["present (0/1)", "rel_x", "rel_y", "rel_z"]
@@ -220,26 +222,29 @@ def main():
         "sword": ["sword"] + ["empty"] * 8,
         "axe": ["sword", "axe", "bow", "crossbow"] + ["empty"] * 5,
         "uhc": [
-            "sword", "axe", "pickaxe", "bow", "crossbow",
-            "planks", "cobweb", "water_bucket", "golden_apple",
+            "sword", "axe", "golden_head", "golden_apple", "water_bucket",
+            "lava_bucket", "crossbow", "planks", "cobweb",
         ],
-        "pot": ["sword", "splash_healing", "splash_strength", "splash_speed", "steak"] + ["empty"] * 4,
+        "pot": [
+            "sword", "splash_healing", "splash_strength", "splash_speed", "splash_regeneration", "steak",
+            "splash_healing", "splash_healing", "splash_healing",
+        ],
         "nethop": [
-            "sword", "golden_apple", "splash_healing", "splash_strength", "splash_speed",
-            "empty", "empty", "empty", "totem",
+            "knockback_sword", "splash_healing", "splash_healing", "splash_healing", "splash_healing",
+            "totem", "splash_speed", "splash_strength", "splash_healing",
         ],
         "smp": [
-            "sword", "axe", "golden_apple", "ender_pearl", "splash_strength", "splash_speed",
-            "splash_fire_resistance", "empty", "totem",
+            "sword", "golden_apple", "ender_pearl", "axe", "knockback_sword", "splash_strength",
+            "splash_speed", "splash_fire_resistance", "totem",
         ],
         "mace": [
-            "sword", "axe", "mace", "breach_mace", "wind_charge", "ender_pearl", "golden_apple", "empty", "totem",
+            "sword", "axe", "ender_pearl", "golden_apple", "wind_charge", "elytra", "mace", "breach_mace", "shield",
         ],
         "spear": [
-            "sword", "axe", "mace", "breach_mace", "wind_charge", "ender_pearl", "golden_apple", "spear", "totem",
+            "ender_pearl", "sword", "axe", "steak", "wind_charge", "golden_apple", "spear", "mace", "shield",
         ],
         "vanilla": [
-            "sword", "golden_apple", "shield", "obsidian", "end_crystal", "respawn_anchor",
+            "knockback_sword", "golden_apple", "shield", "obsidian", "end_crystal", "respawn_anchor",
             "glowstone", "ender_pearl", "totem",
         ],
     }
