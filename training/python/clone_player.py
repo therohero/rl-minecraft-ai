@@ -36,9 +36,10 @@ HURT_TICKS = 20  # the sim's hurt_invulnerability_seconds
 GROUND_DRAG, AIR_DRAG = 0.6 * 0.91, 0.91  # sim physics.rs, as in the live bot
 MOVE_STD = 0.15  # spread of the movement inputs: small enough that "no key" can be a sure thing
 MAX_STEP = 1.5  # blocks per tick; anything faster is a respawn or a teleport
-# Processed observation columns the copy may use: own hp, velocity, pitch, on
+MIN_SPREAD = 0.05  # inputs that hardly vary in the recordings aren't blown up beyond this
+# Processed observation columns the copy may use: own hp, velocity, sin(pitch), on
 # ground, attack charge, hurt; the enemy's hp, position and velocity.
-OWN_COLUMNS = [0, 1, 2, 3, 6, 7, 8, 9, 16]
+OWN_COLUMNS = [0, 1, 2, 3, 6, 8, 9, 16]
 ENEMY_COLUMNS = range(1, 8)
 # `T` lines: T,tick,name,x,y,z,yaw,pitch,on_ground,health,absorption,sprinting,keys,gamemode,item,attack_charge,...
 _T_FIELDS = 16
@@ -175,7 +176,7 @@ def train_clone(obs: np.ndarray, actions: np.ndarray, epochs: int = 60, seed: in
     cols = used_columns()
     centre, scale = torch.zeros(obs.shape[1]), torch.zeros(obs.shape[1])
     centre[cols] = train_x[:, cols].mean(0)
-    scale[cols] = 1.0 / train_x[:, cols].std(0).clamp_min(1e-2)
+    scale[cols] = 1.0 / train_x[:, cols].std(0).clamp_min(MIN_SPREAD)
 
     model = ActorCritic(obs.shape[1])
     model.continuous_log_std.requires_grad_(False)  # set by hand: movement here, turns below
