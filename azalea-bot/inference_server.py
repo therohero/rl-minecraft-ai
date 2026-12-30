@@ -84,7 +84,12 @@ import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
-import torch
+
+# The policy is tiny and answers one observation at a time, so more threads only
+# burn CPU. This has to be set before torch loads: torch.set_num_threads counts for
+# the calling thread only, and every connection is answered by a new one.
+os.environ["OMP_NUM_THREADS"] = "1"
+import torch  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "training", "python"))
 import features  # noqa: E402
@@ -418,10 +423,6 @@ def main():
         "(default 1.0 = the exact trained distribution)",
     )
     args = parser.parse_args()
-
-    # This policy trunk is tiny and served one observation at a time; extra
-    # intra-op threads only add scheduling overhead per request.
-    torch.set_num_threads(1)
 
     PolicyHandler.sample = args.sample
     PolicyHandler.temperature = args.temperature
