@@ -11,6 +11,7 @@ from ppo_agent import (
     ActorCritic,
     PolicyStack,
     RolloutBuffer,
+    _below_a_step,
     explore_loss,
     mirror_loss,
     sample_actions,
@@ -303,11 +304,11 @@ def test_sampled_actions_follow_the_policy():
 
 def test_explore_loss_brings_a_lost_jump_back_and_leaves_the_rest_alone():
     torch.manual_seed(0)
-    model = ActorCritic(obs_dim=6, hidden_size=16, num_layers=1)
+    model = ActorCritic(obs_dim=features.OBS_DIM, hidden_size=16, num_layers=1)
     with torch.no_grad():
         model.binary_logits.weight.zero_()
         model.binary_logits.bias[:] = torch.tensor([-9.0, -9.0, 9.0, -9.0, -9.0])
-    obs, opt = torch.randn(64, 6), torch.optim.SGD([model.binary_logits.bias], lr=0.2)
+    obs, opt = torch.zeros(64, features.OBS_DIM), torch.optim.SGD([model.binary_logits.bias], lr=0.2)
     for _ in range(300):
         opt.zero_grad()
         explore_loss(model, obs, 0.01).backward()
@@ -318,3 +319,21 @@ def test_explore_loss_brings_a_lost_jump_back_and_leaves_the_rest_alone():
     with torch.no_grad():
         model.binary_logits.bias[0], model.binary_logits.bias[2] = 2.0, 0.0
         assert explore_loss(model, obs, 0.01) == 0.0, "nothing to do above the floor"
+
+
+def test_a_player_below_a_step_tries_to_jump_more_often():
+    amplitude = features.active_constants().terrain_max_amplitude
+    obs = torch.zeros(4, features.OBS_DIM)
+    obs[1:, 14] = 1.0 / amplitude  # a block ahead
+    obs[2, 3] = 0.2  # but walking
+    obs[3, 14] = 2.0 / amplitude  # too high to climb
+    assert _below_a_step(obs).tolist() == [False, True, False, False]
+
+    model = ActorCritic(obs_dim=features.OBS_DIM)
+    with torch.no_grad():
+        model.binary_logits.weight.zero_()
+        model.binary_logits.bias[:] = torch.tensor([-2.0, 0.0, 0.0, 0.0, 0.0])  # jumps 12% of the time
+        assert [explore_loss(model, row[None], 0.03).item() > 0 for row in obs] == [False, True, False, False]
+        alone = explore_loss(model, obs[1:2], 0.03)
+        among_many = explore_loss(model, torch.cat([obs[1:2], obs[:1].expand(999, -1)]), 0.03)
+        torch.testing.assert_close(alone, among_many)  # being rare doesn't weaken it

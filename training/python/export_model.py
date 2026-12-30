@@ -312,8 +312,9 @@ def main():
         "continuous_action_order": ["move_x", "move_z", "yaw_delta", "pitch_delta"],
         "continuous_action_range": [-1.0, 1.0],
         "binary_action_dim": BINARY_ACTION_DIM,
-        "binary_action_order": ["jump", "attack", "sprint", "use_item", "sneak"],
+        "binary_action_order": features.BINARY_ACTION_ORDER,
         "binary_action_threshold": 0.5,
+        "sampled_buttons": features.SAMPLED_BUTTONS,
         "policy_outputs": (
             ["cont_mean", "cont_std", "binary_probs", "slot_probs", "lstm_h", "lstm_c"]
             if lstm_hidden

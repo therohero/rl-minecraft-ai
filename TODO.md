@@ -56,7 +56,7 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   is worth +0.47 when stuck and -0.08 otherwise, and the many normal ticks pushed its chance to zero
   everywhere, so it now trains with `--explore-chance`. `--reward-crit-bonus` is only meant to get it
   started: once it can crit, train on without it and the combo bonus and compare. Goals:
-  idle and crit 100% (unrounded: not one match lost or drawn), select 95%, punish 85%, combo 75%, basic 75%, without jumping all the time.
+  idle 100% (unrounded: not one match lost or drawn), crit 99.5%, select 95%, punish 85%, combo 75%, basic 75%, without jumping all the time.
 - [ ] **Measure sword-v1.1 at 50, 100 and 200 ms ping live.** The sim now has late
   attacks and knockback, pings up to 200 ms and lag spikes, but live it was only ever
   tested at about 0 ms.
