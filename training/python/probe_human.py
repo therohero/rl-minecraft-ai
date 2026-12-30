@@ -6,6 +6,8 @@ it against the scripted bot and measures what an onlooker would notice:
   * **facing** - share of ticks with the enemy within 30 deg of the crosshair;
   * **lost enemy** - share of ticks in which the enemy has been behind the player
     for over 2 s (some matches start looking away, so it has to turn around);
+  * **turn back** - of the times the enemy was suddenly behind (over 135 deg, less than
+    90 a tick before, or at the start), the share in which it faced it within 1.5 s;
   * **spins** - full 360 deg turns in one direction, per minute;
   * **turn rate** - mean crosshair yaw speed (deg/s);
   * **shake** - how often per second the yaw turn flips direction (> 1 deg/tick
@@ -46,6 +48,7 @@ from opponents import SCRIPTED_STYLES, STRAFE_HABITS, ScriptedOpponent, enemy0_o
 
 TICKS_PER_SECOND = 20
 FACING_RAD = math.radians(30)
+TURN_BACK_TICKS = 30
 SHAKE_RAD = math.radians(1)
 REACH = 3.5
 STRAFE_DEAD_ZONE = 0.25  # below this neither live client presses a strafe key
@@ -53,6 +56,7 @@ STRAFE_DEAD_ZONE = 0.25  # below this neither live client presses a strafe key
 LIMITS = {
     "facing_pct": (75.0, True),
     "lost_enemy_pct": (1.0, False),
+    "turn_back_pct": (90.0, True),
     "spins_per_min": (1.0, False),
     "shakes_per_s": (3.0, False),
     "swing_on_target_pct": (50.0, True),
@@ -73,6 +77,9 @@ class Tracker:
     def __init__(self, n: int) -> None:
         self.behind = np.zeros(n)  # ticks in a row with the enemy behind
         self.lost = 0
+        self.prev_error = np.zeros(n)
+        self.turning = np.full(n, -1)  # ticks since the enemy was suddenly behind, -1 = it isn't
+        self.turn_backs = self.turned_back = 0
         self.turned = np.zeros(n)  # signed yaw since the last direction change
         self.prev_yaw = np.zeros(n)
         self.ticks = self.seen = self.facing = self.spins = self.shakes = 0
@@ -99,6 +106,7 @@ class Tracker:
         self.facing += int((present & (error < FACING_RAD)).sum())
         self.behind = np.where(present & (error > math.pi / 2) & ~dones, self.behind + 1, 0)
         self.lost += int((self.behind > 2 * TICKS_PER_SECOND).sum())
+        self._update_turn_back(error, present, dones)
         self.yaw_sum += float(np.abs(yaw).sum())
         self.swings += int(attack.sum())
         self.on_target += int((attack & present & (error < FACING_RAD) & (np.hypot(rel_x, rel_z) < REACH)).sum())
@@ -121,11 +129,24 @@ class Tracker:
         self.turned[full | dones] = 0.0
         self.prev_yaw = np.where(dones, 0.0, yaw)
 
+    def _update_turn_back(self, error: np.ndarray, present: np.ndarray, dones: np.ndarray) -> None:
+        self.turning = np.where(self.turning >= 0, self.turning + 1, -1)
+        faced = (self.turning >= 0) & present & (error < FACING_RAD)
+        self.turned_back += int(faced.sum())
+        self.turn_backs += int((faced | (self.turning >= TURN_BACK_TICKS)).sum())
+        self.turning[faced | (self.turning >= TURN_BACK_TICKS)] = -1
+        self.turning[(self.turning < 0) & present & (error > math.radians(135)) & (self.prev_error < math.pi / 2)] = 0
+        # A match that ends cuts the turn short, which says nothing about it.
+        self.turning[dones] = -1
+        self.prev_error = np.where(dones, 0.0, error)
+
     def summary(self) -> dict:
         seconds = max(self.ticks, 1) / TICKS_PER_SECOND
         return {
             "facing_pct": 100 * self.facing / max(self.seen, 1),
             "lost_enemy_pct": 100 * self.lost / max(self.seen, 1),
+            # With none to judge (views aren't thrown around) it counts as fine.
+            "turn_back_pct": 100 * self.turned_back / self.turn_backs if self.turn_backs else 100.0,
             "spins_per_min": 60 * self.spins / seconds,
             "turn_deg_per_s": math.degrees(self.yaw_sum) / seconds,
             "shakes_per_s": self.shakes / seconds,

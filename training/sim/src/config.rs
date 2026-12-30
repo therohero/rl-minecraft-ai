@@ -558,9 +558,9 @@ pub struct RewardConfig {
     /// `approach_per_block * starting distance`, and it can't be farmed by
     /// oscillating. Gives a random policy a gradient toward the fight.
     pub approach_per_block: f32,
-    /// Shaping (default 0 = off): potential `phi = aim_bonus * cos(angle
-    /// between the look ray and the direction from the eye to the nearest
-    /// living enemy's centre)`; the reward is its per-tick change. Same
+    /// Shaping (default 0 = off): potential `phi = aim_bonus * cos(error)`,
+    /// with the sideways and up/down error to the nearest living enemy's centre
+    /// together (as in `aim_error_penalty`); the reward is its per-tick change. Same
     /// telescoping bound (`<= 2 * aim_bonus` per match).
     pub aim_bonus: f32,
     /// Penalty (subtracted) when a match ends with no winner (a timeout on
@@ -580,7 +580,7 @@ pub struct RewardConfig {
     /// not telescope: looking away keeps costing.
     pub aim_error_penalty: f32,
     /// Human-likeness (default 0 = off): penalty per wasted swing - the full
-    /// amount for hitting nobody, `1 - attack charge` of it for a hit thrown
+    /// amount per tick of holding attack with nobody under the crosshair, `1 - attack charge` of it for a hit thrown
     /// before the weapon recharged. Makes holding attack a bad deal.
     pub swing_waste_penalty: f32,
     /// Subtracted per press or release of jump, sneak or use and per strafe

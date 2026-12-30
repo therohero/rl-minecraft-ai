@@ -29,6 +29,8 @@ to train a policy against:
   `handleInteract`). A target that dodges out of range during the
   round-trip takes nothing, even though the laggy attacker's screen showed
   a clean hit - only the swing (and its attack-cooldown reset) happened,
+  Attacking with nobody under the crosshair does nothing and keeps the
+  weapon charged, because neither live client clicks at thin air
 - vanilla's attack-charge damage scaling, critical hits (falling, not in
   water, not sprinting), sprint-hit knockback - **a landed sprint-hit
   uses up your sprint**: like on a real server, holding W keeps you fast but
@@ -378,7 +380,7 @@ the full list. Top-level fields, by area:
 | **regularizer** | `max_look_delta` (the per-tick crosshair clamp) |
 | **movement input** | `movement_keys` (default true): a movement input past 0.25 is a fully pressed key, below it none - the only thing the live clients can do. `false` = analog speeds |
 | **start view** | `random_start_view` (default 0.5): chance that a player starts a match looking in a random direction instead of at the enemy, and that a match starts at a random distance (from 2 blocks) instead of far apart, so a policy keeps knowing how to turn around. `random_turns_per_minute` (default 0) also throws a player's view around mid-match |
-| **reward weights** | the `reward` block: `per_hp_dealt` / `per_hp_taken` / `win` / `loss` / `sweep_penalty` / `friendly_fire_penalty`, plus opt-in shaping (all 0 = off): `approach_per_block` and `aim_bonus` (potential-based - reward is the per-tick change of `-approach·dist + aim·cos(aim error)` vs the nearest living enemy, so they telescope and can't be farmed) and `draw_penalty` (subtracted when a match ends with equal team HP), and the human-likeness penalties `turn_penalty`, `turn_jerk_penalty`, `aim_error_penalty`, `swing_waste_penalty`, `fidget_penalty`, `jump_penalty` (per jump off the ground; 0 = off), `strafe_bias_penalty` (per tick, times how one-sided the last ~2 s of strafing were), and `combo_bonus` (each full melee hit after the first in a row without being hit back pays this times the hits already in the row, at most 3, and costs the victim the same; 0 = off). Shaping changes only the scalar `reward`; the observation layout and `WIRE_VERSION` are unchanged |
+| **reward weights** | the `reward` block: `per_hp_dealt` / `per_hp_taken` / `win` / `loss` / `sweep_penalty` / `friendly_fire_penalty`, plus opt-in shaping (all 0 = off): `approach_per_block` and `aim_bonus` (potential-based - reward is the per-tick change of `-approach·dist + aim·cos(aim error)`, sideways and up/down error together, vs the nearest living enemy, so they telescope and can't be farmed) and `draw_penalty` (subtracted when a match ends with equal team HP), and the human-likeness penalties `turn_penalty`, `turn_jerk_penalty`, `aim_error_penalty`, `swing_waste_penalty`, `fidget_penalty`, `jump_penalty` (per jump off the ground; 0 = off), `strafe_bias_penalty` (per tick, times how one-sided the last ~2 s of strafing were), and `combo_bonus` (each full melee hit after the first in a row without being hit back pays this times the hits already in the row, at most 3, and costs the victim the same; 0 = off). Shaping changes only the scalar `reward`; the observation layout and `WIRE_VERSION` are unchanged |
 
 The `combat` block then holds the fine-grained numbers, grouped roughly as:
 

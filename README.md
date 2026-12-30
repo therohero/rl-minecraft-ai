@@ -425,8 +425,8 @@ Seven more flags, also off by default, push toward human-looking behaviour:
 `--reward-turn-penalty` (per radian the crosshair moves, so spinning costs),
 `--reward-turn-jerk-penalty` (per radian the turn rate changes, so shaking
 costs), `--reward-aim-error-penalty` (per tick, scaled by the angle to the
-nearest enemy), `--reward-swing-waste-penalty` (per swing that misses or is
-thrown uncharged) and `--reward-fidget-penalty` (per press or release of jump,
+nearest enemy), `--reward-swing-waste-penalty` (per tick of holding attack
+with nobody under the crosshair, and per hit thrown uncharged) and `--reward-fidget-penalty` (per press or release of jump,
 sneak or use and per strafe or hotbar change, and a little for holding them).
 `--reward-jump-penalty` makes each jump cost something, and
 `--reward-strafe-bias-penalty` makes always strafing to the same side cost

@@ -259,7 +259,9 @@ pub(crate) fn weapon_for(base_item: Item, held: Item, sharpness: u32) -> Weapon 
     }
 }
 
-/// Resolve player `i`'s melee swing this tick: eye-ray target pick, damage +
+/// Resolve player `i`'s melee swing this tick. Like both live clients, it only
+/// clicks with an enemy under the crosshair: holding attack at thin air keeps the
+/// weapon charged. Otherwise: eye-ray target pick, damage +
 /// knockback, the sprint-reset + attack exhaustion, and the sweep AoE.
 #[allow(clippy::needless_range_loop)]
 pub(crate) fn resolve_melee(
@@ -293,6 +295,11 @@ pub(crate) fn resolve_melee(
                 target = Some((j, t));
             }
         }
+    }
+
+    if target.is_none() {
+        ev[i].swing_waste = 1.0;
+        return;
     }
 
     // Server-side re-validation (vanilla `handleInteract`): the pick above

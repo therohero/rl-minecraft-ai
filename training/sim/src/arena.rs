@@ -84,7 +84,7 @@ pub(crate) struct StepEvents {
     /// Angle to the nearest living enemy / pi (0 = dead on, 1 = behind).
     /// Only computed while `aim_error_penalty` is on.
     pub aim_error: f32,
-    /// 1 for a swing that hit nobody, `1 - charge` for one that connected.
+    /// 1 for holding attack with nobody under the crosshair (or a hit the server refused), `1 - charge` for one that connected.
     pub swing_waste: f32,
     /// Button churn this tick, see [`fidget`].
     pub fidget: f32,
@@ -143,25 +143,13 @@ fn horizontal_dist(a: &Player, b: &Player) -> f32 {
 }
 
 /// `-approach_per_block * dist + aim_bonus * cos(aim error)` of `me` against
-/// `enemy` (eye -> enemy centre; `feet-to-feet + (half height - eye height)`).
+/// `enemy`, with the error from [`aim_error`].
 fn potential(r: &crate::config::RewardConfig, me: &Player, enemy: &Player) -> f32 {
     let mut phi = -r.approach_per_block * horizontal_dist(me, enemy);
     if r.aim_bonus != 0.0 {
-        phi += r.aim_bonus * aim_cos(me, enemy);
+        phi += r.aim_bonus * (std::f32::consts::PI * aim_error(me, enemy)).cos();
     }
     phi
-}
-
-/// Cosine of the angle between `me`'s look ray and the direction from its eye
-/// to `enemy`'s centre.
-fn aim_cos(me: &Player, enemy: &Player) -> f32 {
-    let to = Vec3::new(
-        enemy.pos.x - me.pos.x,
-        enemy.pos.y - me.pos.y + PLAYER_HEIGHT * 0.5 - EYE_HEIGHT,
-        enemy.pos.z - me.pos.z,
-    );
-    let look = look_direction(me.yaw, me.pitch);
-    (look.x * to.x + look.y * to.y + look.z * to.z) / to.length().max(1e-3)
 }
 
 /// How far `me` aims past `enemy`'s centre: sideways and up/down error together,
@@ -1775,6 +1763,30 @@ mod tests {
     }
 
     #[test]
+    fn attacking_thin_air_keeps_the_sword_charged() {
+        let charge_after = |yaw: f32| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[0].yaw = yaw;
+            a.players[0].time_since_last_attack = 10.0;
+            let mut ev = vec![StepEvents::default(); 2];
+            combat::resolve_melee(0, &mut a.players, &a.world, &a.terrain, &mut ev);
+            a.players[0].time_since_last_attack
+        };
+        assert_eq!(charge_after(std::f32::consts::PI), 10.0, "the live clients don't click at nothing");
+        assert_eq!(charge_after(0.0), 0.0, "a hit uses the charge");
+    }
+
+    #[test]
+    fn looking_at_the_sky_is_no_better_aim_at_an_enemy_behind() {
+        let r = crate::config::RewardConfig { aim_bonus: 1.0, ..Default::default() };
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        a.players[0].yaw += std::f32::consts::PI;
+        let level = potential(&r, &a.players[0], &a.players[1]);
+        a.players[0].pitch = -1.4;
+        assert!(potential(&r, &a.players[0], &a.players[1]) <= level + 1e-3);
+    }
+
+    #[test]
     fn a_steady_turn_has_no_jerk_but_a_reversal_does() {
         let mut a = duel(combat::MAX_HP, combat::MAX_HP);
         let turn = |d: f32| Action { yaw_delta: d, ..noop() };
@@ -1782,7 +1794,7 @@ mod tests {
         assert!((a.prev_turn[0].0 - 0.1).abs() < 1e-5);
         a.step(&[turn(-0.1), noop()]);
         assert!((a.prev_turn[0].0 + 0.1).abs() < 1e-5);
-        assert!(aim_cos(&a.players[0], &a.players[1]) > 0.8, "still facing the enemy");
+        assert!(aim_error(&a.players[0], &a.players[1]) < 0.2, "still facing the enemy");
     }
 
     #[test]

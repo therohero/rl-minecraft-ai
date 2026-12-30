@@ -57,6 +57,23 @@ def test_button_mashing_is_counted():
     assert math.isclose(s["button_changes_per_s"], (99 + 2) / 5)
 
 
+def _turn_back(rate):
+    """The enemy is in front, then 180 deg behind; the view turns `rate` rad per tick."""
+    t, off = Tracker(1), 0.0
+    for i in range(100):
+        off = math.pi if i == 10 else max(off - rate, 0.0) if i > 10 else 0.0
+        obs = np.zeros((1, features.OBS_DIM), dtype=np.float32)
+        e = enemy0_offset()
+        obs[0, e], obs[0, e + 2], obs[0, e + 4] = 1.0, -3 * math.sin(off), 3 * math.cos(off)
+        t.update(obs, np.zeros((1, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32), np.array([False]))
+    return t.summary()["turn_back_pct"]
+
+
+def test_turning_back_to_an_enemy_behind():
+    assert _turn_back(0.15) == 100
+    assert _turn_back(0.02) == 0
+
+
 def test_combo_hits_are_hits_without_being_hit_back():
     c = ComboCounter(1)
     for dealt, taken in ((7, 0), (7, 0), (7, 0), (0, 7), (7, 0), (7, 7)):

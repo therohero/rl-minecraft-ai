@@ -77,18 +77,8 @@ def _potential(o: dict, e0, present: bool) -> float:
     rx, rz = (float(e0.get(k, 0.0)) for k in ("rel_x", "rel_z"))
     phi = -ARGS.approach_per_block * math.hypot(rx, rz)
     if ARGS.aim_bonus:
-        phi += ARGS.aim_bonus * _aim_cos(o, e0)
+        phi += ARGS.aim_bonus * math.cos(math.pi * _aim_error(o, e0))
     return phi
-
-
-def _aim_cos(o: dict, e0) -> float:
-    """Cosine of the angle between the look ray and enemy 0's centre."""
-    rx, ry, rz = (float(e0.get(k, 0.0)) for k in ("rel_x", "rel_y", "rel_z"))
-    pitch = float(o.get("self_pitch", 0.0))
-    ty = ry + _CENTRE_MINUS_EYE
-    norm = max(math.sqrt(rx * rx + ty * ty + rz * rz), 1e-3)
-    # obs coordinates are yaw-rotated, so the look ray is (0, -sin p, cos p)
-    return (-math.sin(pitch) * ty + math.cos(pitch) * rz) / norm
 
 
 def _aim_error(o: dict, e0) -> float:
