@@ -176,24 +176,28 @@ def main():
         "self_ground_height (/terrain_max_amplitude)",
         "self_slope_forward (/terrain_max_amplitude)",
         "self_slope_right (/terrain_max_amplitude)", "self_hurt (0..1)",
-        "self_held (/ (ITEM_COUNT-1))", "self_absorption (/max_hp)", "self_eating (0..1)",
+        "self_held (/16)", "self_absorption (/max_hp)", "self_eating (0..1)",
         "self_bow_draw (0..1)", "self_burning (0/1)", "self_shield_disabled (0..1)",
         "self_arrows (/16)", "self_slot (/ (HOTBAR_SLOTS-1))", "self_swap_lockout (0..1)",
         "self_food (/20)", "self_sneaking (0/1)", "self_mining (0..1)",
-        "self_sprint_ready (0/1)",
+        "self_sprint_ready (0/1)", "self_offhand (/16)", "self_fall_distance (/10)",
+        "self_pearl_cooldown (0..1)", "self_wind_cooldown (0..1)", "self_spear_charge (0..1)",
+        "self_crossbow_loaded (0/1)", "self_elytra (0/1)", "self_gliding (0/1)",
+        "self_head_cooldown (0..1)",
     ]
     # The `self_effects` block (WIRE_VERSION 9), one float per effects.rs::Effect
     # in enum order: `(amplifier + 1) / 4` while active, else 0.
     effect_fields = [
         f"self_effect.{e} (amp+1 /4)" for e in (
             "speed", "slowness", "strength", "weakness", "regeneration",
-            "poison", "instant_health", "instant_damage", "fire_resistance",
+            "poison", "instant_health", "instant_damage", "fire_resistance", "slow_falling",
         )
     ]
     other_fields = [
         "present (0/1)", "hp+absorption (/max_hp)", "rel_x", "rel_y", "rel_z",
         "vel_x", "vel_y", "vel_z", "ground_height (/terrain_max_amplitude)",
         "blocking (0..1)", "eating (0/1)", "held_ranged (0/1)", "sneaking (0/1)", "hurt (0..1)",
+        "held_mace (0/1)", "held_spear (0/1)", "held_explosive (0/1)", "totem (0/1)", "gliding (0/1)",
     ]
     # The `inventory` block: per-item counts for item ids 1..ITEM_COUNT-1
     # (id 0 = empty is not stored), mirroring sim/src/kit.rs::Item order.
@@ -201,9 +205,16 @@ def main():
         "sword", "axe", "pickaxe", "bow", "crossbow", "planks", "cobweb",
         "water_bucket", "lava_bucket", "golden_apple", "golden_head",
         "splash_healing", "splash_harming", "splash_poison", "splash_speed", "splash_strength",
+        "splash_fire_resistance", "mace", "breach_mace", "spear", "wind_charge", "ender_pearl",
+        "totem", "end_crystal", "obsidian", "respawn_anchor", "glowstone", "steak", "shield",
+        "elytra", "firework_rocket", "knockback_sword",
+        "splash_regeneration",
     ]
-    proj_fields = ["present (0/1)", "rel_x", "rel_y", "rel_z", "vel_x", "vel_y", "vel_z"]
+    proj_fields = ["present (0/1)", "rel_x", "rel_y", "rel_z", "vel_x", "vel_y", "vel_z", "kind (/4)"]
+    crystal_fields = ["present (0/1)", "rel_x", "rel_y", "rel_z"]
     col_fields = ["top_rel (/terrain_max_amplitude)", "water (0/1)", "lava (0/1)", "cobweb (0/1)"]
+    if c.max_observed_crystals:
+        col_fields += ["obsidian (0/1)", "anchor ((charge+1)/5)"]
     # The kit's physical hotbar layout (slot -> item), mirroring
     # sim/src/kit.rs::loadout. The live bot maps a policy slot choice
     # straight onto the real hotbar key.
@@ -211,8 +222,30 @@ def main():
         "sword": ["sword"] + ["empty"] * 8,
         "axe": ["sword", "axe", "bow", "crossbow"] + ["empty"] * 5,
         "uhc": [
-            "sword", "axe", "pickaxe", "bow", "crossbow",
-            "planks", "cobweb", "water_bucket", "golden_apple",
+            "sword", "axe", "golden_head", "golden_apple", "water_bucket",
+            "lava_bucket", "crossbow", "planks", "cobweb",
+        ],
+        "pot": [
+            "sword", "splash_healing", "splash_strength", "splash_speed", "splash_regeneration", "steak",
+            "splash_healing", "splash_healing", "splash_healing",
+        ],
+        "nethop": [
+            "knockback_sword", "splash_healing", "splash_healing", "splash_healing", "splash_healing",
+            "totem", "splash_speed", "splash_strength", "splash_healing",
+        ],
+        "smp": [
+            "sword", "golden_apple", "ender_pearl", "axe", "knockback_sword", "splash_strength",
+            "splash_speed", "splash_fire_resistance", "totem",
+        ],
+        "mace": [
+            "sword", "axe", "ender_pearl", "golden_apple", "wind_charge", "elytra", "mace", "breach_mace", "shield",
+        ],
+        "spear": [
+            "ender_pearl", "sword", "axe", "steak", "wind_charge", "golden_apple", "spear", "mace", "shield",
+        ],
+        "vanilla": [
+            "knockback_sword", "golden_apple", "shield", "obsidian", "end_crystal", "respawn_anchor",
+            "glowstone", "ender_pearl", "totem",
         ],
     }
     hotbar_layout = hotbar_layouts.get(sim_config.get("kit") or "sword", hotbar_layouts["sword"])
@@ -220,13 +253,16 @@ def main():
     obs_field_order = list(self_fields)
     obs_field_order += effect_fields
     obs_field_order += [f"inventory.{it} (count/16)" for it in inv_items]
-    obs_field_order += [f"hotbar.slot{k} (item_id/(ITEM_COUNT-1))" for k in range(features.HOTBAR_SLOTS)]
+    obs_field_order += [f"hotbar.slot{k} (item_id/16)" for k in range(features.HOTBAR_SLOTS)]
+    obs_field_order += [f"held.{it} (0/1)" for it in ["empty", *inv_items]]
     for k in range(c.max_observed_enemies):
         obs_field_order += [f"enemy{k}.{f}" for f in other_fields]
     for k in range(c.max_observed_teammates):
         obs_field_order += [f"teammate{k}.{f}" for f in other_fields]
     for k in range(c.max_observed_projectiles):
         obs_field_order += [f"projectile{k}.{f}" for f in proj_fields]
+    for k in range(c.max_observed_crystals):
+        obs_field_order += [f"crystal{k}.{f}" for f in crystal_fields]
     ncols = c.block_view_size * c.block_view_size
     for k in range(ncols):
         obs_field_order += [f"block_col{k}.{f}" for f in col_fields]
@@ -269,6 +305,7 @@ def main():
         "max_observed_enemies": c.max_observed_enemies,
         "max_observed_teammates": c.max_observed_teammates,
         "max_observed_projectiles": c.max_observed_projectiles,
+        "max_observed_crystals": c.max_observed_crystals,
         "block_view_size": c.block_view_size,
         "inventory_items": inv_items,
         "continuous_action_dim": CONTINUOUS_ACTION_DIM,

@@ -148,9 +148,9 @@ layers sit between the policy and the server:
   `AutoReconnectPlugin` retries in ~5 s), so a version mismatch shows up as
   a logged loop rather than a silently frozen bot.
 
-`build_observation` maps live Minecraft items onto the training kit's 17
-`Item` ids (`Item::from_kind` - any sword → `Sword`,
-enchanted golden apple → `GoldenHead`, …), scans the loaded world for the
+`build_observation` maps live Minecraft items onto the training kit's 34
+`Item` ids (`Item::from_stack` - a sword → `Sword`, or `KnockbackSword` if it has Knockback;
+enchanted golden apple or player head → `GoldenHead`, …), scans the loaded world for the
 block-top heights and the yaw-rotated `block_view` grid
 (`block_column_view`, a port of `sim/src/blocks.rs::column_view`), reads
 its own tab-list latency for `self_ping_ms`, fills `self_effects` from the
@@ -310,7 +310,7 @@ headless `azalea` client only exposes an absolute set-rotation.
      `rel_x` toward its left, `rel_z` straight ahead - and so are `vel_x/z`
      and `self_vel_x/z` (see `training/sim/src/observation.rs`). The
      server refuses a model exported for another `wire_version`: convert a
-     version 10 or 11 checkpoint with `training/python/upgrade_checkpoint.py` and
+     version 10, 11 or 12 checkpoint with `training/python/upgrade_checkpoint.py` and
      export it again, retrain older ones. `ground_height` is
      the top of the highest full block under that player minus the one under the
      bot, and `top_rel` the same per column minus the bot's own y, divided by

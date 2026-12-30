@@ -197,7 +197,10 @@ pub struct CombatConfig {
     pub golden_apple_saturation: f32,
     /// Golden head (UHC): more absorption, longer Regen, and it heals at
     /// **twice** the golden apple's rate.
+    /// MCTiers UHC heads: eaten in 1 s, then a 10 s cooldown; Absorption I (2 hearts) and 5 s
+    /// of Regeneration III (4 hearts).
     pub golden_head_eat_seconds: f32,
+    pub golden_head_cooldown_seconds: f32,
     pub golden_head_absorption: f32,
     pub golden_head_regen_seconds: f32,
     pub golden_head_regen_rate: f32,
@@ -248,7 +251,8 @@ pub struct CombatConfig {
     pub swim_up_impulse: f32,
 
     // --- placeable blocks + flowing fluids (UHC - see `blocks.rs`) ---
-    /// Seconds between one player's placements (any placeable).
+    /// Extra seconds between one player's placements. Vanilla has none: one per click, and
+    /// one every 4 ticks while the button is held.
     pub place_cooldown_seconds: f32,
     /// Reach (blocks) of the eye raycast that picks where a placeable lands -
     /// vanilla's `player.block_interaction_range` (4.5). Placement fails
@@ -274,6 +278,8 @@ pub struct CombatConfig {
     /// How many block layers above the terrain floor fluids and placed
     /// blocks may occupy.
     pub block_ceiling: u32,
+    /// How many blocks deep explosions can dig into the ground.
+    pub ground_break_depth: u32,
     /// Hard cap on stored blocks per arena (placed + fluid + generated), so
     /// a pathological pour can't blow up memory or the step time.
     pub max_blocks: usize,
@@ -293,9 +299,9 @@ pub struct CombatConfig {
     pub cobweb_fall_multiplier: f32,
     /// Per-tick horizontal velocity multiplier for a player in water.
     pub water_velocity_multiplier: f32,
-    /// HP/s dealt to a player overlapping lava, and the seconds of burning
-    /// (out-of-lava fire) a lava touch sets, burning at `lava_burn_rate` HP/s.
-    pub lava_damage_rate: f32,
+    /// Damage lava deals each time the hurt timer lets it (vanilla 4, before armour), and
+    /// the seconds of burning a lava touch sets, burning at `lava_burn_rate` HP/s.
+    pub lava_damage: f32,
     pub lava_burn_seconds: f32,
     pub lava_burn_rate: f32,
 
@@ -326,7 +332,7 @@ pub struct CombatConfig {
     pub instant_health_hp: f32,
     pub instant_damage_hp: f32,
     /// Seconds of `sneak + use_item` to finish *drinking* a splash potion
-    /// (self-only; vanilla potion use time ~1.6 s).
+    /// (self-only). 0 = off, as in vanilla, which can only throw them.
     pub potion_drink_seconds: f32,
     /// A drunk timed potion lasts this multiple of the splash duration
     /// (vanilla splash = 3/4 of the drink, so 4/3 here).
@@ -395,9 +401,10 @@ impl Default for CombatConfig {
             golden_apple_regen_rate: 0.8, // Regeneration II ~= 4 HP over 5 s
             golden_apple_food: 4.0,
             golden_apple_saturation: 9.6,
-            golden_head_eat_seconds: 1.6,
-            golden_head_absorption: 6.0,
-            golden_head_regen_seconds: 8.0,
+            golden_head_eat_seconds: 1.0,
+            golden_head_cooldown_seconds: 10.0,
+            golden_head_absorption: 4.0,
+            golden_head_regen_seconds: 5.0,
             golden_head_regen_rate: 1.6, // 2x the golden apple
             golden_head_food: 4.0,
             golden_head_saturation: 9.6,
@@ -421,7 +428,7 @@ impl Default for CombatConfig {
             swim_drag: 0.8,
             swim_up_impulse: 0.039,
 
-            place_cooldown_seconds: 0.3,
+            place_cooldown_seconds: 0.0,
             place_reach: 4.5,
             water_tick_ticks: 5,
             lava_tick_ticks: 30,
@@ -431,6 +438,7 @@ impl Default for CombatConfig {
             water_push_per_tick: 0.014,
             lava_push_per_tick: 0.007,
             block_ceiling: 4,
+            ground_break_depth: 5,
             max_blocks: 512,
             cobweb_block_seconds: 12.0,
             planks_block_seconds: 20.0,
@@ -439,25 +447,25 @@ impl Default for CombatConfig {
             cobweb_velocity_multiplier: 0.2,
             cobweb_fall_multiplier: 0.05,
             water_velocity_multiplier: 0.5,
-            lava_damage_rate: 4.0,
-            lava_burn_seconds: 5.0,
+            lava_damage: 4.0,
+            lava_burn_seconds: 15.0,
             lava_burn_rate: 1.0,
 
             splash_potion_speed: 0.5,
             splash_potion_gravity: 0.05,
             splash_potion_drag: 0.99,
             splash_radius: 4.0,
-            potion_speed_seconds: 30.0,
-            potion_strength_seconds: 30.0,
+            potion_speed_seconds: 90.0,
+            potion_strength_seconds: 90.0,
             potion_poison_seconds: 11.0,
             potion_speed_amplifier: 1,     // splash Speed II
-            potion_strength_amplifier: 0,  // Strength I
+            potion_strength_amplifier: 1,  // Strength I
             potion_poison_amplifier: 0,    // Poison I
             potion_healing_amplifier: 1,   // splash Healing II
             potion_harming_amplifier: 0,   // Harming I
             instant_health_hp: 4.0,        // Healing I = 4, II = 8
             instant_damage_hp: 6.0,        // Harming I = 6, II = 12
-            potion_drink_seconds: 1.6,
+            potion_drink_seconds: 0.0,
             drink_duration_multiplier: 1.333,
 
             fire_aspect_seconds_per_level: 4.0,
@@ -508,6 +516,49 @@ pub enum Kit {
     Sword,
     Axe,
     Uhc,
+    /// Diamond, splash potions.
+    Pot,
+    /// "NethPot": netherite, splash potions, totems.
+    Nethop,
+    Smp,
+    Mace,
+    /// "Spear mace".
+    Spear,
+    /// Crystal PvP.
+    Vanilla,
+}
+
+impl Kit {
+    pub const ALL: [Kit; 9] =
+        [Kit::Sword, Kit::Axe, Kit::Uhc, Kit::Pot, Kit::Nethop, Kit::Smp, Kit::Mace, Kit::Spear, Kit::Vanilla];
+
+    /// The name MCTiers uses, as in the config and on the wire.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kit::Sword => "sword",
+            Kit::Axe => "axe",
+            Kit::Uhc => "uhc",
+            Kit::Pot => "pot",
+            Kit::Nethop => "nethop",
+            Kit::Smp => "smp",
+            Kit::Mace => "mace",
+            Kit::Spear => "spear",
+            Kit::Vanilla => "vanilla",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Kit> {
+        Kit::ALL.into_iter().find(|k| k.name() == name)
+    }
+}
+
+/// The server's difficulty. Against players it only changes explosion damage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Difficulty {
+    Easy,
+    Normal,
+    Hard,
 }
 
 /// Which order the client resolves a tick's inputs in - the single knob
@@ -629,8 +680,10 @@ impl Default for RewardConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SimConfig {
-    /// Which combat kit both teams play (`sword` / `axe` / `uhc`).
+    /// Which MCTiers kit both teams play, see [`Kit`].
     pub kit: Kit,
+    /// How strong explosions are: about half on `easy`, 1.5x on `hard`.
+    pub difficulty: Difficulty,
     /// Whether the vanilla attribute-swap bug (MC-28289) is modelled:
     /// switching the held hotbar slot on the *same tick* as an attack makes
     /// the hit use the previously held item's damage, attack speed and
@@ -672,6 +725,9 @@ pub struct SimConfig {
     /// describes (so a policy can dodge). Only relevant to the `axe` / `uhc`
     /// kits; harmless (always absent) for `sword`.
     pub max_observed_projectiles: usize,
+    /// End crystals in the observation, nearest first. Above 0 the block view also shows
+    /// obsidian and respawn anchors. `vanilla` sees 4 unless this is set.
+    pub max_observed_crystals: usize,
     /// Side length (in block columns) of the square, yaw-rotated block-grid
     /// view in each observation - lets the policy "see" the terrain, placed
     /// blocks, water and lava around it. `5` = a 5x5 patch centred on the
@@ -769,6 +825,7 @@ impl Default for SimConfig {
     fn default() -> Self {
         Self {
             kit: Kit::Sword,
+            difficulty: Difficulty::Normal,
             attribute_swapping: true,
             input_order: InputOrder::Legacy,
             // A vanilla survival duel regenerates, but the sim has trained
@@ -781,6 +838,7 @@ impl Default for SimConfig {
             max_observed_enemies: 3,
             max_observed_teammates: 2,
             max_observed_projectiles: 2,
+            max_observed_crystals: 0,
             block_view_size: 5,
             arena_radius: 12.0,
             arena_walls: false,
@@ -831,6 +889,14 @@ impl SimConfig {
         if self.kit == Kit::Uhc {
             self.natural_regen = false;
             self.arena_walls = true;
+        }
+        // The other MCTiers kits play on servers with natural regeneration. Sword and
+        // axe leave it to the config.
+        if matches!(self.kit, Kit::Pot | Kit::Nethop | Kit::Smp | Kit::Mace | Kit::Spear | Kit::Vanilla) {
+            self.natural_regen = true;
+        }
+        if self.kit == Kit::Vanilla && self.max_observed_crystals == 0 {
+            self.max_observed_crystals = 4;
         }
         // The "modern" (26.2-pre-2) input order resolves a slot switch
         // *after* the attack, so the MC-28289 attribute-swap bug cannot
@@ -940,8 +1006,8 @@ mod tests {
         assert_eq!(d.knockback_resistance, 0.0);
         for kit in [Kit::Sword, Kit::Axe, Kit::Uhc] {
             let l = crate::kit::loadout(kit);
-            assert_eq!((l.fire_aspect, l.flame, l.punch, l.knockback), (0, 0, 0, 0));
-            assert_eq!(l.armor_knockback_resistance, 0.0);
+            assert_eq!((l.gear.fire_aspect, l.gear.flame, l.gear.punch, l.gear.knockback), (0, 0, 0, 0));
+            assert_eq!(l.armor.knockback_resistance, 0.0);
         }
         let cfg: SimConfig = serde_json::from_str(
             r#"{ "enchants": { "fire_aspect": 2, "knockback_resistance": 0.4 } }"#,

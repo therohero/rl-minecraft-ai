@@ -32,9 +32,9 @@ use serde::{Deserialize, Serialize};
 ///     use_item, sneak, held_slot]`
 /// The five flags are 0.0/1.0. `held_slot` is rounded and clamped to
 /// `0..HOTBAR_ACTION_DIM`: `0..9` selects a physical hotbar slot (key 1-9),
-/// `9..26` hotkeys `kit::Item` id `(held_slot - 9)` into the selected slot
-/// (vanilla number-key swap; `9` = clear the slot to an empty hand). What a
-/// selected slot holds comes from the kit's `Loadout::hotbar` layout.
+/// `9..41` hotkeys `kit::Item` id `(held_slot - 9)` into the selected slot
+/// (vanilla number-key swap; `9` = clear the slot to an empty hand), and the last
+/// one swaps the held item with the off-hand's (F). What a selected slot holds comes from the kit's `Loadout::hotbar` layout.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(from = "[f32; 10]")]
 pub struct Action {
@@ -115,7 +115,11 @@ impl From<[f32; 10]> for Action {
 /// v11: `self_sprint_ready` - whether a charged hit now would be a sprint hit.
 ///     A policy couldn't tell before, so it couldn't time its W-taps.
 ///     `python/upgrade_checkpoint.py` converts a v10 checkpoint.
-pub const WIRE_VERSION: u8 = 12;
+/// v12: per-other `hurt`.
+/// v13: every MCTiers kit - new items (ids 17-31), the swap-hands action, Slow Falling,
+///     eight more own scalars, what others hold, the kind of each projectile, end
+///     crystals, and obsidian / respawn anchors in the block view.
+pub const WIRE_VERSION: u8 = 13;
 
 pub const MSG_HELLO_REQ: u8 = 1;
 pub const MSG_HELLO_RESP: u8 = 2;
@@ -127,9 +131,9 @@ pub const MAX_PAYLOAD: usize = 60_000;
 
 pub const ACTION_FLOATS_PER_SLOT: usize = 10;
 
-/// Fixed leading "self" fields of a wire observation row (the 28 scalars in
+/// Fixed leading "self" fields of a wire observation row (the 37 scalars in
 /// `write_wire` plus the `self_effects` block).
-pub const OBS_SELF_FLOATS: usize = 28 + OBS_EFFECT_FLOATS;
+pub const OBS_SELF_FLOATS: usize = 37 + OBS_EFFECT_FLOATS;
 /// One float per `effects::Effect`: `amplifier + 1` while active, else 0.
 pub const OBS_EFFECT_FLOATS: usize = EFFECT_COUNT;
 /// Per-item inventory counts (all `kit::Item`s except `Empty`).
@@ -137,23 +141,29 @@ pub const OBS_INVENTORY_FLOATS: usize = ITEM_COUNT - 1;
 /// The `Item` id sitting in each physical hotbar slot.
 pub const OBS_HOTBAR_FLOATS: usize = HOTBAR_SLOTS;
 /// Floats in one enemy / teammate block.
-pub const OBS_OTHER_FLOATS: usize = 14;
+pub const OBS_OTHER_FLOATS: usize = 19;
 /// Floats in one in-flight projectile block.
-pub const OBS_PROJ_FLOATS: usize = 7;
+pub const OBS_PROJ_FLOATS: usize = 8;
+/// Floats in one observed end crystal: `[present, rel_x, rel_y, rel_z]`.
+pub const OBS_CRYSTAL_FLOATS: usize = 4;
 /// Floats in one block-grid column: `[top_rel_height, water, lava, cobweb]`.
 pub const OBS_BLOCKCOL_FLOATS: usize = 4;
+/// Two more per column while crystals are observed: `[obsidian, anchor]`.
+pub const OBS_CRYSTAL_COL_FLOATS: usize = 2;
 /// Fixed trailing fields: 3 arena-global scalars + 7 event fields.
 pub const OBS_GLOBAL_FLOATS: usize = 3;
 pub const OBS_EVENT_FLOATS: usize = 7;
 
 /// Width of one observation row on the wire for the given config.
 pub fn obs_floats_per_slot(config: &SimConfig) -> usize {
+    let crystal_col = if config.max_observed_crystals > 0 { OBS_CRYSTAL_COL_FLOATS } else { 0 };
     OBS_SELF_FLOATS
         + OBS_INVENTORY_FLOATS
         + OBS_HOTBAR_FLOATS
         + OBS_OTHER_FLOATS * (config.max_observed_enemies + config.max_observed_teammates)
         + OBS_PROJ_FLOATS * config.max_observed_projectiles
-        + OBS_BLOCKCOL_FLOATS * config.block_view_size * config.block_view_size
+        + OBS_CRYSTAL_FLOATS * config.max_observed_crystals
+        + (OBS_BLOCKCOL_FLOATS + crystal_col) * config.block_view_size * config.block_view_size
         + OBS_GLOBAL_FLOATS
         + OBS_EVENT_FLOATS
 }
@@ -203,9 +213,25 @@ pub struct OtherPlayer {
     /// What is left of their 20-tick damage timer, 0..1 like `self_hurt`: a hit
     /// that isn't stronger than the last does nothing while it is above 0.5.
     pub hurt: f32,
+    pub held_mace: f32,
+    pub held_spear: f32,
+    /// 1.0 if they hold an end crystal, obsidian, a respawn anchor or glowstone.
+    pub held_explosive: f32,
+    /// 1.0 if a totem is in either hand.
+    pub totem: f32,
+    pub gliding: f32,
 }
 
-/// One observed in-flight arrow / bolt, observer-relative.
+/// One observed end crystal, observer-relative.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct CrystalObs {
+    pub present: bool,
+    pub rel_x: f32,
+    pub rel_y: f32,
+    pub rel_z: f32,
+}
+
+/// One observed in-flight projectile, observer-relative.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct ProjectileObs {
     pub present: bool,
@@ -215,6 +241,8 @@ pub struct ProjectileObs {
     pub vel_x: f32,
     pub vel_y: f32,
     pub vel_z: f32,
+    /// `ProjectileKind::wire_id`.
+    pub kind: f32,
 }
 
 /// One column of the yaw-rotated block-grid view around the observer.
@@ -225,6 +253,10 @@ pub struct BlockColumnObs {
     pub water: f32,
     pub lava: f32,
     pub cobweb: f32,
+    /// The top block is obsidian, so a crystal fits on it. Only sent while crystals are observed.
+    pub obsidian: f32,
+    /// The top block is a respawn anchor: its charge + 1, over 5. Only sent likewise.
+    pub anchor: f32,
 }
 
 /// Observation for a single player, expressed relative to that player.
@@ -278,6 +310,21 @@ pub struct Observation {
     /// 1.0 while the server counts this player as sprinting, so a charged hit
     /// has sprint knockback. 0 after a sprint hit until the next W-tap.
     pub self_sprint_ready: f32,
+    /// `kit::Item` index in the off-hand.
+    pub self_offhand: f32,
+    /// Blocks fallen so far: what a mace smash and the landing go by.
+    pub self_fall_distance: f32,
+    /// Remaining cooldowns, 0..1.
+    pub self_pearl_cooldown: f32,
+    pub self_wind_cooldown: f32,
+    /// How far a levelled spear is from hitting, 0..1 (1 = it hits).
+    pub self_spear_charge: f32,
+    pub self_crossbow_loaded: f32,
+    /// 1.0 if an elytra is worn instead of the chestplate.
+    pub self_elytra: f32,
+    pub self_gliding: f32,
+    /// Golden head cooldown left, 0..1.
+    pub self_head_cooldown: f32,
 
     /// One float per `effects::Effect` in discriminant order: `amplifier + 1`
     /// while that effect is active, else 0. All zero unless a config hands
@@ -293,6 +340,7 @@ pub struct Observation {
     pub enemies: Vec<OtherPlayer>,
     pub teammates: Vec<OtherPlayer>,
     pub projectiles: Vec<ProjectileObs>,
+    pub crystals: Vec<CrystalObs>,
     /// The yaw-rotated `block_view_size` x `block_view_size` column grid
     /// around the player (row-major, back-left first). Empty when
     /// `block_view_size == 0`.
@@ -345,6 +393,15 @@ impl Observation {
             self.self_sneaking,
             self.self_mining,
             self.self_sprint_ready,
+            self.self_offhand,
+            self.self_fall_distance,
+            self.self_pearl_cooldown,
+            self.self_wind_cooldown,
+            self.self_spear_charge,
+            self.self_crossbow_loaded,
+            self.self_elytra,
+            self.self_gliding,
+            self.self_head_cooldown,
         ]);
         debug_assert_eq!(self.self_effects.len(), OBS_EFFECT_FLOATS);
         out.extend_from_slice(&self.self_effects);
@@ -370,6 +427,11 @@ impl Observation {
                 o.held_ranged,
                 o.sneaking,
                 o.hurt,
+                o.held_mace,
+                o.held_spear,
+                o.held_explosive,
+                o.totem,
+                o.gliding,
             ]);
         }
         debug_assert_eq!(self.projectiles.len(), cfg().max_observed_projectiles);
@@ -382,7 +444,12 @@ impl Observation {
                 p.vel_x,
                 p.vel_y,
                 p.vel_z,
+                p.kind,
             ]);
+        }
+        debug_assert_eq!(self.crystals.len(), cfg().max_observed_crystals);
+        for c in &self.crystals {
+            out.extend_from_slice(&[b(c.present), c.rel_x, c.rel_y, c.rel_z]);
         }
         debug_assert_eq!(
             self.block_view.len(),
@@ -390,6 +457,9 @@ impl Observation {
         );
         for col in &self.block_view {
             out.extend_from_slice(&[col.top_rel, col.water, col.lava, col.cobweb]);
+            if cfg().max_observed_crystals > 0 {
+                out.extend_from_slice(&[col.obsidian, col.anchor]);
+            }
         }
         out.extend_from_slice(&[
             self.time_left,
@@ -419,6 +489,7 @@ pub struct Hello {
     pub max_observed_enemies: usize,
     pub max_observed_teammates: usize,
     pub max_observed_projectiles: usize,
+    pub max_observed_crystals: usize,
     pub block_view_size: usize,
     /// Width of the `inventory` observation block (`kit::ITEM_COUNT`).
     pub item_count: usize,
@@ -426,7 +497,7 @@ pub struct Hello {
     /// (`kit::HOTBAR_SLOTS`).
     pub hotbar_slots: usize,
     /// Held-slot categorical action head width (`kit::HOTBAR_ACTION_DIM` =
-    /// `HOTBAR_SLOTS` selects + `ITEM_COUNT` hotkeys).
+    /// `HOTBAR_SLOTS` selects + `ITEM_COUNT` hotkeys + swap hands).
     pub hotbar_action_dim: usize,
     /// Width of the `self_effects` observation block (`effects::EFFECT_COUNT`).
     pub effect_count: usize,

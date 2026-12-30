@@ -107,6 +107,7 @@ _SIM_CONFIG_OVERRIDES = {
     "max_observed_enemies": (None, "max_observed_enemies"),
     "max_observed_teammates": (None, "max_observed_teammates"),
     "max_observed_projectiles": (None, "max_observed_projectiles"),
+    "max_observed_crystals": (None, "max_observed_crystals"),
     "block_view_size": (None, "block_view_size"),
     "arena_radius": (None, "arena_radius"),
     "match_time": (None, "match_time_seconds"),
@@ -508,12 +509,10 @@ def main():
     sim.add_argument("--sim-seed", type=int, default=None, help="sim base RNG seed (default: random)")
     sim.add_argument(
         "--kit",
-        choices=["sword", "axe", "uhc"],
+        choices=["sword", "axe", "uhc", "pot", "nethop", "smp", "mace", "spear", "vanilla"],
         default=None,
-        help="combat kit (sim default: sword = diamond sword + full diamond armour, no shield). "
-        "'axe' adds a shield + diamond axe + bow + crossbow + 6 arrows; 'uhc' is the full Ultra "
-        "Hardcore kit (shield, Sharpness/Power/Piercing gear, golden apples & heads, placeable "
-        "planks/cobweb/water/lava, and no natural regeneration).",
+        help="MCTiers kit (sim default: sword); 'vanilla' is crystal PvP. sim/src/kit.rs has what "
+        "each one carries. The big kits need longer matches (--match-time) and more room (--arena-radius).",
     )
     sim.add_argument(
         "--attribute-swapping",
@@ -570,6 +569,13 @@ def main():
         type=int,
         default=None,
         help="how many nearest in-flight arrows each observation describes (sim default 2)",
+    )
+    sim.add_argument(
+        "--max-observed-crystals",
+        type=int,
+        default=None,
+        help="how many nearest end crystals each observation describes; above 0 the block grid also "
+        "shows obsidian and anchors (sim default: 4 with --kit vanilla, else 0)",
     )
     sim.add_argument(
         "--block-view-size",

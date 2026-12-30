@@ -8,9 +8,10 @@ use std::collections::VecDeque;
 
 use crate::blocks::{BlockWorld, Cell};
 use crate::collision;
-use crate::combat::{self, Armor, TargetState};
+use crate::combat::{self, Armor, Damage, TargetState};
 use crate::config::{cfg, InputOrder};
-use crate::kit::{Item, Loadout, HOTBAR_SLOTS, ITEM_COUNT};
+use crate::effects::Effect;
+use crate::kit::{Gear, Item, Loadout, HOTBAR_SLOTS, ITEM_COUNT, SWAP_HANDS_ACTION};
 use crate::physics::*;
 use crate::projectile::PendingShot;
 use crate::protocol::Action;
@@ -38,8 +39,10 @@ pub(crate) struct PublicSnapshot {
     /// 1.0 = shield actively blocking, else the raise fraction.
     pub shield: f32,
     pub eating: f32,
-    pub held_ranged: f32,
     pub sneaking: f32,
+    pub held: Item,
+    pub offhand: Item,
+    pub gliding: bool,
 }
 
 /// Look `ping_ms` of latency back into a per-tick history ring and return the
@@ -73,6 +76,10 @@ pub struct Player {
     ground_friction: bool,
     /// Knockback on its way to this player's client: ticks left, new velocity.
     pub(crate) incoming_knockback: Vec<(u32, Vec3)>,
+    /// The same for what is added to the velocity instead of replacing it: explosions.
+    pub(crate) incoming_push: Vec<(u32, Vec3)>,
+    /// Landings the server hasn't heard of yet: ticks left, blocks fallen, height landed on.
+    pending_falls: Vec<(u32, f32, f32)>,
     /// 0 = team A, 1 = team B.
     pub team: u8,
 
@@ -89,19 +96,11 @@ pub struct Player {
     pub held_changed_this_step: bool,
     pub counts: [u32; ITEM_COUNT],
     pub arrows: u32,
-    pub has_shield: bool,
+    pub offhand: Item,
+    /// The item in hand last tick: the attack charge starts over when it changes.
+    last_main: Item,
     pub crossbow_loaded: bool,
-    pub sharpness: u32,
-    pub power: u32,
-    pub piercing: u32,
-    /// Pickaxe Efficiency level (`uhc` = 3) - speeds up mining placed blocks.
-    pub efficiency: u32,
-    /// Enchantment levels (0 unless a config's `enchants` grants them).
-    /// Fire Aspect / Knockback are sword traits; Flame / Punch are bow traits.
-    pub fire_aspect: u32,
-    pub knockback: u32,
-    pub flame: u32,
-    pub punch: u32,
+    pub gear: Gear,
     pub armor: Armor,
 
     // --- mining (uhc pickaxe) ---
@@ -126,6 +125,12 @@ pub struct Player {
     pub hurt_time_left: f32,
     pub last_damage: f32,
     pub fall_distance: f32,
+    /// Height of the last wind charge or mace smash: only what is fallen below it hurts,
+    /// for as long as `fall_grace` runs and then until the next landing.
+    fall_ignored_from: Option<f32>,
+    fall_grace: u32,
+    /// The last tick's move, in blocks.
+    last_move: Vec3,
     /// Horizontal distance moved last tick (vanilla `walkDist` delta) - the
     /// sweep-attack "nearly stationary" check reads this, not current speed.
     pub dist_moved_last_tick: f32,
@@ -144,12 +149,33 @@ pub struct Player {
     pub crossbow_load: f32,
     pub eat_progress: f32,
     pub place_cooldown: f32,
+    pub pearl_cooldown: f32,
+    pub wind_cooldown: f32,
+    /// Golden heads have a cooldown, golden apples don't.
+    pub head_cooldown: f32,
+    /// What `use_item` is being held down with.
+    pub using: Item,
+    /// Ticks until a held use button clicks again (vanilla `rightClickDelay`).
+    use_delay: u32,
+    /// The use button was down last tick.
+    use_down: bool,
+    /// Ticks the spear has been levelled at the enemy.
+    pub spear_ticks: u32,
+    /// Players hit by the levelled spear, and the ticks until it can hit them again.
+    pub(crate) speared: Vec<(usize, u32)>,
+    /// Totems that saved this player this match.
+    pub totems_popped: u32,
+    /// An elytra is worn instead of the chestplate.
+    pub elytra_on: bool,
+    pub gliding: bool,
+    /// Ticks the current rocket keeps pushing.
+    pub rocket_ticks: u32,
     /// Remaining post-swap attack/use lockout (seconds). Only set under the
     /// `modern` input order; see `InputOrder`.
     pub swap_lockout: f32,
     pub regen_time_left: f32,
     regen_rate: f32,
-    prev_use_item: bool,
+    absorption_time_left: f32,
     pub(crate) pending_shot: Option<PendingShot>,
     pub(crate) pending_place: Option<Item>,
     /// A splash potion the policy released this tick, thrown by `Arena::step`.
@@ -187,6 +213,8 @@ impl Player {
             on_ground: true,
             ground_friction: true,
             incoming_knockback: Vec::new(),
+            incoming_push: Vec::new(),
+            pending_falls: Vec::new(),
             team,
             hotbar: [Item::Empty; HOTBAR_SLOTS],
             slot: 0,
@@ -195,17 +223,11 @@ impl Player {
             held_changed_this_step: false,
             counts: [0; ITEM_COUNT],
             arrows: 0,
-            has_shield: false,
+            offhand: Item::Empty,
+            last_main: Item::Sword,
             crossbow_loaded: false,
-            sharpness: 0,
-            power: 0,
-            piercing: 0,
-            efficiency: 0,
-            fire_aspect: 0,
-            knockback: 0,
-            flame: 0,
-            punch: 0,
-            armor: Armor { points: 20.0, toughness: 8.0, protection_epf: 14.0, knockback_resistance: 0.0 },
+            gear: Gear::default(),
+            armor: Armor { points: 20.0, toughness: 8.0, protection_epf: 14.0, ..Armor::default() },
             mining_cell: None,
             mining_progress: 0.0,
             time_since_last_attack: FULLY_CHARGED,
@@ -219,6 +241,9 @@ impl Player {
             hurt_time_left: 0.0,
             last_damage: 0.0,
             fall_distance: 0.0,
+            fall_ignored_from: None,
+            fall_grace: 0,
+            last_move: Vec3::ZERO,
             dist_moved_last_tick: 0.0,
             burn_time_left: 0.0,
             burn_accum: 0.0,
@@ -231,10 +256,22 @@ impl Player {
             crossbow_load: 0.0,
             eat_progress: 0.0,
             place_cooldown: 0.0,
+            pearl_cooldown: 0.0,
+            wind_cooldown: 0.0,
+            head_cooldown: 0.0,
+            using: Item::Empty,
+            use_delay: 0,
+            use_down: false,
+            spear_ticks: 0,
+            speared: Vec::new(),
+            totems_popped: 0,
+            elytra_on: false,
+            gliding: false,
+            rocket_ticks: 0,
             swap_lockout: 0.0,
             regen_time_left: 0.0,
             regen_rate: 0.0,
-            prev_use_item: false,
+            absorption_time_left: 0.0,
             pending_shot: None,
             pending_place: None,
             pending_throw: None,
@@ -269,6 +306,8 @@ impl Player {
         self.on_ground = true;
         self.ground_friction = true;
         self.incoming_knockback.clear();
+        self.incoming_push.clear();
+        self.pending_falls.clear();
         self.spike_ms = 0.0;
         self.spike_ticks = 0;
         self.time_since_last_attack = FULLY_CHARGED;
@@ -282,22 +321,37 @@ impl Player {
         self.exhaustion = 0.0;
         self.regen_accum = 0.0;
         self.starve_accum = 0.0;
+        self.last_move = Vec3::ZERO;
         self.dist_moved_last_tick = 0.0;
         self.shield_time = 0.0;
         self.shield_disabled_time = 0.0;
         self.hurt_time_left = 0.0;
         self.last_damage = 0.0;
         self.fall_distance = 0.0;
+        self.fall_ignored_from = None;
+        self.fall_grace = 0;
         self.burn_time_left = 0.0;
         self.burn_accum = 0.0;
         self.bow_draw = 0.0;
         self.crossbow_load = 0.0;
         self.eat_progress = 0.0;
         self.place_cooldown = 0.0;
+        self.pearl_cooldown = 0.0;
+        self.head_cooldown = 0.0;
+        self.wind_cooldown = 0.0;
+        self.using = Item::Empty;
+        self.use_delay = 0;
+        self.use_down = false;
+        self.spear_ticks = 0;
+        self.speared.clear();
+        self.totems_popped = 0;
+        self.elytra_on = false;
+        self.gliding = false;
+        self.rocket_ticks = 0;
         self.swap_lockout = 0.0;
         self.regen_time_left = 0.0;
         self.regen_rate = 0.0;
-        self.prev_use_item = false;
+        self.absorption_time_left = 0.0;
         self.pending_shot = None;
         self.pending_place = None;
         self.pending_throw = None;
@@ -311,32 +365,26 @@ impl Player {
         self.held_changed_this_step = false;
         self.counts = l.counts;
         self.arrows = l.arrows;
-        self.has_shield = l.has_shield;
+        self.offhand = l.offhand;
+        self.last_main = l.default_held;
         self.crossbow_loaded = l.crossbow_preloaded;
-        self.sharpness = l.sharpness;
-        self.power = l.power;
-        self.piercing = l.piercing;
-        self.efficiency = l.efficiency;
-        self.fire_aspect = l.fire_aspect;
-        self.knockback = l.knockback;
-        self.flame = l.flame;
-        self.punch = l.punch;
+        self.gear = l.gear;
+        self.armor = l.armor;
         self.mining_cell = None;
         self.mining_progress = 0.0;
-        self.armor = Armor {
-            points: l.armor_points,
-            toughness: l.armor_toughness,
-            protection_epf: l.protection_epf,
-            knockback_resistance: l.armor_knockback_resistance,
-        };
     }
 
     pub(crate) fn alive(&self) -> bool {
         self.hp > 0.0
     }
 
+    /// In either hand.
+    pub(crate) fn holds(&self, item: Item) -> bool {
+        (self.held == item || self.offhand == item) && self.counts[item.index()] > 0
+    }
+
     pub(crate) fn shield_available(&self) -> bool {
-        self.has_shield && self.shield_disabled_time <= 0.0
+        self.holds(Item::Shield) && self.shield_disabled_time <= 0.0
     }
 
     /// Shield actually blocking right now (in hand long enough, not disabled).
@@ -366,7 +414,7 @@ impl Player {
 
     /// Eating progress 0..1 (0 for a non-food held item).
     pub(crate) fn eat_fraction(&self) -> f32 {
-        (self.eat_progress / eat_seconds(self.held).max(1e-3)).clamp(0.0, 1.0)
+        (self.eat_progress / eat_seconds(self.using).max(1e-3)).clamp(0.0, 1.0)
     }
 
     pub(crate) fn forward(&self) -> Vec3 {
@@ -391,50 +439,221 @@ impl Player {
     }
 
     pub(crate) fn held_weapon_recharge(&self) -> f32 {
-        combat::weapon_for(self.held, self.held, self.sharpness).recharge_seconds
+        combat::weapon_for(self.held, self.held, &self.gear).recharge_seconds
     }
 
     /// The read-only slice of state a melee/projectile hit resolves against.
     pub(crate) fn target_state(&self) -> TargetState {
-        TargetState {
-            pos: self.pos,
-            yaw: self.yaw,
-            shield_up: self.shield_up(),
-            hurt_time_left: self.hurt_time_left,
-            last_damage: self.last_damage,
-            armor: self.armor,
-        }
+        TargetState { pos: self.pos, yaw: self.yaw, shield_up: self.shield_up() }
     }
 
-    /// Apply `applied` damage (post-armor, post-shield, post-i-frames):
-    /// absorption first, then HP. `refresh` opens (resets) the 20-tick
-    /// hurt-invulnerability window - vanilla only does this on a full hit,
-    /// not on a partial hit landed during the window's first half.
-    pub(crate) fn apply_hit(&mut self, applied: f32, new_last: f32, refresh: bool) {
-        let mut dmg = applied;
-        if self.absorption > 0.0 {
-            let a = dmg.min(self.absorption);
-            self.absorption -= a;
-            dmg -= a;
+    /// Take `raw` damage in vanilla's order (`LivingEntity.hurtServer`): the hurt timer
+    /// first, on the damage before armour, then armour, absorption and health, and a totem
+    /// if that was deadly. A shield has to be dealt with before.
+    pub(crate) fn hurt(&mut self, raw: f32, kind: Damage) -> Hurt {
+        if raw <= 0.0 || !self.alive() || (kind.is_fire() && self.effects.fire_immune()) {
+            return Hurt::default();
         }
-        self.hp = (self.hp - dmg).max(0.0);
-        if refresh {
+        let (applied, last_damage, full) = combat::apply_iframes(raw, self.hurt_time_left, self.last_damage);
+        if applied <= 0.0 {
+            return Hurt::default();
+        }
+        if full {
             self.hurt_time_left = cfg().combat.hurt_invulnerability_seconds;
         }
-        self.last_damage = new_last;
+        self.last_damage = last_damage;
         self.time_since_damage = 0.0;
+
+        let damage = kind.after_armor(applied, &self.armor);
+        let lost = damage.min(self.hp + self.absorption);
+        let absorbed = damage.min(self.absorption);
+        self.absorption -= absorbed;
+        self.hp = (self.hp - (damage - absorbed)).max(0.0);
+        if self.hp <= 0.0 {
+            self.pop_totem();
+        }
+        Hurt { landed: true, full, lost }
     }
 
-    /// Run `raw_after_armor` through the i-frame / last-damage rule and apply
-    /// what survives. Returns the HP actually lost.
-    pub(crate) fn take_damage(&mut self, raw_after_armor: f32) -> f32 {
-        let (applied, new_last, refresh) =
-            combat::apply_iframes(raw_after_armor, self.hurt_time_left, self.last_damage);
-        if applied > 0.0 {
-            self.apply_hit(applied, new_last, refresh);
+    /// Vanilla `checkTotemDeathProtection`: the main hand's totem goes first.
+    fn pop_totem(&mut self) {
+        if !self.holds(Item::Totem) {
+            return;
         }
-        applied
+        self.consume(Item::Totem);
+        self.totems_popped += 1;
+        self.hp = 1.0;
+        self.effects.clear();
+        self.effects.apply(Effect::Regeneration, 1, 900);
+        self.effects.apply(Effect::FireResistance, 0, 800);
+        self.regen_time_left = 0.0;
+        self.absorption = 8.0;
+        self.absorption_time_left = 5.0;
     }
+
+    pub(crate) fn heal(&mut self, hp: f32) {
+        self.hp = (self.hp + hp).min(combat::MAX_HP);
+    }
+
+    /// A push from the server that adds to the velocity, on its way to the client.
+    pub(crate) fn push_by(&mut self, push: Vec3) {
+        self.incoming_push.push((half_trip_ticks(self.delay_ms), push));
+    }
+
+    /// A push the server sends as a new velocity. It doesn't know how fast a player runs.
+    pub(crate) fn shove(&mut self, push: Vec3) {
+        let vel = Vec3::new(push.x, self.vel.y + push.y, push.z);
+        self.incoming_knockback.push((half_trip_ticks(self.delay_ms), vel));
+    }
+
+    /// Vanilla `setIgnoreFallDamageFromCurrentImpulse`.
+    pub(crate) fn ignore_fall_from(&mut self, y: f32) {
+        self.fall_ignored_from = Some(self.fall_ignored_from.filter(|&old| old <= y).unwrap_or(y));
+        self.fall_grace = 40;
+    }
+
+    /// A wind charge replaces the height that an earlier one set.
+    pub(crate) fn ignore_fall_from_wind(&mut self, y: f32) {
+        self.fall_ignored_from = Some(y);
+        self.fall_grace = 40;
+    }
+
+    /// The server took back `fallen` blocks of this fall. If the player has landed since,
+    /// that landing gets shorter.
+    pub(crate) fn forget_fall(&mut self, fallen: f32) {
+        self.fall_distance = (self.fall_distance - fallen).max(0.0);
+        for fall in &mut self.pending_falls {
+            fall.1 -= fallen;
+        }
+    }
+
+    /// Landings that reach the server this tick. Returns the health they cost.
+    pub(crate) fn land_falls(&mut self) -> f32 {
+        let mut lost = 0.0;
+        for (ticks_left, mut fallen, y) in std::mem::take(&mut self.pending_falls) {
+            if ticks_left > 0 {
+                self.pending_falls.push((ticks_left - 1, fallen, y));
+                continue;
+            }
+            if let Some(from) = self.fall_ignored_from {
+                fallen = fallen.min(from - y);
+                if fallen <= 0.0 || self.fall_grace == 0 {
+                    self.fall_ignored_from = None;
+                }
+            }
+            let damage = (fallen + 1e-4 - FALL_DAMAGE_SAFE_DISTANCE).floor();
+            if damage > 0.0 {
+                self.fall_ignored_from = None;
+                lost += self.hurt(damage, Damage::Fall).lost;
+            }
+        }
+        lost
+    }
+
+    /// An ender pearl lands: the player is there, without speed or fall.
+    pub(crate) fn teleport(&mut self, to: Vec3) -> Hurt {
+        self.pos = to;
+        self.vel = Vec3::ZERO;
+        self.on_ground = false;
+        self.fall_distance = 0.0;
+        self.fall_ignored_from = None;
+        self.pending_falls.clear();
+        self.incoming_knockback.clear();
+        self.incoming_push.clear();
+        self.hurt(5.0, Damage::EnderPearl)
+    }
+
+    /// The use button counts as a click this tick: freshly pressed, or held down for
+    /// another 4 ticks.
+    pub(crate) fn clicks_use(&self, use_item: bool) -> bool {
+        use_item && self.swap_lockout <= 0.0 && (!self.use_down || self.use_delay == 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_released_for_test(&mut self) {
+        self.use_down = false;
+    }
+
+    /// Which hand's item a use goes to: the off-hand's only if the main hand's does nothing.
+    fn item_to_use(&self) -> Item {
+        let works = |item: Item| {
+            let owned = self.counts[item.index()] > 0;
+            match item {
+                Item::Steak => owned && self.food < MAX_FOOD,
+                Item::GoldenHead => owned && self.head_cooldown <= 0.0,
+                Item::Shield => self.shield_available(),
+                Item::FireworkRocket => owned && self.gliding,
+                Item::Spear | Item::Elytra => owned,
+                _ => {
+                    item.is_ranged()
+                        || owned && (item.is_food() || item.is_placeable() || item.is_splash_potion() || item.is_throwable())
+                }
+            }
+        };
+        [self.held, self.offhand].into_iter().find(|&i| works(i)).unwrap_or(Item::Empty)
+    }
+
+    /// One less of `item`, out of the hand that used it; an emptied off-hand or hotbar
+    /// slot is cleared.
+    pub(crate) fn consume(&mut self, item: Item) {
+        let left = &mut self.counts[item.index()];
+        *left = left.saturating_sub(1);
+        if !item.stacks() {
+            if self.held == item {
+                self.hotbar[self.slot] = Item::Empty;
+                self.held = Item::Empty;
+            } else if self.offhand == item {
+                self.offhand = Item::Empty;
+            }
+            return;
+        }
+        if *left > 0 {
+            return;
+        }
+        if self.offhand == item {
+            self.offhand = Item::Empty;
+        }
+        if self.held == item {
+            // Out of it: fall back to the sword slot.
+            self.slot = fallback_slot(self);
+            self.held = self.hotbar[self.slot];
+            self.prev_held = self.held;
+        }
+    }
+
+    /// Stop whatever the use button was doing.
+    fn stop_using(&mut self) {
+        self.using = Item::Empty;
+        self.shield_time = 0.0;
+        self.bow_draw = 0.0;
+        self.crossbow_load = 0.0;
+        self.eat_progress = 0.0;
+        self.spear_ticks = 0;
+        self.speared.clear();
+    }
+
+    /// Swap the worn chestplate and an elytra. The chestplate is 8 of the armour's points,
+    /// 3 of netherite's toughness, its Protection IV and 0.1 knockback resistance.
+    fn swap_chestplate(&mut self) {
+        let sign = if self.elytra_on { 1.0 } else { -1.0 };
+        self.armor.points += sign * 8.0;
+        self.armor.toughness += sign * if self.gear.netherite { 3.0 } else { 2.0 };
+        self.armor.protection_epf += sign * 4.0;
+        self.armor.knockback_resistance += sign * if self.gear.netherite { 0.1 } else { 0.0 };
+        self.elytra_on = !self.elytra_on;
+        self.gliding = false;
+    }
+}
+
+/// What a hit did.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Hurt {
+    /// The hurt timer let (part of) it through.
+    pub landed: bool,
+    /// It opened a new hurt window, so it also knocks back.
+    pub full: bool,
+    /// Health and absorption lost.
+    pub lost: f32,
 }
 
 /// Vanilla exhaustion: at `exhaustion_per_unit` accumulated, spend 1
@@ -456,6 +675,7 @@ fn eat_seconds(item: Item) -> f32 {
     match item {
         Item::GoldenApple => cfg().combat.golden_apple_eat_seconds,
         Item::GoldenHead => cfg().combat.golden_head_eat_seconds,
+        Item::Steak => 1.6,
         // Splash potions can also be *drunk* (sneak + hold use_item): the
         // same timed-consume machinery as eating, so `self_eating` in the
         // observation covers it and movement slows while drinking.
@@ -466,57 +686,35 @@ fn eat_seconds(item: Item) -> f32 {
 
 /// A drunk splash potion finishes: apply its effect to the drinker at full
 /// strength (instant magnitude, or the splash duration scaled by
-/// `drink_duration_multiplier`), consume one, and fall back off the slot if
-/// that was the last.
-fn finish_drinking(p: &mut Player) {
-    let item = p.held;
-    let slot = item.index();
-    if p.counts[slot] == 0 {
-        p.eat_progress = 0.0;
-        return;
-    }
-    let Some((effect, amplifier)) = crate::effects::Effect::from_splash_item(item) else {
-        p.eat_progress = 0.0;
-        return;
-    };
-    p.counts[slot] -= 1;
-    if effect.is_instant() {
-        let mag = effect.instant_magnitude(amplifier);
-        match effect {
-            crate::effects::Effect::InstantHealth => {
-                p.hp = (p.hp + mag).min(combat::MAX_HP);
-            }
-            crate::effects::Effect::InstantDamage => {
-                p.take_damage(mag);
-            }
-            _ => {}
-        }
-    } else {
-        let secs = effect.splash_seconds() * cfg().combat.drink_duration_multiplier;
-        let ticks = (secs / DT) as u32;
-        p.effects.apply(effect, amplifier, ticks);
-    }
+/// `drink_duration_multiplier`).
+fn finish_drinking(p: &mut Player, item: Item) {
     p.eat_progress = 0.0;
-    if p.counts[slot] == 0 {
-        p.slot = fallback_slot(p);
-        p.held = p.hotbar[p.slot];
-        p.prev_held = p.held;
+    let Some((effect, amplifier)) = Effect::from_splash_item(item) else { return };
+    p.consume(item);
+    match effect {
+        Effect::InstantHealth => p.heal(effect.instant_magnitude(amplifier)),
+        Effect::InstantDamage => {
+            p.hurt(effect.instant_magnitude(amplifier), Damage::Magic);
+        }
+        _ => {
+            let secs = effect.splash_seconds() * cfg().combat.drink_duration_multiplier;
+            p.effects.apply(effect, amplifier, (secs / DT) as u32);
+        }
     }
 }
 
-/// Golden apple / head finishes. Vanilla-like: **no instant heal** - the HP
-/// comes back over time via Regeneration - plus an immediate absorption
-/// bump and the food/saturation any apple restores. The golden head's
-/// Regen ticks at twice the apple's rate (`golden_head_regen_rate`).
-fn finish_eating(p: &mut Player) {
+/// Food finishes. A golden apple / head has **no instant heal** - the HP comes back over
+/// time via Regeneration - plus an immediate absorption bump. The golden head's Regen
+/// ticks at twice the apple's rate (`golden_head_regen_rate`).
+fn finish_eating(p: &mut Player, item: Item) {
     let c = &cfg().combat;
-    let slot = p.held.index();
-    if p.counts[slot] == 0 {
-        p.eat_progress = 0.0;
-        return;
+    p.eat_progress = 0.0;
+    p.consume(item);
+    if item == Item::GoldenHead {
+        p.head_cooldown = c.golden_head_cooldown_seconds;
     }
-    p.counts[slot] -= 1;
-    let (absorb, regen_s, regen_r, food, sat) = match p.held {
+    let (absorb, regen_s, regen_r, food, sat) = match item {
+        Item::Steak => (0.0, 0.0, 0.0, 8.0, 12.8),
         Item::GoldenHead => (
             c.golden_head_absorption,
             c.golden_head_regen_seconds,
@@ -532,30 +730,23 @@ fn finish_eating(p: &mut Player) {
             c.golden_apple_saturation,
         ),
     };
-    p.absorption = p.absorption.max(absorb);
+    if absorb > 0.0 {
+        p.absorption = p.absorption.max(absorb);
+        p.absorption_time_left = p.absorption_time_left.max(120.0);
+    }
     p.regen_time_left = p.regen_time_left.max(regen_s);
     p.regen_rate = p.regen_rate.max(regen_r);
     p.food = (p.food + food).min(MAX_FOOD);
     p.saturation = (p.saturation + sat).min(p.food);
     p.regen_accum = 0.0;
-    p.eat_progress = 0.0;
-    if p.counts[slot] == 0 {
-        // Out of this food - the client would auto-switch to the next slot;
-        // fall back to the sword slot if the kit has one, else an empty slot.
-        p.slot = fallback_slot(p);
-        p.held = p.hotbar[p.slot];
-        p.prev_held = p.held;
-    }
 }
 
 /// Where the selected slot lands when the held item is used up: the sword
 /// slot if the kit still has a sword, otherwise the first empty slot,
 /// otherwise slot 0.
 fn fallback_slot(p: &Player) -> usize {
-    if p.counts[Item::Sword.index()] > 0 {
-        if let Some(i) = p.hotbar.iter().position(|&it| it == Item::Sword) {
-            return i;
-        }
+    if let Some(i) = p.hotbar.iter().position(|&it| it.is_sword() && p.counts[it.index()] > 0) {
+        return i;
     }
     p.hotbar.iter().position(|&it| it == Item::Empty).unwrap_or(0)
 }
@@ -578,139 +769,84 @@ pub(crate) fn apply_look_and_hotbar(p: &mut Player, action: &Action) {
 pub(crate) fn apply_use_and_movement(p: &mut Player, action: &Action) {
     let c = &cfg().combat;
     // Decay per-step timers.
-    if p.shield_disabled_time > 0.0 {
-        p.shield_disabled_time = (p.shield_disabled_time - DT).max(0.0);
+    for timer in [
+        &mut p.shield_disabled_time,
+        &mut p.place_cooldown,
+        &mut p.pearl_cooldown,
+        &mut p.wind_cooldown,
+        &mut p.head_cooldown,
+    ] {
+        *timer = (*timer - DT).max(0.0);
     }
-    if p.place_cooldown > 0.0 {
-        p.place_cooldown = (p.place_cooldown - DT).max(0.0);
-    }
+    p.speared.retain_mut(|(_, ticks)| {
+        *ticks = ticks.saturating_sub(1);
+        *ticks > 0
+    });
 
-    // --- what does "use item" do, given the held item? ---
-    // A fresh slot switch interrupts item use for that tick (the client
-    // released the button on the swap); it has to rise again next tick. The
-    // modern input order additionally locks out use while `swap_lockout`
-    // runs (and attack too, gated in `step`).
-    let use_now = action.use_item && p.swap_lockout <= 0.0 && !p.held_changed_this_step;
-    let rising = use_now && !p.prev_use_item;
-    let mut shielding = false;
+    // --- what does "use item" do? ---
+    // Switching items ends what was being used, so a button that was already down has to
+    // be released first. The modern input order additionally locks out use while
+    // `swap_lockout` runs (and attack too, gated in `step`).
+    let use_now = action.use_item && p.swap_lockout <= 0.0 && !(p.held_changed_this_step && p.use_down);
+    let click = use_now && p.clicks_use(action.use_item);
+    p.use_delay = p.use_delay.saturating_sub(1);
     p.pending_shot = None;
     p.pending_place = None;
     p.pending_throw = None;
 
-    if p.held.is_ranged() {
-        p.eat_progress = 0.0;
-        match p.held {
-            Item::Bow => {
-                if use_now {
-                    p.bow_draw = (p.bow_draw + DT).min(c.bow_max_draw_seconds);
-                } else {
-                    // Release: fire if charged past the minimum and we have
-                    // ammo. Vanilla `BowItem::getPowerForTime`: with the draw
-                    // time `t` in seconds, `charge = (t^2 + 2t) / 3`, clamped
-                    // to 1 - a convex ramp, not the old linear one.
-                    let t = p.bow_draw;
-                    let charge = ((t * t + 2.0 * t) / 3.0).min(1.0);
-                    if charge >= c.bow_min_draw_fraction && p.arrows > 0 {
-                        // Vanilla arrow damage is `ceil(speed * base)` at
-                        // impact; Power adds `level*0.5 + 0.5` to `base`.
-                        let base = c.arrow_damage_per_speed
-                            + if p.power > 0 {
-                                p.power as f32 * c.power_per_level + 0.5
-                            } else {
-                                0.0
-                            };
-                        p.pending_shot = Some(PendingShot {
-                            speed: c.arrow_max_speed * charge,
-                            base_damage: base,
-                            piercing: 0,
-                            crossbow: false,
-                            flame: p.flame > 0,
-                            punch: p.punch,
-                        });
-                    }
-                    p.bow_draw = 0.0;
-                }
-                p.crossbow_load = 0.0;
-            }
-            Item::Crossbow => {
-                p.bow_draw = 0.0;
-                if p.crossbow_loaded {
-                    if use_now {
-                        p.pending_shot = Some(PendingShot {
-                            speed: c.crossbow_arrow_speed,
-                            base_damage: c.arrow_damage_per_speed,
-                            piercing: (c.piercing_per_level * p.piercing) as i32,
-                            crossbow: true,
-                            flame: false,
-                            punch: 0,
-                        });
-                        p.crossbow_load = 0.0;
-                    }
-                } else if use_now && p.arrows > 0 {
-                    p.crossbow_load += DT;
-                    if p.crossbow_load >= c.crossbow_load_seconds {
-                        p.crossbow_loaded = true;
-                        p.arrows -= 1;
-                        p.crossbow_load = 0.0;
-                    }
-                } else {
-                    p.crossbow_load = 0.0;
-                }
-            }
-            _ => {}
-        }
-    } else if p.held.is_food() {
-        p.bow_draw = 0.0;
-        p.crossbow_load = 0.0;
-        if use_now && p.counts[p.held.index()] > 0 {
-            p.eat_progress += DT;
-            if p.eat_progress >= eat_seconds(p.held) {
-                finish_eating(p);
-            }
-        } else {
-            p.eat_progress = 0.0;
-        }
-    } else if p.held.is_placeable() {
-        p.bow_draw = 0.0;
-        p.crossbow_load = 0.0;
-        p.eat_progress = 0.0;
-        if rising {
-            p.pending_place = Some(p.held);
-        }
-    } else if p.held.is_splash_potion() {
-        p.bow_draw = 0.0;
-        p.crossbow_load = 0.0;
-        let have = p.counts[p.held.index()] > 0;
-        if use_now && action.sneak && have {
-            // Sneak + hold `use_item` = drink the potion (self-only, timed
-            // like eating). Releasing either input cancels it.
-            p.eat_progress += DT;
-            if p.eat_progress >= eat_seconds(p.held) {
-                finish_drinking(p);
-            }
-        } else {
-            p.eat_progress = 0.0;
-            // Plain `use_item` (no sneak) throws it.
-            if rising && !action.sneak && have {
-                p.pending_throw = Some(p.held);
-            }
-        }
-    } else {
-        // Melee weapon / empty hand -> use the off-hand shield if we have one.
-        p.bow_draw = 0.0;
-        p.crossbow_load = 0.0;
-        p.eat_progress = 0.0;
-        if use_now && p.shield_available() {
+    let mut shielding = false;
+    let was_using = p.using;
+    // Letting go fires the bow, so it still counts as used for this tick.
+    let item = if use_now || p.bow_draw > 0.0 { p.item_to_use() } else { Item::Empty };
+    if item != was_using {
+        p.stop_using();
+        p.using = item;
+    }
+    match item {
+        Item::Bow => use_bow(p, use_now),
+        Item::Crossbow => use_crossbow(p, click),
+        Item::Shield => {
             p.shield_time += DT;
             shielding = p.shield_up();
-        } else {
-            p.shield_time = 0.0;
         }
+        Item::Spear => p.spear_ticks += 1,
+        Item::Elytra if click => p.swap_chestplate(),
+        Item::FireworkRocket if click => {
+            p.consume(item);
+            // Vanilla: 10 ticks per gunpowder plus two small rolls; their average.
+            p.rocket_ticks = 16;
+        }
+        _ if item.is_food() => {
+            p.eat_progress += DT;
+            if p.eat_progress >= eat_seconds(item) {
+                finish_eating(p, item);
+            }
+        }
+        _ if item.is_placeable() && click => p.pending_place = Some(item),
+        _ if item.is_throwable() && click => {
+            let ready = if item == Item::EnderPearl { p.pearl_cooldown <= 0.0 } else { p.wind_cooldown <= 0.0 };
+            if ready {
+                p.pending_throw = Some(item);
+            }
+        }
+        // Not vanilla, which only throws splash potions: off unless a config sets how
+        // long drinking takes.
+        _ if item.is_splash_potion() && action.sneak && c.potion_drink_seconds > 0.0 => {
+            p.eat_progress += DT;
+            if p.eat_progress >= eat_seconds(item) {
+                finish_drinking(p, item);
+            }
+        }
+        _ if item.is_splash_potion() && click => p.pending_throw = Some(item),
+        _ => {}
     }
-    p.prev_use_item = use_now;
+    if click {
+        p.use_delay = USE_REPEAT_TICKS;
+    }
+    p.use_down = action.use_item;
 
     // --- movement ---
-    p.jump_held = action.jump;
+    let jump_was_held = std::mem::replace(&mut p.jump_held, action.jump);
     p.sneaking = action.sneak;
 
     let mut move_x = clamp(action.move_x, -1.0, 1.0);
@@ -730,7 +866,9 @@ pub(crate) fn apply_use_and_movement(p: &mut Player, action: &Action) {
     let square = if longest > 0.0 { move_x.hypot(move_z) / longest } else { 1.0 };
     // No sprinting while shielding, eating, drawing a bow, crouched, or too
     // hungry to start (vanilla: food <= 6).
-    let busy = shielding || p.eating() || p.bow_draw > 0.0 || p.sneaking;
+    // A levelled spear is the exception: you can sprint with it.
+    let slowed_by_item = p.eating() || p.bow_draw > 0.0 || p.crossbow_load > 0.0;
+    let busy = shielding || slowed_by_item || p.sneaking;
     p.sprinting = action.sprint
         && !busy
         && move_z > cfg().sprint_forward_threshold
@@ -738,12 +876,10 @@ pub(crate) fn apply_use_and_movement(p: &mut Player, action: &Action) {
     p.sprint_spent &= p.sprinting;
 
     p.ground_friction = p.on_ground;
+    // Speed / Slowness scale the movement attribute, which only counts on the ground.
     let mut accel = if p.on_ground {
-        if p.sprint_hit_ready() {
-            SPRINT_ACCEL_PER_TICK
-        } else {
-            WALK_ACCEL_PER_TICK
-        }
+        let walk = if p.sprint_hit_ready() { SPRINT_ACCEL_PER_TICK } else { WALK_ACCEL_PER_TICK };
+        walk * p.effects.move_multiplier()
     } else if p.sprinting {
         SPRINT_AIR_ACCEL_PER_TICK
     } else {
@@ -752,20 +888,22 @@ pub(crate) fn apply_use_and_movement(p: &mut Player, action: &Action) {
     let mut input_scale = KEY_INPUT_SCALE;
     if shielding {
         input_scale *= c.shield_move_multiplier;
-    } else if p.eating() || p.bow_draw > 0.0 {
+    } else if slowed_by_item {
         input_scale *= USE_ITEM_MOVE_MULTIPLIER;
     } else if p.sneaking {
-        input_scale *= c.sneak_speed_multiplier;
+        input_scale *= (c.sneak_speed_multiplier + 0.15 * p.gear.swift_sneak as f32).min(1.0);
     }
     accel *= (input_scale * square).min(1.0);
-    // Speed / Slowness scale the movement attribute (vanilla): +20% / -15%
-    // per level, so the drag-equilibrium top speed shifts with it.
-    accel *= p.effects.move_multiplier();
     let fwd = p.forward();
     let right = p.right();
-    p.vel.x += (fwd.x * move_z + right.x * move_x) * accel;
-    p.vel.z += (fwd.z * move_z + right.z * move_x) * accel;
+    if !p.gliding {
+        p.vel.x += (fwd.x * move_z + right.x * move_x) * accel;
+        p.vel.z += (fwd.z * move_z + right.z * move_x) * accel;
+    }
 
+    if !p.on_ground && action.jump && !jump_was_held && p.elytra_on {
+        p.gliding = true;
+    }
     if p.on_ground && action.jump {
         p.vel.y = JUMP_VELOCITY_PER_TICK;
         p.on_ground = false;
@@ -777,6 +915,66 @@ pub(crate) fn apply_use_and_movement(p: &mut Player, action: &Action) {
     }
 
     p.time_since_last_attack += DT;
+    if p.last_main != p.held {
+        p.last_main = p.held;
+        p.time_since_last_attack = 0.0;
+    }
+}
+
+/// Ticks between the clicks of a use button that is held down.
+const USE_REPEAT_TICKS: u32 = 4;
+
+fn use_bow(p: &mut Player, drawing: bool) {
+    let c = &cfg().combat;
+    if drawing {
+        p.bow_draw = (p.bow_draw + DT).min(c.bow_max_draw_seconds);
+        return;
+    }
+    // Release: fire if charged past the minimum and we have ammo. Vanilla
+    // `BowItem::getPowerForTime`: with the draw time `t` in seconds,
+    // `charge = (t^2 + 2t) / 3`, clamped to 1.
+    let t = std::mem::replace(&mut p.bow_draw, 0.0);
+    let charge = ((t * t + 2.0 * t) / 3.0).min(1.0);
+    if charge >= c.bow_min_draw_fraction && p.arrows > 0 {
+        // Vanilla arrow damage is `ceil(speed * base)` at impact; Power adds
+        // `level*0.5 + 0.5` to `base`.
+        let power = if p.gear.power > 0 { p.gear.power as f32 * c.power_per_level + 0.5 } else { 0.0 };
+        p.pending_shot = Some(PendingShot {
+            speed: c.arrow_max_speed * charge,
+            base_damage: c.arrow_damage_per_speed + power,
+            piercing: 0,
+            crossbow: false,
+            flame: p.gear.flame > 0,
+            punch: p.gear.punch,
+        });
+    }
+}
+
+/// Hold to load, let go, click to shoot.
+fn use_crossbow(p: &mut Player, click: bool) {
+    let c = &cfg().combat;
+    if p.crossbow_loaded {
+        if click {
+            p.pending_shot = Some(PendingShot {
+                speed: c.crossbow_arrow_speed,
+                base_damage: c.arrow_damage_per_speed,
+                piercing: (c.piercing_per_level * p.gear.piercing) as i32,
+                crossbow: true,
+                flame: false,
+                punch: 0,
+            });
+        }
+    } else if p.arrows > 0 {
+        p.crossbow_load += DT;
+        let load_seconds = (c.crossbow_load_seconds - 0.25 * p.gear.quick_charge as f32).max(DT);
+        if p.crossbow_load >= load_seconds - 1e-4 {
+            p.crossbow_loaded = true;
+            p.arrows -= 1;
+            p.crossbow_load = 0.0;
+            // The next click comes from a new press.
+            p.use_delay = u32::MAX;
+        }
+    }
 }
 
 /// Vanilla `UseEffects.DEFAULT`: how much using an item slows you.
@@ -812,12 +1010,20 @@ fn apply_hotbar_action(p: &mut Player, slot_action: usize) {
         let changed = slot_action != p.slot;
         p.slot = slot_action;
         changed
+    } else if slot_action == SWAP_HANDS_ACTION {
+        let main = p.hotbar[p.slot];
+        p.hotbar[p.slot] = std::mem::replace(&mut p.offhand, main);
+        main != p.hotbar[p.slot]
     } else {
         // Hotkey an item into the selected slot.
         let item = Item::from_index(slot_action - HOTBAR_SLOTS);
-        let owned = item == Item::Empty || p.counts[item.index()] > 0;
+        // Only what doesn't stack can be in several places at once.
+        let on_bar = p.hotbar.iter().position(|&it| it == item);
+        let placed = p.hotbar.iter().chain([&p.offhand]).filter(|&&it| it == item).count();
+        let in_inventory = if item.stacks() { placed == 0 } else { p.counts[item.index()] as usize > placed };
+        let owned = item == Item::Empty || p.counts[item.index()] > 0 && (in_inventory || on_bar.is_some());
         if owned && p.hotbar[p.slot] != item {
-            if let Some(k) = p.hotbar.iter().position(|&it| it == item) {
+            if let Some(k) = on_bar.filter(|_| !in_inventory) {
                 p.hotbar[k] = p.hotbar[p.slot]; // swap the two slots
             }
             p.hotbar[p.slot] = item;
@@ -836,11 +1042,7 @@ fn apply_hotbar_action(p: &mut Player, slot_action: usize) {
     // A hotbar op cancels whatever was being used: the shield drops, the bow
     // draw / crossbow load / eating all reset, and the use input must rise
     // again before anything new starts.
-    p.shield_time = 0.0;
-    p.bow_draw = 0.0;
-    p.crossbow_load = 0.0;
-    p.eat_progress = 0.0;
-    p.prev_use_item = false;
+    p.stop_using();
     if modern {
         // 26.2-pre-2 input order: the swap resolves after attack/use, so
         // nothing lands on the swap tick - model it as a lockout.
@@ -853,8 +1055,8 @@ fn apply_hotbar_action(p: &mut Player, slot_action: usize) {
 /// with the 0.6 step-up and the sneak edge back-off), `on_ground` / fall-damage
 /// derivation, *then* gravity or buoyant swim and drag for the next tick, the
 /// arena-rim clamp, and the sprint hunger cost.
-/// Returns fall damage to apply this tick (post-armor). `scratch` is a reused
-/// collision-candidate buffer.
+/// A landing goes to `pending_falls`. Returns the health lost by flying into a wall.
+/// `scratch` is a reused collision-candidate buffer.
 pub(crate) fn integrate(
     p: &mut Player,
     terrain: &Terrain,
@@ -863,7 +1065,7 @@ pub(crate) fn integrate(
     scratch: &mut Vec<Aabb>,
 ) -> f32 {
     let c = &cfg().combat;
-    let (prev_x, prev_z) = (p.pos.x, p.pos.z);
+    let prev = p.pos;
 
     // A cobweb / water zeroes fall distance every tick you're in it - that
     // (plus the harder vertical crush in `apply_block_effects`) is why they
@@ -878,6 +1080,20 @@ pub(crate) fn integrate(
 
     if submerged && p.jump_held {
         p.vel.y += c.swim_up_impulse;
+    }
+
+    let gravity = if p.vel.y <= 0.0 && p.effects.has(Effect::SlowFalling) { SLOW_FALLING_GRAVITY } else { GRAVITY_PER_TICK };
+    if p.effects.has(Effect::SlowFalling) {
+        p.fall_distance = 0.0;
+    }
+    p.gliding &= p.elytra_on && !p.on_ground && !submerged;
+    p.fall_grace = p.fall_grace.saturating_sub(1);
+    if p.gliding {
+        glide(p, gravity);
+        // Vanilla `checkFallDistanceAccumulation`: a shallow glide is no fall.
+        if p.vel.y > -0.5 {
+            p.fall_distance = p.fall_distance.min(1.0);
+        }
     }
 
     let mut delta = Vec3::new(p.vel.x, p.vel.y, p.vel.z);
@@ -920,14 +1136,15 @@ pub(crate) fn integrate(
     }
 
     // Vanilla `checkFallDamage`: accumulate the *applied* downward move, reset
-    // only on landing. `ceil(d - 3)`, bypassing armor points (EPF still applies).
-    let mut fall_after_armor = 0.0;
+    // only on landing.
+    let mut lost = 0.0;
+    if p.gliding && (res.hit_x || res.hit_z) {
+        let before = delta.x.hypot(delta.z);
+        lost = p.hurt((before - p.vel.x.hypot(p.vel.z)) * 10.0 - 3.0, Damage::Wall).lost;
+    }
     if p.on_ground {
-        if !cushioned && !submerged && p.fall_distance > FALL_DAMAGE_SAFE_DISTANCE {
-            let raw = (p.fall_distance - FALL_DAMAGE_SAFE_DISTANCE).ceil();
-            if raw > 0.0 {
-                fall_after_armor = combat::apply_epf_only(raw, p.armor);
-            }
+        if !cushioned && !submerged && p.fall_distance > 0.0 {
+            p.pending_falls.push((half_trip_ticks(p.delay_ms), p.fall_distance, p.pos.y));
         }
         p.fall_distance = 0.0;
     } else if res.applied.y < 0.0 {
@@ -939,8 +1156,8 @@ pub(crate) fn integrate(
         p.vel.x *= c.swim_drag;
         p.vel.z *= c.swim_drag;
         p.vel.y = (p.vel.y - c.swim_gravity) * c.swim_drag;
-    } else {
-        p.vel.y = ((p.vel.y - GRAVITY_PER_TICK) * Y_DRAG).max(TERMINAL_VELOCITY_PER_TICK);
+    } else if !p.gliding {
+        p.vel.y = ((p.vel.y - gravity) * Y_DRAG).max(TERMINAL_VELOCITY_PER_TICK);
         let drag = if p.ground_friction { GROUND_DRAG } else { AIR_DRAG };
         p.vel.x *= drag;
         p.vel.z *= drag;
@@ -961,13 +1178,50 @@ pub(crate) fn integrate(
 
     // Sprinting costs hunger by the distance actually covered (vanilla
     // 0.1 exhaustion/block). `dist_moved_last_tick` feeds the sweep check.
-    let moved = ((p.pos.x - prev_x).powi(2) + (p.pos.z - prev_z).powi(2)).sqrt();
+    p.last_move = Vec3::new(p.pos.x - prev.x, p.pos.y - prev.y, p.pos.z - prev.z);
+    let moved = p.last_move.horizontal_length();
     p.dist_moved_last_tick = moved;
     if p.sprinting {
         add_exhaustion(p, c.sprint_exhaustion_per_block * moved);
     }
 
-    fall_after_armor
+    lost
+}
+
+const SLOW_FALLING_GRAVITY: f32 = 0.01;
+
+/// One tick of elytra flight (`LivingEntity.updateFallFlyingMovement`) and of the rocket
+/// that pushes it.
+fn glide(p: &mut Player, gravity: f32) {
+    let look = look_direction(p.yaw, p.pitch);
+    if p.rocket_ticks > 0 {
+        p.rocket_ticks -= 1;
+        p.vel.x += look.x * 0.1 + (look.x * 1.5 - p.vel.x) * 0.5;
+        p.vel.y += look.y * 0.1 + (look.y * 1.5 - p.vel.y) * 0.5;
+        p.vel.z += look.z * 0.1 + (look.z * 1.5 - p.vel.z) * 0.5;
+    }
+    let look_len = look.x.hypot(look.z).max(1e-4);
+    let (dir_x, dir_z) = (look.x / look_len, look.z / look_len);
+    let speed = p.vel.x.hypot(p.vel.z);
+    let lift = p.pitch.cos().powi(2);
+    p.vel.y += gravity * (-1.0 + lift * 0.75);
+    if p.vel.y < 0.0 {
+        let convert = p.vel.y * -0.1 * lift;
+        p.vel.x += dir_x * convert;
+        p.vel.y += convert;
+        p.vel.z += dir_z * convert;
+    }
+    if p.pitch < 0.0 {
+        let convert = speed * -p.pitch.sin() * 0.04;
+        p.vel.x -= dir_x * convert;
+        p.vel.y += convert * 3.2;
+        p.vel.z -= dir_z * convert;
+    }
+    p.vel.x += (dir_x * speed - p.vel.x) * 0.1;
+    p.vel.z += (dir_z * speed - p.vel.z) * 0.1;
+    p.vel.x *= 0.99;
+    p.vel.y *= 0.98;
+    p.vel.z *= 0.99;
 }
 
 /// Cobweb slow / lava & burn damage / water fire-out, the golden-apple Regen
@@ -1016,36 +1270,42 @@ pub(crate) fn apply_block_effects(p: &mut Player, world: &BlockWorld, terrain: &
         p.vel.z *= 0.5;
     }
 
-    // Accumulate lava + fire damage and apply whole HP through i-frames.
-    let mut hp_before_pool = 0.0_f32;
-    if in_lava && !fire_immune {
-        hp_before_pool += c.lava_damage_rate * DT;
+    // Lava tries to hurt every tick, and the hurt timer spaces it out; fire once a second.
+    let mut lost = 0.0;
+    if in_lava {
+        lost += p.hurt(c.lava_damage, Damage::Lava).lost;
     }
     if p.burn_time_left > 0.0 {
         p.burn_time_left = (p.burn_time_left - DT).max(0.0);
-        if !fire_immune {
-            hp_before_pool += c.lava_burn_rate * DT;
+        p.burn_accum += c.lava_burn_rate * DT;
+        if p.burn_accum >= 1.0 - 1e-4 {
+            p.burn_accum = 0.0;
+            lost += p.hurt(1.0, Damage::Burn).lost;
         }
     }
-    p.burn_accum += hp_before_pool;
-    let mut lost = 0.0;
-    if p.burn_accum >= 1.0 {
-        let whole = p.burn_accum.floor();
-        p.burn_accum -= whole;
-        lost = p.take_damage(whole);
+    if p.absorption_time_left > 0.0 {
+        p.absorption_time_left -= DT;
+        if p.absorption_time_left <= 0.0 {
+            p.absorption = 0.0;
+        }
     }
 
-    // Regeneration (golden apple / head).
+    // Regeneration (golden apple / head). It doesn't add to a totem's.
     if p.regen_time_left > 0.0 {
         p.regen_time_left -= DT;
-        p.hp = (p.hp + p.regen_rate * DT).min(combat::MAX_HP);
+        if !p.effects.has(Effect::Regeneration) {
+            p.heal(p.regen_rate * DT);
+        }
+        if p.regen_time_left <= 0.0 {
+            p.regen_rate = 0.0;
+        }
     }
 
     // Potion effects: tick timers; Regeneration heals, Poison chips away
     // (bypasses armour and i-frames, but never reduces below 1 HP).
     let (potion_heal, potion_poison) = p.effects.tick();
     if potion_heal > 0.0 {
-        p.hp = (p.hp + potion_heal).min(combat::MAX_HP);
+        p.heal(potion_heal);
     }
     if potion_poison > 0.0 && p.hp > 1.0 {
         let d = potion_poison.min(p.hp - 1.0);
@@ -1062,7 +1322,7 @@ pub(crate) fn apply_block_effects(p: &mut Player, world: &BlockWorld, terrain: &
             p.starve_accum += DT / c.starve_damage_seconds.max(1e-3);
             if p.starve_accum >= 1.0 {
                 p.starve_accum -= 1.0;
-                lost += p.take_damage(1.0);
+                lost += p.hurt(1.0, Damage::Starve).lost;
             }
         } else if cfg().natural_regen && p.hp < combat::MAX_HP && p.food >= c.min_food_to_regen {
             let per_hp = if p.saturation > 0.0 {
@@ -1073,7 +1333,7 @@ pub(crate) fn apply_block_effects(p: &mut Player, world: &BlockWorld, terrain: &
             p.regen_accum += DT / per_hp.max(1e-3);
             if p.regen_accum >= 1.0 {
                 p.regen_accum -= 1.0;
-                p.hp = (p.hp + 1.0).min(combat::MAX_HP);
+                p.heal(1.0);
                 add_exhaustion(p, c.regen_exhaustion);
             }
         }
@@ -1113,6 +1373,14 @@ impl Player {
             *ticks_left -= 1;
             true
         });
+        self.incoming_push.retain_mut(|(ticks_left, push)| {
+            if *ticks_left == 0 {
+                *vel = Vec3::new(vel.x + push.x, vel.y + push.y, vel.z + push.z);
+                return false;
+            }
+            *ticks_left -= 1;
+            true
+        });
     }
 
     /// Roll this tick's latency: jitter around the match's baseline, and a lag
@@ -1128,6 +1396,11 @@ impl Player {
         let extra = if self.spike_ticks > 0 { self.spike_ms } else { 0.0 };
         self.spike_ticks = self.spike_ticks.saturating_sub(1);
         self.delay_ms = (self.ping_ms + extra).min(self.delay_ms + 1000.0 * DT);
+    }
+
+    /// Vanilla `getKnownSpeed`: how far the player really moved last tick.
+    pub(crate) fn move_speed(&self) -> Vec3 {
+        self.last_move
     }
 
     /// How fast others see this player go. A server doesn't send it, so both live
@@ -1157,8 +1430,10 @@ impl Player {
             absorption: self.absorption,
             shield: if self.shield_up() { 1.0 } else { self.shield_fraction() },
             eating: if self.eating() { 1.0 } else { 0.0 },
-            held_ranged: if self.held.is_ranged() { 1.0 } else { 0.0 },
             sneaking: if self.sneaking { 1.0 } else { 0.0 },
+            held: self.held,
+            offhand: self.offhand,
+            gliding: self.gliding,
         }
     }
 

@@ -4,6 +4,19 @@ Features and improvements to build. Derived from gaps and `// not implemented`
 notes in the code — prune / reprioritise freely. An item leaves this list in the
 commit that finishes it.
 
+## All MCTiers kits
+
+The sim, the trainer and what both live clients see cover every MCTiers mode; one policy per kit. Left:
+
+- [ ] **Live clients: use the new items.** Neither `azalea_bot` nor the mod presses F, takes off a chestplate
+  for an elytra, glides, places crystals or anchors, or charges a spear (`self_spear_charge` stays 0) yet.
+- [ ] **Scripted opponents that play the new kits.** They only swing the sword, so a from-scratch run has nobody
+  to learn totems, potions or crystals from.
+- [ ] **Match length, arena size and network size for the big kits.** The defaults (90 s, radius 12, 2x256) fit sword.
+- [ ] **Confirm the axe and sword kits.** The wiki gives sword
+  Sharpness V and three Protection IV pieces, where ours has none and two. sword-v1.1 trains on ours.
+- [ ] Durability (an elytra in the mace kit lasts 150 s) and bottles o' enchanting.
+
 ## Training (`training/`)
 
 - [ ] **Confirm reward shaping actually breaks the from-scratch plateau.** The
@@ -13,37 +26,12 @@ commit that finishes it.
   vs the scripted bot is empirical - tune the weights from the first few
   thousand updates (the unshaped run stalled with entropy flat ~12, returns ~0).
 
-- [ ] **Finish and try the human-like model (`fix/look-delta-default`).**
-  Every model up to wire version 9 saw enemy positions rotated the wrong way,
-  so it could not learn to aim and learned to spin and spam attack. With that
-  fixed, a 2400-update run faced its enemy and beat the scripted bot, but the
-  user's live try (2026-12-29) showed it circling, jumping all the time and never
-  comboing. Key-press movement, `--reward-combo-bonus` and new scripted styles
-  fixed the combos. The next live try (same day, user about LT4 in sword, won
-  10-4) showed it always circling to the right and never tapping W or S. Causes: nothing
-  punished one-sided strafing, the sim gave the sprint back for free after a
-  sprint hit, and the guard only allowed 2.65 of the 3.0 reach. The live
-  bot also never sprinted on a diagonal (an azalea bug, now patched), so none of its
-  hits had sprint knockback and it was easy to punish-crit. A run
-  with all of this fixed follows. With the sprint fix alone the same model beat the
-  user 7-1, but strafing the same way as it and punish-critting still works, so
-  `league.py` now trains exploiters against it. The user wants it as strong as possible,
-  against every playstyle. The strafing is
-  fixed (update 2852, the user couldn't beat it once), but it looked at the sky when an
-  enemy that doesn't fight ended up behind it. Three league rounds and a run just for that
-  only got it to turn around in 0 to 3 of 7 live tries. A reflex in `azalea_bot` hid that
-  for a while; the user wants the policy itself to aim, so it is gone and sword-v1.1 trains with
-  `random_turns_per_minute` (its view is thrown around mid-match). The real cause was the
-  sim: attacking thin air emptied the sword charge there, but live the clients don't click at
-  nothing, so live it had to turn around in a state it had never trained in (fixed). sword-v1.1 also has to land
-  only sprint hits and crits (`--reward-sweep-penalty`; 46% of sword-v1's hits were neither).
-  At update 6600 practically all its hits were sprint hits (under 1% crits), because the jump penalty had
-  taught it never to jump: it lost to the "basic" bot (27%) and drew 5-7% of its matches against a standing
-  enemy, stuck below a block. Rewards alone didn't bring jumping back: a jump
-  is worth +0.47 when stuck and -0.08 otherwise, and the many normal ticks pushed its chance to zero
-  everywhere, so it now trains with `--explore-chance`. `--reward-crit-bonus` is only meant to get it
-  started: once it can crit, train on without it and the combo bonus and compare. Goals:
-  idle 100% (unrounded: not one match lost or drawn), crit 99.5%, select 95%, punish 85%, combo 75%, basic 75%, without jumping all the time.
+- [ ] **Get the user's verdict on sword-v1.1, then release it.** At update 11400 it meets every goal in the sim
+  (idle 100%, crit 99.8%, select 99.9%, punish 94.7%, combo 98.6%, basic 98.9%), beats sword-v1 96% of the time and
+  turns around live in 10 of 10 tries. Open: does its jumping (27 a minute) look natural, and 2-3% of its hits
+  are still neither sprint hits nor crits (the user wants none; sword-v1 had 40%).
+- [ ] **A policy that jumps and crits all the time still beats sword-v1.1** (exploiters 7 and 8 of the league win about
+  62%, at 85 jumps a minute). Another league round didn't change that. Beating it may need more jumping than the user wants.
 - [ ] **Measure sword-v1.1 at 50, 100 and 200 ms ping live.** The sim now has late
   attacks and knockback, pings up to 200 ms and lag spikes, but live it was only ever
   tested at about 0 ms.

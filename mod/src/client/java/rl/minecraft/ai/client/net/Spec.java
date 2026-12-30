@@ -17,6 +17,7 @@ public final class Spec {
     public final int maxObservedEnemies;
     public final int maxObservedTeammates;
     public final int maxObservedProjectiles;
+    public final int maxObservedCrystals;
     public final int blockViewSize;
     public final int hotbarSlots;
     public final double bowMaxDrawSeconds;
@@ -42,6 +43,7 @@ public final class Spec {
         this.maxObservedEnemies = i(root, "max_observed_enemies", (int) d(sc, "max_observed_enemies", 3));
         this.maxObservedTeammates = i(root, "max_observed_teammates", (int) d(sc, "max_observed_teammates", 2));
         this.maxObservedProjectiles = i(root, "max_observed_projectiles", (int) d(sc, "max_observed_projectiles", 2));
+        this.maxObservedCrystals = i(root, "max_observed_crystals", (int) d(sc, "max_observed_crystals", 0));
         this.blockViewSize = i(root, "block_view_size", (int) d(sc, "block_view_size", 5));
         this.hotbarSlots = i(root, "hotbar_slots", 9);
         this.bowMaxDrawSeconds = d(cc, "bow_max_draw_seconds", 1.0);

@@ -9,7 +9,7 @@
 //! "ground"; the grid only tracks what's been added or changed.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use crate::config::cfg;
 use crate::kit::Item;
@@ -76,15 +76,32 @@ pub enum Block {
     Stone,
     Cobblestone,
     Obsidian,
+    Glowstone,
+    /// `u8` is its charge, 0..=`MAX_ANCHOR_CHARGE`.
+    RespawnAnchor(u8),
     /// Flowing/source water; `u8` is the flow distance (0 = source-strength).
     Water(u8),
     /// Flowing/source lava; `u8` is the flow distance.
     Lava(u8),
 }
 
+/// Glowstone a respawn anchor takes.
+pub const MAX_ANCHOR_CHARGE: u8 = 4;
+
 impl Block {
     pub fn is_solid(self) -> bool {
-        matches!(self, Block::Planks | Block::Stone | Block::Cobblestone | Block::Obsidian)
+        !matches!(self, Block::Cobweb | Block::Water(_) | Block::Lava(_))
+    }
+    /// Vanilla explosion resistance.
+    fn blast_resistance(self) -> f32 {
+        match self {
+            Block::Planks => 2.0,
+            Block::Cobweb => 4.0,
+            Block::Stone | Block::Cobblestone => 6.0,
+            Block::Glowstone => 0.3,
+            Block::Obsidian | Block::RespawnAnchor(_) => 1200.0,
+            Block::Water(_) | Block::Lava(_) => 100.0,
+        }
     }
     pub fn is_fluid(self) -> bool {
         matches!(self, Block::Water(_) | Block::Lava(_))
@@ -102,7 +119,8 @@ impl Block {
             Block::Planks => 2.0,
             Block::Stone => 1.5,
             Block::Cobblestone => 2.0,
-            Block::Obsidian => 50.0,
+            Block::Obsidian | Block::RespawnAnchor(_) => 50.0,
+            Block::Glowstone => 0.3,
             Block::Cobweb => 0.8,
             _ => 0.0,
         }
@@ -113,7 +131,7 @@ impl Block {
     pub fn mine_tool(self) -> Option<Item> {
         match self {
             Block::Planks => Some(Item::Axe),
-            Block::Stone | Block::Cobblestone | Block::Obsidian => Some(Item::Pickaxe),
+            Block::Stone | Block::Cobblestone | Block::Obsidian | Block::RespawnAnchor(_) => Some(Item::Pickaxe),
             _ => None,
         }
     }
@@ -122,7 +140,7 @@ impl Block {
         matches!(self, Block::Water(_))
     }
     /// Observation id: planks 1, cobweb 2, stone 3, cobblestone 4,
-    /// obsidian 5, water 6, lava 7. For a live bridge / debug dump.
+    /// obsidian 5, water 6, lava 7, glowstone 8, respawn anchor 9. For a live bridge / debug dump.
     #[allow(dead_code)]
     pub fn wire_id(self) -> f32 {
         match self {
@@ -133,9 +151,14 @@ impl Block {
             Block::Obsidian => 5.0,
             Block::Water(_) => 6.0,
             Block::Lava(_) => 7.0,
+            Block::Glowstone => 8.0,
+            Block::RespawnAnchor(_) => 9.0,
         }
     }
 }
+
+/// Dirt.
+const GROUND_BLAST_RESISTANCE: f32 = 0.5;
 
 #[derive(Clone, Copy)]
 struct TimedBlock {
@@ -166,6 +189,8 @@ struct FluidSource {
 #[derive(Clone, Default)]
 pub struct BlockWorld {
     blocks: BTreeMap<Cell, TimedBlock>,
+    /// Ground cells that explosions removed.
+    dug: BTreeSet<Cell>,
     sources: Vec<FluidSource>,
     tick: u32,
     /// Reused across `recompute_fluids` so a per-tick reflood allocates
@@ -177,10 +202,25 @@ pub struct BlockWorld {
     level: BTreeMap<Cell, (FluidKind, u8)>,
 }
 
+/// The columns of the yaw-rotated view around `pos`, row by row from the back left.
+fn view_columns(pos: Vec3, yaw: f32, size: usize) -> impl Iterator<Item = (i32, i32)> {
+    let (sin_y, cos_y) = yaw.sin_cos();
+    let half = size as i32 / 2;
+    (0..(size * size) as i32).map(move |k| {
+        // local: ox across (+x = player's left), oz forward.
+        let (ox, oz) = ((k % size as i32 - half) as f32, (k / size as i32 - half) as f32);
+        // world offset = ox * right(yaw) + oz * forward(yaw),
+        // right = (cos, sin), forward = (-sin, cos).
+        let wx = pos.x + ox * cos_y - oz * sin_y;
+        let wz = pos.z + ox * sin_y + oz * cos_y;
+        (wx.floor() as i32, wz.floor() as i32)
+    })
+}
 
 impl BlockWorld {
     pub fn clear(&mut self) {
         self.blocks.clear();
+        self.dug.clear();
         self.sources.clear();
         self.tick = 0;
     }
@@ -200,9 +240,59 @@ impl BlockWorld {
     /// line-of-sight consult - terrain is never materialized into the map.
     #[inline]
     pub fn is_solid_cell(&self, c: Cell, terrain: &Terrain) -> bool {
-        c.y < terrain.column_top(c.x, c.z)
+        self.is_ground(c, terrain)
             || self.get(c).is_some_and(Block::is_solid)
             || self.is_wall_cell(c, terrain)
+    }
+
+    /// Ground that is still there.
+    #[inline]
+    fn is_ground(&self, c: Cell, terrain: &Terrain) -> bool {
+        c.y < terrain.column_top(c.x, c.z) && (self.dug.is_empty() || !self.dug.contains(&c))
+    }
+
+    /// What an explosion has to overcome at `c`; `None` for air.
+    pub fn blast_resistance(&self, c: Cell, terrain: &Terrain) -> Option<f32> {
+        if let Some(block) = self.get(c) {
+            return Some(block.blast_resistance());
+        }
+        if self.is_wall_cell(c, terrain) {
+            return Some(f32::INFINITY);
+        }
+        let breakable = c.y >= terrain.column_top(c.x, c.z) - cfg().combat.ground_break_depth as i32;
+        self.is_ground(c, terrain).then_some(if breakable { GROUND_BLAST_RESISTANCE } else { f32::INFINITY })
+    }
+
+    /// An explosion breaks whatever is at `c`.
+    pub fn blow_up(&mut self, c: Cell, terrain: &Terrain) {
+        if self.blocks.remove(&c).is_none() && self.is_ground(c, terrain) {
+            self.dug.insert(c);
+        }
+    }
+
+    /// The charge of the respawn anchor at `c`, if there is one.
+    pub fn anchor_charge(&self, c: Cell) -> Option<u8> {
+        match self.get(c) {
+            Some(Block::RespawnAnchor(charge)) => Some(charge),
+            _ => None,
+        }
+    }
+
+    /// One glowstone into the anchor at `c`. `false` if it's full or no anchor.
+    pub fn charge_anchor(&mut self, c: Cell) -> bool {
+        match self.anchor_charge(c) {
+            Some(charge) if charge < MAX_ANCHOR_CHARGE => {
+                self.place(c, Block::RespawnAnchor(charge + 1), u32::MAX);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// An end crystal can stand on `base`: obsidian with air above.
+    pub fn takes_crystal(&self, base: Cell, terrain: &Terrain) -> bool {
+        let above = base.offset(0, 1, 0);
+        self.get(base) == Some(Block::Obsidian) && self.get(above).is_none() && !self.is_solid_cell(above, terrain)
     }
 
     /// A cell inside the UHC perimeter wall: the ring of columns at the
@@ -321,7 +411,7 @@ impl BlockWorld {
             if (p.x * p.x + p.z * p.z).sqrt() > cfg().arena_radius + 1.0 {
                 return MarchStep::Stop; // left the platform
             }
-            if cell.y < terrain.column_top(cell.x, cell.z) || self.is_wall_cell(cell, terrain) {
+            if self.is_ground(cell, terrain) || self.is_wall_cell(cell, terrain) {
                 return MarchStep::Stop; // floor / wall: not mineable, blocks the ray
             }
             match self.get(cell) {
@@ -595,6 +685,9 @@ impl BlockWorld {
     pub fn support_y(&self, cx: i32, cz: i32, terrain: &Terrain, ceil_cell: i32) -> f32 {
         let base = terrain.column_top(cx, cz);
         let mut best = base;
+        while !self.dug.is_empty() && self.dug.contains(&Cell::new(cx, best - 1, cz)) {
+            best -= 1;
+        }
         // The UHC perimeter wall reads as a tall obstacle here so it shows up
         // in the block-grid observation (and nobody snaps onto its top).
         if self.is_wall_cell(Cell::new(cx, base, cz), terrain) {
@@ -604,7 +697,7 @@ impl BlockWorld {
             .blocks
             .range(Cell::new(cx, i32::MIN, cz)..=Cell::new(cx, i32::MAX, cz))
         {
-            if tb.block.is_solid() && c.y >= base && c.y < ceil_cell && c.y + 1 > best {
+            if tb.block.is_solid() && c.y < ceil_cell && c.y + 1 > best {
                 best = c.y + 1;
             }
         }
@@ -653,6 +746,44 @@ impl BlockWorld {
             }
         });
         blocked
+    }
+
+    /// The first solid cell a ray enters within `max_t` lengths of `dir`: the cell, the
+    /// distance in lengths of `dir`, and the normal of the face it goes through.
+    pub fn ray_hit(&self, origin: Vec3, dir: Vec3, max_t: f32, terrain: &Terrain) -> Option<(Cell, f32, Vec3)> {
+        let mut hit = None;
+        march_voxels(origin, dir, max_t, |cell, axis, step, p| {
+            if !self.is_solid_cell(cell, terrain) {
+                return MarchStep::Continue;
+            }
+            let n = -step as f32;
+            let normal = match axis {
+                0 => Vec3::new(n, 0.0, 0.0),
+                1 => Vec3::new(0.0, n, 0.0),
+                _ => Vec3::new(0.0, 0.0, n),
+            };
+            let len = dir.length().max(1e-6);
+            let t = Vec3::new(p.x - origin.x, p.y - origin.y, p.z - origin.z).length() / len;
+            hit = Some((cell, t, normal));
+            MarchStep::Stop
+        });
+        hit
+    }
+
+    /// Per column of [`Self::column_view`]: whether its top block is obsidian, and the
+    /// respawn anchor's charge + 1 as a share of a full one's.
+    pub fn crystal_view(&self, pos: Vec3, yaw: f32, terrain: &Terrain, size: usize) -> Vec<[f32; 2]> {
+        let ceil_cell = pos.y.floor() as i32 + cfg().combat.block_ceiling as i32;
+        view_columns(pos, yaw, size)
+            .map(|(cx, cz)| {
+                let top = self.support_y(cx, cz, terrain, ceil_cell) as i32 - 1;
+                match self.get(Cell::new(cx, top, cz)) {
+                    Some(Block::Obsidian) => [1.0, 0.0],
+                    Some(Block::RespawnAnchor(c)) => [0.0, (c + 1) as f32 / (MAX_ANCHOR_CHARGE + 1) as f32],
+                    _ => [0.0, 0.0],
+                }
+            })
+            .collect()
     }
 
     /// Which fluids / cobweb does a player's hitbox overlap - even by a
@@ -716,20 +847,9 @@ impl BlockWorld {
         terrain: &Terrain,
         size: usize,
     ) -> Vec<[f32; 4]> {
-        let (sin_y, cos_y) = yaw.sin_cos();
-        let half = size as i32 / 2;
         let ceiling = cfg().combat.block_ceiling as i32;
-        let mut out = Vec::with_capacity(size * size);
-        for row in 0..size as i32 {
-            for col in 0..size as i32 {
-                // local: col across (+x = player's left), row = forward.
-                let ox = (col - half) as f32;
-                let oz = (row - half) as f32;
-                // world offset = ox * right(yaw) + oz * forward(yaw),
-                // right = (cos, sin), forward = (-sin, cos).
-                let wx = pos.x + ox * cos_y - oz * sin_y;
-                let wz = pos.z + ox * sin_y + oz * cos_y;
-                let (cx, cz) = (wx.floor() as i32, wz.floor() as i32);
+        view_columns(pos, yaw, size)
+            .map(|(cx, cz)| {
                 let ceil_cell = pos.y.floor() as i32 + ceiling;
                 let surface = self.support_y(cx, cz, terrain, ceil_cell);
                 let mut water = 0.0;
@@ -745,10 +865,9 @@ impl BlockWorld {
                         _ => {}
                     }
                 }
-                out.push([surface - pos.y, water, lava, cobweb]);
-            }
-        }
-        out
+                [surface - pos.y, water, lava, cobweb]
+            })
+            .collect()
     }
 
     /// Drop a permanent block straight into a cell - test-only shortcut past

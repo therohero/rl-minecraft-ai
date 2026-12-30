@@ -25,17 +25,17 @@ BINARY_ACTION_ORDER = ["jump", "attack", "sprint", "use_item", "sneak"]
 # Pressed by their chance when playing, not when the chance passes 0.5 (see azalea-bot/README.md).
 SAMPLED_BUTTONS = ["jump"]
 # Item types (must match kit.rs) - width of the `inventory` observation block.
-ITEM_COUNT = 17
+ITEM_COUNT = 34
 # Status-effect types (must match effects.rs::EFFECT_COUNT) - width of the
 # `self_effects` observation block.
-EFFECT_COUNT = 9
+EFFECT_COUNT = 10
 # Physical hotbar slots (must match kit.rs::HOTBAR_SLOTS) - width of the
 # `hotbar` observation block.
 HOTBAR_SLOTS = 9
 # Held-slot categorical action head width (must match kit.rs::HOTBAR_ACTION_DIM):
 # 0..HOTBAR_SLOTS selects a physical slot, HOTBAR_SLOTS..this hotkeys an
 # `Item` into the selected slot (id = action - HOTBAR_SLOTS).
-HOTBAR_ACTION_DIM = HOTBAR_SLOTS + ITEM_COUNT
+HOTBAR_ACTION_DIM = HOTBAR_SLOTS + ITEM_COUNT + 1  # the last one swaps hands (F)
 # One action row on the wire: 4 continuous + 5 binary + 1 held-slot index.
 ACTION_FLOATS_PER_SLOT = 10
 
@@ -43,20 +43,25 @@ ACTION_FLOATS_PER_SLOT = 10
 # v11 adds self_sprint_ready after self_mining. v9 adds the `self_effects` block (one float per effects.rs::Effect,
 # amplifier + 1 while active, else 0) right after self_mining, and widens the
 # `inventory` block by the 5 new splash-potion items. v8 added self_mining.
-OBS_SELF_SCALARS = 28  # the fixed self scalars before the effects block
+OBS_SELF_SCALARS = 37  # the fixed self scalars before the effects block
 OBS_EFFECT_FLOATS = EFFECT_COUNT
 OBS_SELF_FLOATS = OBS_SELF_SCALARS + OBS_EFFECT_FLOATS
 OBS_INVENTORY_FLOATS = ITEM_COUNT - 1
 OBS_HOTBAR_FLOATS = HOTBAR_SLOTS
-OBS_OTHER_FLOATS = 14
-OBS_PROJ_FLOATS = 7
+OBS_OTHER_FLOATS = 19
+OBS_PROJ_FLOATS = 8
+OBS_CRYSTAL_FLOATS = 4  # [present, rel_x, rel_y, rel_z]
 OBS_BLOCKCOL_FLOATS = 4  # [top_rel, water, lava, cobweb]
+OBS_CRYSTAL_COL_FLOATS = 2  # [obsidian, anchor], only while crystals are observed
 OBS_GLOBAL_FLOATS = 3
 OBS_EVENT_FLOATS = 7
 
 _ARROW_NORM = 16.0
 _COUNT_NORM = 16.0  # inventory counts are clamped to this then normalized
 _FOOD_NORM = 20.0  # self_food is 0..20
+_ITEM_NORM = 16.0  # item ids; the highest id before version 13, kept so older policies convert
+_FALL_NORM = 10.0
+_PROJ_KIND_NORM = 4.0
 _EFFECT_NORM = 4.0  # self_effects carry `amplifier + 1` (1..~3)
 
 
@@ -74,6 +79,7 @@ class SimConstants:
     max_observed_enemies: int = 3
     max_observed_teammates: int = 2
     max_observed_projectiles: int = 2
+    max_observed_crystals: int = 0
     block_view_size: int = 5
 
 
@@ -88,6 +94,18 @@ def _n_cols() -> int:
     return _ACTIVE.block_view_size * _ACTIVE.block_view_size
 
 
+def others_offset() -> int:
+    """Policy-input column where the other players' blocks start, nearest enemy
+    first: after the own block (yaw and pitch as sin/cos, +2), the inventory, the
+    hotbar and the held item one-hot."""
+    return OBS_SELF_FLOATS + 2 + OBS_INVENTORY_FLOATS + OBS_HOTBAR_FLOATS + ITEM_COUNT
+
+
+def _col_floats() -> int:
+    """Floats per block-grid column."""
+    return OBS_BLOCKCOL_FLOATS + (OBS_CRYSTAL_COL_FLOATS if _ACTIVE.max_observed_crystals else 0)
+
+
 def wire_floats_per_slot() -> int:
     return (
         OBS_SELF_FLOATS
@@ -95,7 +113,8 @@ def wire_floats_per_slot() -> int:
         + OBS_HOTBAR_FLOATS
         + OBS_OTHER_FLOATS * _n_other()
         + OBS_PROJ_FLOATS * _ACTIVE.max_observed_projectiles
-        + OBS_BLOCKCOL_FLOATS * _n_cols()
+        + OBS_CRYSTAL_FLOATS * _ACTIVE.max_observed_crystals
+        + _col_floats() * _n_cols()
         + OBS_GLOBAL_FLOATS
         + OBS_EVENT_FLOATS
     )
@@ -103,15 +122,15 @@ def wire_floats_per_slot() -> int:
 
 def obs_dim() -> int:
     """Policy input width: raw self block with yaw/pitch each expanded to a
-    sin/cos pair (+2), then inventory / other-player / projectile /
-    block-column blocks and the 3 arena-global scalars. Event fields drop."""
+    sin/cos pair (+2), then inventory / hotbar / the held item one-hot /
+    other-player / projectile / crystal / block-column blocks and the 3
+    arena-global scalars. Event fields drop."""
     return (
-        (OBS_SELF_FLOATS + 2)
-        + OBS_INVENTORY_FLOATS
-        + OBS_HOTBAR_FLOATS
+        others_offset()
         + OBS_OTHER_FLOATS * _n_other()
         + OBS_PROJ_FLOATS * _ACTIVE.max_observed_projectiles
-        + OBS_BLOCKCOL_FLOATS * _n_cols()
+        + OBS_CRYSTAL_FLOATS * _ACTIVE.max_observed_crystals
+        + _col_floats() * _n_cols()
         + OBS_GLOBAL_FLOATS
     )
 
@@ -125,7 +144,7 @@ def require_current_obs(ckpt: dict, name: str) -> None:
         raise ValueError(
             f"{name} was trained on observation version {version}, but this code uses {WIRE_VERSION} "
             "(see sim/src/protocol.rs) - "
-            + ("convert it with upgrade_checkpoint.py" if version in (10, 11) else "it has to be retrained (--fresh)")
+            + ("convert it with upgrade_checkpoint.py" if version in (10, 11, 12) else "it has to be retrained (--fresh)")
         )
 
 
@@ -134,14 +153,17 @@ def mirror_obs_map() -> tuple[np.ndarray, np.ndarray]:
     in a mirror (left and right swapped), for one frame of processed features."""
     index, sign = np.arange(obs_dim()), np.ones(obs_dim(), dtype=np.float32)
     sign[[1, 4, 15]] = -1.0  # own sideways speed, sin(yaw), slope to the side
-    w = OBS_SELF_FLOATS + 2 + OBS_INVENTORY_FLOATS + OBS_HOTBAR_FLOATS
+    w = others_offset()
     for _ in range(_n_other()):
         sign[[w + 2, w + 5]] = -1.0  # rel_x, vel_x
         w += OBS_OTHER_FLOATS
     for _ in range(_ACTIVE.max_observed_projectiles):
         sign[[w + 1, w + 4]] = -1.0
         w += OBS_PROJ_FLOATS
-    size, f = _ACTIVE.block_view_size, OBS_BLOCKCOL_FLOATS
+    for _ in range(_ACTIVE.max_observed_crystals):
+        sign[w + 1] = -1.0
+        w += OBS_CRYSTAL_FLOATS
+    size, f = _ACTIVE.block_view_size, _col_floats()
     cells = index[w : w + size * size * f].reshape(size, size, f)
     index[w : w + size * size * f] = cells[:, ::-1].ravel()
     return index, sign
@@ -158,13 +180,14 @@ def _events_base() -> int:
         + OBS_HOTBAR_FLOATS
         + OBS_OTHER_FLOATS * _n_other()
         + OBS_PROJ_FLOATS * _ACTIVE.max_observed_projectiles
-        + OBS_BLOCKCOL_FLOATS * _n_cols()
+        + OBS_CRYSTAL_FLOATS * _ACTIVE.max_observed_crystals
+        + _col_floats() * _n_cols()
         + OBS_GLOBAL_FLOATS
     )
 
 
 # Mirrors sim/src/protocol.rs::WIRE_VERSION; also stamped into checkpoints.
-WIRE_VERSION = 12
+WIRE_VERSION = 13
 
 WIRE_FLOATS_PER_SLOT = wire_floats_per_slot()
 OBS_DIM = obs_dim()
@@ -187,6 +210,7 @@ def configure(**overrides) -> SimConstants:
         "max_observed_enemies",
         "max_observed_teammates",
         "max_observed_projectiles",
+        "max_observed_crystals",
         "block_view_size",
     ):
         if k in known:
@@ -232,6 +256,11 @@ def _other_block_row(o: dict) -> list:
         float(o.get("held_ranged", 0.0)),
         float(o.get("sneaking", 0.0)),
         float(o.get("hurt", 0.0)),
+        float(o.get("held_mace", 0.0)),
+        float(o.get("held_spear", 0.0)),
+        float(o.get("held_explosive", 0.0)),
+        float(o.get("totem", 0.0)),
+        float(o.get("gliding", 0.0)),
     ]
 
 
@@ -246,24 +275,32 @@ def _proj_block_row(p: dict) -> list:
         float(p.get("vel_x", 0.0)),
         float(p.get("vel_y", 0.0)),
         float(p.get("vel_z", 0.0)),
+        float(p.get("kind", 1.0)) / _PROJ_KIND_NORM,
     ]
 
 
+def _crystal_row(c: dict) -> list:
+    if not c or not c.get("present", True):
+        return [0.0] * OBS_CRYSTAL_FLOATS
+    return [1.0, float(c.get("rel_x", 0.0)), float(c.get("rel_y", 0.0)), float(c.get("rel_z", 0.0))]
+
+
+def _held_one_hot(item) -> list:
+    held = int(round(float(item)))
+    return [1.0 if k == held else 0.0 for k in range(ITEM_COUNT)]
+
+
 def _blockcol_row(col) -> list:
-    """One block-grid column: `[top_rel, water, lava, cobweb]`, either a
-    dict or a 4-list. `top_rel` is already normalized by the sim."""
+    """One block-grid column: `[top_rel, water, lava, cobweb]`, plus `[obsidian,
+    anchor]` while crystals are observed, either a dict or a list. `top_rel` is
+    already normalized by the sim."""
+    keys = ("top_rel", "water", "lava", "cobweb", "obsidian", "anchor")[: _col_floats()]
     if col is None:
-        return [0.0] * OBS_BLOCKCOL_FLOATS
+        return [0.0] * len(keys)
     if isinstance(col, dict):
-        return [
-            float(col.get("top_rel", 0.0)),
-            float(col.get("water", 0.0)),
-            float(col.get("lava", 0.0)),
-            float(col.get("cobweb", 0.0)),
-        ]
-    return [float(x) for x in list(col)[:OBS_BLOCKCOL_FLOATS]] + [0.0] * (
-        OBS_BLOCKCOL_FLOATS - len(col)
-    )
+        return [float(col.get(k, 0.0)) for k in keys]
+    row = [float(x) for x in list(col)[: len(keys)]]
+    return row + [0.0] * (len(keys) - len(row))
 
 
 def _effects_row(eff) -> list:
@@ -281,10 +318,10 @@ def _inventory_row(inv) -> list:
 
 
 def _hotbar_row(hotbar) -> list:
-    """The kit's slot->item layout, item ids normalized by ITEM_COUNT-1."""
+    """The kit's slot->item layout, item ids normalized like self_held."""
     hb = list(hotbar or [])
     hb = hb[:OBS_HOTBAR_FLOATS] + [0.0] * (OBS_HOTBAR_FLOATS - len(hb))
-    return [float(x) / (ITEM_COUNT - 1) for x in hb]
+    return [float(x) / _ITEM_NORM for x in hb]
 
 
 def observation_to_row(obs: dict) -> list:
@@ -314,7 +351,7 @@ def observation_to_row(obs: dict) -> list:
         obs.get("self_slope_forward", 0.0) / c.terrain_max_amplitude,
         obs.get("self_slope_right", 0.0) / c.terrain_max_amplitude,
         obs.get("self_hurt", 0.0),
-        float(obs.get("self_held", 0.0)) / (ITEM_COUNT - 1),
+        float(obs.get("self_held", 0.0)) / _ITEM_NORM,
         obs.get("self_absorption", 0.0) / c.max_hp,
         obs.get("self_eating", 0.0),
         obs.get("self_bow_draw", 0.0),
@@ -327,10 +364,20 @@ def observation_to_row(obs: dict) -> list:
         obs.get("self_sneaking", 0.0),
         obs.get("self_mining", 0.0),
         obs.get("self_sprint_ready", 0.0),
+        float(obs.get("self_offhand", 0.0)) / _ITEM_NORM,
+        float(obs.get("self_fall_distance", 0.0)) / _FALL_NORM,
+        obs.get("self_pearl_cooldown", 0.0),
+        obs.get("self_wind_cooldown", 0.0),
+        obs.get("self_spear_charge", 0.0),
+        obs.get("self_crossbow_loaded", 0.0),
+        obs.get("self_elytra", 0.0),
+        obs.get("self_gliding", 0.0),
+        obs.get("self_head_cooldown", 0.0),
     ]
     row += _effects_row(obs.get("self_effects"))
     row += _inventory_row(obs.get("inventory"))
     row += _hotbar_row(obs.get("hotbar"))
+    row += _held_one_hot(obs.get("self_held", 0.0))
 
     def slots(key, count, fn):
         items = list(obs.get(key, []))[:count]
@@ -343,6 +390,7 @@ def observation_to_row(obs: dict) -> list:
     row += slots("enemies", c.max_observed_enemies, _other_block_row)
     row += slots("teammates", c.max_observed_teammates, _other_block_row)
     row += slots("projectiles", c.max_observed_projectiles, _proj_block_row)
+    row += slots("crystals", c.max_observed_crystals, _crystal_row)
     row += slots("block_view", _n_cols(), _blockcol_row)
     row += [
         obs["time_left"] / c.match_time_seconds,
@@ -377,7 +425,7 @@ def wire_batch_to_obs(raw: np.ndarray) -> np.ndarray:
     out[:, 14] = raw[:, 12] / c.terrain_max_amplitude
     out[:, 15] = raw[:, 13] / c.terrain_max_amplitude
     out[:, 16] = raw[:, 14]  # hurt
-    out[:, 17] = raw[:, 15] / (ITEM_COUNT - 1)  # held
+    out[:, 17] = raw[:, 15] / _ITEM_NORM  # held
     out[:, 18] = raw[:, 16] / c.max_hp  # absorption
     out[:, 19] = raw[:, 17]  # eating
     out[:, 20] = raw[:, 18]  # bow_draw
@@ -390,11 +438,15 @@ def wire_batch_to_obs(raw: np.ndarray) -> np.ndarray:
     out[:, 27] = raw[:, 25]  # self_sneaking
     out[:, 28] = raw[:, 26]  # self_mining
     out[:, 29] = raw[:, 27]  # self_sprint_ready
+    out[:, 30] = raw[:, 28] / _ITEM_NORM  # self_offhand
+    out[:, 31] = raw[:, 29] / _FALL_NORM  # self_fall_distance
+    out[:, 32:39] = raw[:, 30:37]  # cooldowns, spear, crossbow, elytra, gliding, head cooldown
+    w = OBS_SELF_SCALARS + 2
     # self_effects block: passes through, normalized.
-    out[:, 30 : 30 + OBS_EFFECT_FLOATS] = (
+    out[:, w : w + OBS_EFFECT_FLOATS] = (
         raw[:, OBS_SELF_SCALARS : OBS_SELF_SCALARS + OBS_EFFECT_FLOATS] / _EFFECT_NORM
     )
-    w = 30 + OBS_EFFECT_FLOATS
+    w += OBS_EFFECT_FLOATS
     r = OBS_SELF_FLOATS
 
     # inventory
@@ -405,28 +457,32 @@ def wire_batch_to_obs(raw: np.ndarray) -> np.ndarray:
     r += OBS_INVENTORY_FLOATS
 
     # hotbar slot->item layout (ids normalized like self_held)
-    out[:, w : w + OBS_HOTBAR_FLOATS] = raw[:, r : r + OBS_HOTBAR_FLOATS] / (ITEM_COUNT - 1)
+    out[:, w : w + OBS_HOTBAR_FLOATS] = raw[:, r : r + OBS_HOTBAR_FLOATS] / _ITEM_NORM
     w += OBS_HOTBAR_FLOATS
     r += OBS_HOTBAR_FLOATS
+
+    # the held item again, one-hot: 34 ids on one scalar are hard to tell apart
+    out[:, w : w + ITEM_COUNT] = np.rint(raw[:, 15:16]) == np.arange(ITEM_COUNT)
+    w += ITEM_COUNT
 
     for _ in range(_n_other()):
         out[:, w + 0] = raw[:, r + 0]  # present
         out[:, w + 1] = raw[:, r + 1] / c.max_hp
         out[:, w + 2 : w + 8] = raw[:, r + 2 : r + 8]
         out[:, w + 8] = raw[:, r + 8] / c.terrain_max_amplitude
-        out[:, w + 9 : w + 14] = raw[:, r + 9 : r + 14]  # blocking, eating, held_ranged, sneaking, hurt
+        out[:, w + 9 : w + OBS_OTHER_FLOATS] = raw[:, r + 9 : r + OBS_OTHER_FLOATS]  # blocking .. gliding
         w += OBS_OTHER_FLOATS
         r += OBS_OTHER_FLOATS
 
     for _ in range(c.max_observed_projectiles):
         out[:, w : w + OBS_PROJ_FLOATS] = raw[:, r : r + OBS_PROJ_FLOATS]
+        out[:, w + 7] /= _PROJ_KIND_NORM
         w += OBS_PROJ_FLOATS
         r += OBS_PROJ_FLOATS
 
-    # block-grid columns pass straight through (top_rel already normalized).
-    ncols = _n_cols()
-    if ncols:
-        span = OBS_BLOCKCOL_FLOATS * ncols
+    # crystals and block-grid columns pass straight through (top_rel already normalized).
+    span = OBS_CRYSTAL_FLOATS * c.max_observed_crystals + _col_floats() * _n_cols()
+    if span:
         out[:, w : w + span] = raw[:, r : r + span]
         w += span
         r += span

@@ -248,6 +248,14 @@ def main() -> int:
         _run_eval(sim_binary, pot_ckpt)
         print("      ok: a potion + enchant loadout trains and evaluates without error")
 
+        for kit in ("mace", "vanilla"):
+            kit_ckpt = os.path.join(tmp, f"kit_{kit}")
+            out = _run_training(sim_binary, kit_ckpt, 4, fresh=True, extra=["--kit", kit])
+            _require(_last_update_in_log(out) == 4, f"{kit} run stopped early", out)
+            exp = _run_export(os.path.join(kit_ckpt, "latest.pt"))
+            _require(exp.returncode == 0, f"exporting a {kit} checkpoint failed", exp.stdout + exp.stderr)
+        print("      ok: the mace and crystal kits train and export")
+
         cur_ckpt = os.path.join(tmp, "cur")
         print("[6/9] terrain curriculum run: amplitude ramp over 4 updates in 2 steps")
         cur = _run_training(sim_binary, cur_ckpt, 6, fresh=True, extra=[

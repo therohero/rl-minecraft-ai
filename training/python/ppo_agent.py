@@ -332,7 +332,7 @@ def mirror_loss(model: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
     Situations with the nearest enemy behind are left out: straight behind is its
     own mirror image, where the only symmetric answer is not to turn at all, and a
     policy held to that never turns around."""
-    enemy = features.OBS_SELF_FLOATS + 2 + features.OBS_INVENTORY_FLOATS + features.OBS_HOTBAR_FLOATS
+    enemy = features.others_offset()
     in_front = (obs[:, enemy + 4] >= 0).float()  # rel_z, 0 without an enemy
     index, sign = features.mirror_obs_map()
     frames = obs.shape[-1] // len(index)  # frame stacking repeats the layout

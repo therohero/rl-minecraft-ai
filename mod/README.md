@@ -65,11 +65,13 @@ the font is Barlow Semi Condensed (SIL Open Font License, bundled).
 `/fight` and `/fight train` classify your inventory as the **nearest** of the
 trainer's kits and use that kit's policy behaviour / dataset label:
 
+- **`vanilla`** (crystal), **`spear`**, **`mace`**, **`smp`**, **`nethop`**, **`pot`** - by their
+  crystals, spear, maces, potions, pearls and so on. A sword with Knockback counts as its own item.
 - **`uhc`** - pickaxe / planks / cobweb / water bucket / golden apple present
 - **`axe`** - sword + axe + bow/crossbow, without the UHC utility items
 - **`sword`** - basically just a sword
 
-Nothing recognisable in the inventory ⇒ **`sword`** (the default). The scoring
+Steak is ignored. Nothing recognisable in the inventory ⇒ **`sword`** (the default). The scoring
 is in [`Kit.java`](src/client/java/rl/minecraft/ai/client/combat/Kit.java) and
 mirrors `training/sim/src/kit.rs` / `training/python/export_model.py`.
 

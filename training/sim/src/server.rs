@@ -58,22 +58,18 @@ pub fn run(port: u16, num_arenas: usize, seed: Option<u64>) -> std::io::Result<(
         cfg.team_size, cfg.team_size, players_per_arena, cfg.kit
     );
 
-    let kit_name = match cfg.kit {
-        crate::config::Kit::Sword => "sword",
-        crate::config::Kit::Axe => "axe",
-        crate::config::Kit::Uhc => "uhc",
-    };
     let hello = Hello {
         num_arenas,
         players_per_arena,
         team_size: cfg.team_size,
-        kit: kit_name.to_string(),
+        kit: cfg.kit.name().to_string(),
         attribute_swapping: cfg.attribute_swapping,
         natural_regen: cfg.natural_regen,
         friendly_fire: cfg.friendly_fire,
         max_observed_enemies: cfg.max_observed_enemies,
         max_observed_teammates: cfg.max_observed_teammates,
         max_observed_projectiles: cfg.max_observed_projectiles,
+        max_observed_crystals: cfg.max_observed_crystals,
         block_view_size: cfg.block_view_size,
         item_count: crate::kit::ITEM_COUNT,
         hotbar_slots: crate::kit::HOTBAR_SLOTS,

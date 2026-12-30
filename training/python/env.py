@@ -189,6 +189,7 @@ class SelfPlayArenaEnv:
             max_observed_enemies=hello.get("max_observed_enemies", 3),
             max_observed_teammates=hello.get("max_observed_teammates", 2),
             max_observed_projectiles=hello.get("max_observed_projectiles", 2),
+            max_observed_crystals=hello.get("max_observed_crystals", 0),
             block_view_size=hello.get("block_view_size", 5),
         )
         wire_w = hello.get("obs_floats_per_slot")
