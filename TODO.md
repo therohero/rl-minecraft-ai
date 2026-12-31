@@ -63,8 +63,12 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   - [ ] **Ping:** the more ping both have together, the longer trades last and the harder it is to get out, so run up from farther
     away. The lower ping lands the first hit and reverse deflections, the higher ping the second hit and deflections.
     Compare the model's results by ping with that.
-  - Left out: weak hits (the user wants none), turning around in mid-air during a fly-out (looks like a cheat and fights the turn
-    penalty). Sprint sweeps have their own item below.
+  - [ ] **Weak hits, only where the guide uses them:** one or two quick extra hits before the enemy leaves reach, as a lead-in to a
+    free crit or double crit, or right after a miss on an enemy who holds S, to keep the combo. Not as spam in a normal trade.
+  - [ ] **Turn around in mid-air during a fly-out** to get farther away, then face the enemy again before the next trade.
+    The turn penalties must allow it, and `probe_human.py` must not count it as a spin.
+  - [ ] **Strafing** to fine-tune the distance in a combo or before a deflection; W alone when chasing.
+  - Everything in the guide is wanted in sword-v1.3 (the user's decision, 2026-12-31), including sprint sweeps (own item below).
 - [ ] **Train a sword version that may use sprint sweeps.** A sprint sweep is a charged hit with W still held after a
   sprint hit: normal damage, less knockback, no sweep sound or area damage. It keeps an enemy who backs away (holds S)
   in reach and counters deflections (hit, keep W, sweep, then a punish crit when they deflect, then fly out). Now `sweep_penalty` charges it like any other plain hit, so no model uses it.

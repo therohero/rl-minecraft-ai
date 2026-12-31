@@ -597,6 +597,13 @@ pub struct RewardConfig {
     /// critical one: a sweep, or any hit before the weapon recharged. Default
     /// 0, because a sweep is useful against several enemies.
     pub sweep_penalty: f32,
+    /// What a sprint sweep costs instead: a charged hit with W still held after a
+    /// sprint hit. It pushes less, so an enemy who backs off stays in reach. `null` =
+    /// `sweep_penalty`.
+    pub sprint_sweep_penalty: Option<f32>,
+    /// What a weak hit costs instead, one before the weapon recharged. `null` =
+    /// `sweep_penalty`.
+    pub weak_hit_penalty: Option<f32>,
     /// Penalty (subtracted) per HP of damage dealt to a *teammate* (only
     /// possible when `friendly_fire` is on). Discourages the policy from
     /// hitting or sweeping its own allies while keeping the mechanic
@@ -649,6 +656,10 @@ pub struct RewardConfig {
     /// being hit back, pays this times the hits already in the row (at most
     /// [`crate::arena::MAX_COMBO_STEPS`]), and costs the victim the same.
     pub combo_bonus: f32,
+    /// Extra reward for a free hit: a charged melee hit with no hit taken within
+    /// [`crate::arena::FREE_HIT_TICKS`] before or after it. Costs the victim the same,
+    /// so trading blows earns nothing.
+    pub free_hit_bonus: f32,
     /// Extra reward per critical hit that did its full damage (default 0 = off).
     pub crit_bonus: f32,
     /// Extra reward for a deflection: a sprint hit right after being hit (within
@@ -665,6 +676,8 @@ impl Default for RewardConfig {
             win: 100.0,
             loss: 100.0,
             sweep_penalty: 0.0,
+            sprint_sweep_penalty: None,
+            weak_hit_penalty: None,
             friendly_fire_penalty: 1.0,
             approach_per_block: 0.0,
             aim_bonus: 0.0,
@@ -677,6 +690,7 @@ impl Default for RewardConfig {
             jump_penalty: 0.0,
             strafe_bias_penalty: 0.0,
             combo_bonus: 0.0,
+            free_hit_bonus: 0.0,
             crit_bonus: 0.0,
             deflect_bonus: 0.0,
         }
@@ -789,6 +803,10 @@ pub struct SimConfig {
     /// Only a jump gets it over, and otherwise a policy is stuck so rarely that it
     /// never learns to.
     pub random_start_blocked: f32,
+    /// Chance (0..1) that a match starts in the middle of a fight: up to 5 blocks
+    /// apart, each player running in, flying back from a hit, falling from a jump or
+    /// standing, with any attack charge and some health gone.
+    pub random_start_exchange: f32,
     /// How much forward input counts as "pressing W" for sprint eligibility.
     pub sprint_forward_threshold: f32,
     /// How far ahead (blocks) terrain slope is sampled for the observation.
@@ -857,6 +875,7 @@ impl Default for SimConfig {
             random_start_view: 0.5,
             random_turns_per_minute: 0.0,
             random_start_blocked: 0.0,
+            random_start_exchange: 0.0,
             sprint_forward_threshold: 0.5,
             slope_sample_distance: 1.0,
             min_ping_ms: 5.0,

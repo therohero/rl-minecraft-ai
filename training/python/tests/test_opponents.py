@@ -223,6 +223,58 @@ def test_the_double_critter_jumps_after_its_hit():
     assert row[5] and not row[6] and row[1] < 0, "a critical hit while backing out"
 
 
+def _act(style, dist, **me):
+    """What a style does facing an enemy `dist` ahead: on the ground, recharged, unless `me` says otherwise."""
+    at = {"up": 2, "ground": 8, "charge": 9, "hurt": 16}
+    obs = _obs_with_enemy(0.0, 0.0, dist)
+    for name, value in {"up": 0.0, "ground": 1.0, "charge": 1.0, "hurt": 0.0, **me}.items():
+        obs[:, at[name]] = value
+    bot = ScriptedOpponent((style,))
+    bot._t = me.get("t", 20)
+    row = bot.actions(obs)[0]
+    return {"w": row[1], "jump": bool(row[4]), "hit": bool(row[5]), "sprint": bool(row[6])}
+
+
+def test_the_jump_resetter_jumps_when_the_next_hit_is_due():
+    assert _act("jumpreset", 2.5, hurt=0.45)["jump"]
+    assert not _act("jumpreset", 2.5, hurt=0.8)["jump"] and not _act("jumpreset", 2.5)["jump"]
+
+
+def test_the_baiter_backs_off_before_it_strikes():
+    bot = ScriptedOpponent(("bait",))
+    obs = _obs_with_enemy(0.0, 0.0, 2.9)
+    obs[:, 8], obs[:, 9] = 1.0, 1.0
+    rows = np.array([bot.actions(obs)[0] for _ in range(50)])
+    back = rows[:, 1] < 0
+    assert 5 < back.sum() < 20 and not rows[back, 5].any() and rows[~back, 5].all()
+
+
+def test_the_waiter_lunges_only_at_who_comes_close():
+    assert _act("wait", 4.5)["w"] == 0 and not _act("wait", 4.5)["jump"]
+    lunge = _act("wait", 3.5)
+    assert lunge["jump"] and lunge["w"] > 0 and not lunge["hit"]
+    crit = _act("wait", 2.8, ground=0.0, up=-0.2)
+    assert crit["hit"] and not crit["sprint"], "a critical hit"
+    assert _act("wait", 2.8, charge=0.2)["w"] < 0, "flies out after its hit"
+
+
+def test_uppercuts_hit_rising_and_hops_hit_falling():
+    assert _act("uppercut", 3.2)["jump"]
+    up, down = {"ground": 0.0, "up": 0.2}, {"ground": 0.0, "up": -0.2}
+    assert _act("uppercut", 2.9, **up)["hit"] and _act("uppercut", 2.9, **up)["sprint"]
+    assert not _act("uppercut", 2.9, **down)["hit"]
+    assert _act("hop", 2.9, **down)["hit"] and _act("hop", 2.9, **down)["sprint"] and not _act("hop", 2.9, **up)["hit"]
+    hop = _act("hop", 2.9)
+    assert hop["jump"] and hop["w"] == 0, "never both keys at once"
+
+
+def test_the_sweeper_never_lets_go_of_w_and_the_weak_hitter_hits_early():
+    for charge in (0.1, 0.5, 1.0):
+        row = _act("sweep", 2.5, charge=charge)
+        assert row["w"] > 0 and row["sprint"] and row["hit"] == (charge == 1.0)
+    assert _act("weak", 2.5, charge=0.45)["hit"] and not _act("weak", 2.5, charge=0.7)["hit"]
+
+
 def test_strafe_habits_pick_the_key():
     obs = _obs_with_enemy(0.0, 0.0, 2.5, n=5)
     obs[:, enemy0_offset() + 5] = -0.1  # the enemy holds D: it drifts to our left
@@ -252,7 +304,7 @@ def test_scripted_styles_that_win_come_up_most():
     pool = OpponentPool(capacity=0)
     rng = np.random.default_rng(0)
     seen = dict.fromkeys(SCRIPTED_STYLES, 0)
-    for _ in range(6000):
+    for _ in range(600 * len(SCRIPTED_STYLES)):
         kind, style, _ = pool.choose(rng, scripted_prob=1.0)
         seen[style] += 1
         pool.report(kind, style, won=style != "basic")

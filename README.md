@@ -448,9 +448,13 @@ To make fights less one-sided, `--reward-combo-bonus` pays extra for each
 further hit in a row landed without being hit back (and costs the victim the
 same), and `--reward-crit-bonus` for each full critical hit. `--reward-deflect-bonus` pays for a
 deflection, the usual answer to somebody who crits all the time: a sprint hit within 0.6 s of
-being hit (30%), and another hit after it before the enemy hits back (the other 70%). The scripted opponents in
-the league fight in ten styles (basic, comboing, critting, hit-selecting, punish-critting,
-standing idle, deflecting, flying out after each hit, lunging and double-critting), and most also with
+being hit (30%), and another hit after it before the enemy hits back (the other 70%). `--reward-free-hit-bonus`
+pays for a charged hit with none taken within 8 ticks before or after it, so trading blows earns nothing.
+`--reward-sprint-sweep-penalty` and `--reward-weak-hit-penalty` price those two apart from other plain hits, and
+`--random-start-exchange 0.3` starts that share of the matches in the middle of a fight. The scripted opponents in
+the league fight in 17 styles (basic, comboing, critting, hit-selecting, punish-critting,
+standing idle, deflecting, flying out after each hit, lunging, double-critting, jump-resetting, baiting,
+waiting out of reach, uppercutting, hopping, sprint-sweeping and squeezing in weak hits), and most also with
 five strafe habits (their own, always right, always left, the same way as the enemy,
 or the opposite way). The styles the policy still loses to come up most;
 the training log shows the win rate against each.
