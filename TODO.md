@@ -27,7 +27,7 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
 
 - [ ] **Punish more of a person's missed swings.** Judge free hits (no enemy hit within 8 ticks) against people or
   `--human-opponents`, not against other models: two models that miss 0-2% of their swings and attack as soon as they are in
-  reach can hardly do anything but trade (7% free hits against sword-v1.1). Against a person 50-56% of the trained bot's hits
+  reach mostly trade (7% free hits against sword-v1.1). Between equals only movement gives free hits, see the guide below. Against a person 50-56% of the trained bot's hits
   are free, against human hands 62% of sword-v1.2's, and it lands a hit after 66% of their misses. 400 updates each of
   `--human-opponents 0.4`, of a higher cost for hits taken (0.15 per HP) and of showing the policy the enemy's swing
   (experimental sim, also made it weaker) didn't raise that.
@@ -37,9 +37,37 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   an enemy's habits (like always jumping or strafing one way) and adapt within a fight. It starts as sword-v1.2
   with an LSTM added (`add_memory.py`; tested, plays the same at first). Running since 2026-12-31 with
   `--human-opponents 0.4`, goal update 14,000. Compare it with sword-v1.2 against the whole opponent archive, and with itself when its memory is wiped every tick: only that shows whether it uses it.
+- [ ] **Use the sword guide** ("How to Actually Get Good at Minecraft PvP", Intel Edits, High Tier 2:
+  https://www.youtube.com/watch?v=G_-FqCxdnAE). Its core: whoever moves faster toward the other at contact hits from outside
+  the other's reach (a "stun"), so leave a trade, run up for half a second (full sprint), then come back. Already in:
+  scripted opponents that deflect, punish-crit, fly out, lunge, double-crit and W-tap. Most useful first:
+  - [ ] **Get out of trades and run up again.** Only 0.6% of sword-v1.2's hits against v1.1 (1.5% against exploiter_09) open a
+    new exchange; otherwise it stays in reach and trades. Against exploiter_09 its hits are 36-40% free when it is at
+    least as fast as the enemy and 10-15% when slower. The guide's way out: hit first, then hold S and jump just *before* the
+    next hit arrives, best when the enemy deflects; far enough for a full run-up, but not waiting so long that the enemy is there first.
+  - [ ] **Measure every technique before training any.** A probe that counts fly-outs, run-ups (speed at contact), deflections
+    (also S-tap and reverse ones), jump resets, delayed hits and baits, each with how often a free hit follows, for
+    sim fights and recordings. Don't pay for a technique itself: the deflection bonus got farmed. Pay for what it leads to.
+  - [ ] **Start matches in the middle of a situation,** as the guide says to practise one technique at a time: being comboed,
+    just after a fly-out, the enemy too close to deflect, both running at each other. Like `random_start_view`.
+  - [ ] **Take hits while falling, give them to an enemy on the ground.** Somebody hit while falling isn't lifted and is fast again
+    sooner. Only 4-7% of the hits v1.2 takes are like that, and it lands the next hit after 64% of them (49% of the others) against v1.1.
+    Also in a combo: wait for the enemy to land, a hit that comes too early gives them exactly this.
+  - [ ] **Jump resets, rarely and only when sure:** jump in the tick the hit arrives while sprinting forward, then punish-crit and fly out.
+    First check with a unit test that the sim cancels the knockback like vanilla.
+  - [ ] **New scripted opponents:** one that jump-resets the 2nd to 4th hit of a combo (the answer is a *delayed* sprint hit), one that
+    baits (runs in, then holds S so the swing or crit misses), one that waits out of reach after its fly-out and lunges for
+    a crit at whoever follows, and one that combos with uppercuts (sprint hit while rising) and hops into a lunge.
+  - [ ] **Sprint crits:** after a sprint hit without a sprint reset, crits work with W held and reach farther. Check that the
+    fidget and sweep penalties don't stand in the way.
+  - [ ] **Ping:** the more ping both have together, the longer trades last and the harder it is to get out, so run up from farther
+    away. The lower ping lands the first hit and reverse deflections, the higher ping the second hit and deflections.
+    Compare the model's results by ping with that.
+  - Left out: weak hits (the user wants none), turning around in mid-air during a fly-out (looks like a cheat and fights the turn
+    penalty). Sprint sweeps have their own item below.
 - [ ] **Train a sword version that may use sprint sweeps.** A sprint sweep is a charged hit with W still held after a
   sprint hit: normal damage, less knockback, no sweep sound or area damage. It keeps an enemy who backs away (holds S)
-  in reach and counters deflections. Now `sweep_penalty` charges it like any other plain hit, so no model uses it.
+  in reach and counters deflections (hit, keep W, sweep, then a punish crit when they deflect, then fly out). Now `sweep_penalty` charges it like any other plain hit, so no model uses it.
   Give it its own small penalty and keep the full one for real sweeps and weak hits. Only start once a version
   deflects and combos well, so it doesn't unlearn letting go of W, and compare it with that version.
 - [ ] **Measure the newest sword model at 20, 50 and 90 ms ping live.** The sim has late
