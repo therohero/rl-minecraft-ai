@@ -44,6 +44,10 @@ pub struct Action {
     pub pitch_delta: f32,
     pub jump: bool,
     pub attack: bool,
+    /// An attack that is clicked even at thin air, like a person who misjudges the
+    /// distance: it costs the charge. On the wire `attack` is 2 then. Only the
+    /// trainer's human-like opponents do it, never a policy.
+    pub click_air: bool,
     pub sprint: bool,
     /// Raise the shield / draw the bow / eat / place - dispatched by the
     /// held item (see `player::apply_input`).
@@ -68,6 +72,7 @@ impl Action {
         pitch_delta: 0.0,
         jump: false,
         attack: false,
+        click_air: false,
         sprint: false,
         use_item: false,
         sneak: false,
@@ -182,6 +187,7 @@ impl Action {
             pitch_delta: f[3],
             jump: f[4] != 0.0,
             attack: f[5] != 0.0,
+            click_air: f[5] > 1.5,
             sprint: f[6] != 0.0,
             use_item: f[7] != 0.0,
             sneak: f.get(8).copied().unwrap_or(0.0) != 0.0,

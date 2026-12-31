@@ -26,6 +26,7 @@ what `env.step` expects.
 from __future__ import annotations
 
 import glob
+import math
 import os
 
 import numpy as np
@@ -225,6 +226,61 @@ class ScriptedOpponent:
         return rows
 
 
+class HumanHands:
+    """Gives opponents a person's hands. They act a few ticks late, their aim
+    drifts, and they often click just before the enemy is in reach, which costs the
+    charge. In recorded fights a person missed 51-54% of all charged swings and a
+    trained policy 1%; with the ranges below a policy with these hands misses 57%. Against opponents that never miss, a policy can't learn to use the
+    opening a miss leaves.
+
+    `share` of the matches get such an opponent, each with its own delay, drift and
+    habit, drawn from the ranges below."""
+
+    DELAY = (1, 2)  # ticks, on top of the ping
+    DRIFT = (0.05, 0.15)  # rad, spread of the aim error
+    EARLY = (3.3, 3.8)  # clicks once the enemy is this close (blocks between the two)
+    EAGER = 0.2  # chance per tick to click then
+    _KEEP = 0.85  # how much of the drift is left after a tick
+    _YAW, _ATTACK, _CHARGE = 2, 5, 9
+
+    def __init__(self, rows: int, share: float, rng: np.random.Generator) -> None:
+        self.share, self._rng = share, rng
+        self.human = np.zeros(rows, dtype=bool)
+        self._delay, self._t = np.zeros(rows, dtype=int), 0
+        self._spread, self._early, self._drift = np.zeros(rows), np.zeros(rows), np.zeros(rows)
+        self._past = np.zeros((self.DELAY[1] + 1, rows, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
+
+    def draw(self, rows: slice, can_be_human: bool) -> None:
+        """A new opponent plays `rows`."""
+        self._past[:, rows], self._drift[rows] = 0.0, 0.0
+        self.human[rows] = can_be_human and self.share > 0 and self._rng.random() < self.share
+        if self.human[rows].any():
+            self._delay[rows] = self._rng.integers(self.DELAY[0], self.DELAY[1] + 1)
+            self._spread[rows], self._early[rows] = self._rng.uniform(*self.DRIFT), self._rng.uniform(*self.EARLY)
+
+    def apply(self, frame: np.ndarray, actions: np.ndarray) -> None:
+        """Turn what the opponents want to do into what their hands do, in place."""
+        if not self.human.any():
+            return
+        self._t = (self._t + 1) % len(self._past)
+        self._past[self._t] = actions
+        rows = np.nonzero(self.human)[0]
+        late = self._past[(self._t - self._delay[rows]) % len(self._past), rows]
+        drift = self._KEEP * self._drift[rows]
+        drift += math.sqrt(1 - self._KEEP**2) * self._spread[rows] * self._rng.normal(size=rows.size)
+        limit = features.active_constants().max_look_delta
+        late[:, self._YAW] = np.clip(late[:, self._YAW] + drift - self._drift[rows], -limit, limit)
+        self._drift[rows] = drift
+
+        enemy = frame[rows, enemy0_offset():]
+        ahead, side = enemy[:, 4], np.abs(enemy[:, 2])
+        close = (enemy[:, 0] > 0.5) & (np.hypot(ahead, side) < self._early[rows]) & (side < 0.4 * ahead)
+        click = (late[:, self._ATTACK] > 0.5) | (close & (self._rng.random(rows.size) < self.EAGER))
+        # Waits for the charge, and then 2 = the click counts even at thin air.
+        late[:, self._ATTACK] = np.where(click & (frame[rows, self._CHARGE] >= 0.9), 2.0, 0.0)
+        actions[rows] = late
+
+
 class OpponentPool:
     """A capped, rolling pool of frozen policy snapshots plus one shared
     `ScriptedOpponent`. Cheap: every opponent is one small CPU net, built the
@@ -372,23 +428,29 @@ class MatchOpponents:
     """
 
     def __init__(self, pool: OpponentPool, rng: np.random.Generator, scripted_prob: float,
-                 num_arenas: int, team_size: int, to_actions) -> None:
-        """`to_actions(act_out, n)`: a policy's output as wire action rows."""
+                 num_arenas: int, team_size: int, to_actions, human_share: float = 0.0) -> None:
+        """`to_actions(act_out, n)`: a policy's output as wire action rows.
+        `human_share`: how many of the opponents get `HumanHands`."""
         self._pool, self._rng, self._scripted_prob = pool, rng, scripted_prob
         self._team_size, self._to_actions = team_size, to_actions
         self._num_arenas = num_arenas
         self._stack: PolicyStack | None = None
+        self._hands = HumanHands(num_arenas * team_size, human_share, rng)
         self.restart()
 
     def restart(self) -> None:
         """New opponents everywhere (all matches were just reset)."""
-        self._playing = [self._draw() for _ in range(self._num_arenas)]
+        self._playing = [self._draw(arena) for arena in range(self._num_arenas)]
         self._plan = None
         # LSTM state of every opponent with a memory, by its id(): `(h, c)` over all rows.
         self._hidden: dict[int, tuple] = {}
 
-    def _draw(self):
-        return self._pool.choose(self._rng, self._scripted_prob)
+    def _draw(self, arena: int):
+        opponent = self._pool.choose(self._rng, self._scripted_prob)
+        rows = slice(arena * self._team_size, (arena + 1) * self._team_size)
+        # Nobody there ("none" is the live policy itself) or nobody at the keyboard.
+        self._hands.draw(rows, can_be_human=opponent[0] != "none" and opponent[1] != "idle")
+        return opponent
 
     def _rows(self, keep) -> np.ndarray:
         """Mask over the rows: those in arenas whose opponent passes `keep`."""
@@ -455,13 +517,16 @@ class MatchOpponents:
             out = model.act(obs[rows], (h[:, rows], c[:, rows]))
             actions[rows] = self._to_actions(out, rows.size)
             h[:, rows], c[:, rows] = out["hidden"]
+        self._hands.apply(frame, actions)
 
     def finish(self, arenas: np.ndarray, won: np.ndarray) -> None:
         """These arenas' matches ended (`won`: by the learner): draw new opponents."""
         self._plan = None
         for arena, learner_won in zip(arenas, won):
-            self._pool.report(*self._playing[arena][:2], bool(learner_won))
-            self._playing[arena] = self._draw()
+            # Beating a policy with a person's hands says nothing about how hard it is.
+            if not self._hands.human[arena * self._team_size]:
+                self._pool.report(*self._playing[arena][:2], bool(learner_won))
+            self._playing[arena] = self._draw(arena)
             rows = slice(arena * self._team_size, (arena + 1) * self._team_size)
             for h, c in self._hidden.values():
                 h[:, rows], c[:, rows] = 0.0, 0.0

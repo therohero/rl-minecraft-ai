@@ -322,7 +322,8 @@ def check_lstm(run: Runner) -> None:
                    check=True, cwd=HERE, timeout=120)
     ls3 = run.train(given, 4, fresh=False, extra=[
         "--lstm", "--lstm-hidden", "16", "--mirror-coef", "0.3", "--explore-chance", "0.03",
-        "--opponent-fraction", "0.5", "--scripted-opponent-prob", "0", "--pinned-opponents", pinned])
+        "--opponent-fraction", "0.5", "--scripted-opponent-prob", "0", "--pinned-opponents", pinned,
+        "--human-opponents", "0.5"])
     _require("at update=3" in ls3 and _last_update_in_log(ls3) == 4, "a policy given a memory did not train on", ls3)
     probe = subprocess.run(
         [sys.executable, os.path.join(HERE, "probe_human.py"), "--checkpoint", latest, "--sim-binary", run.sim_binary,

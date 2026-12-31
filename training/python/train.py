@@ -814,6 +814,14 @@ def main():
         "consistent - it just trains against a noisier POMDP). A small value (~0.01) is cheap "
         "sim-to-real robustness against the live bot's imperfect state estimation; large values hurt.",
     )
+    league.add_argument(
+        "--human-opponents",
+        type=float,
+        default=0.0,
+        help="share of the opponents that get a person's hands: they react late, their aim drifts and they "
+        "often swing too early, which costs them the charge (default 0 = off). Without them no enemy ever "
+        "misses, and the policy can't learn to use the opening a miss leaves.",
+    )
     parser.add_argument("--checkpoint-dir", type=str, default=CHECKPOINT_DIR)
     parser.add_argument(
         "--log-every",
@@ -1149,7 +1157,8 @@ def main():
             log.info("opponent league disabled (--opponent-fraction 0) - pure self-play")
         team_size = env.players_per_arena // 2
         opponents = MatchOpponents(
-            pool, opp_rng, args.scripted_opponent_prob, n_opp_arenas, team_size, build_actions
+            pool, opp_rng, args.scripted_opponent_prob, n_opp_arenas, team_size, build_actions,
+            human_share=args.human_opponents,
         )
         scripted_wins = 0
         scripted_matches = 0

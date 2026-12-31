@@ -450,7 +450,7 @@ impl Arena {
             self.strafe_avg[i] += (now[3] as f32 - self.strafe_avg[i]) * STRAFE_AVG_RATE;
             ev[i].strafe_bias = self.strafe_avg[i].abs();
             ev[i].turn_jerk = (turn.0 - prev.0).abs() + (turn.1 - prev.1).abs();
-            self.click(i, eff[i].attack, &mut ev);
+            self.click(i, &eff[i], &mut ev);
         }
 
         // Item use + physics + environmental effects.
@@ -593,13 +593,17 @@ impl Arena {
     /// Left-click: mine a placed block if the pickaxe is aimed at one, otherwise a
     /// melee swing. Not holding `attack` (or eating / mid-swap) clears any mining
     /// progress.
-    fn click(&mut self, i: usize, attack: bool, ev: &mut [StepEvents]) {
+    fn click(&mut self, i: usize, action: &Action, ev: &mut [StepEvents]) {
         let p = &mut self.players[i];
-        if !attack || p.eating() || p.swap_lockout > 0.0 {
+        if !action.attack || p.eating() || p.swap_lockout > 0.0 {
             p.mining_cell = None;
             p.mining_progress = 0.0;
         } else if !self.mine_step(i) {
-            self.swings.extend(combat::swing(i, &mut self.players, &self.crystals, &self.world, &self.terrain, ev));
+            let swing = combat::swing(i, &mut self.players, &self.crystals, &self.world, &self.terrain, ev);
+            if swing.is_none() && action.click_air {
+                self.players[i].time_since_last_attack = 0.0;
+            }
+            self.swings.extend(swing);
         }
     }
 
@@ -2174,6 +2178,20 @@ mod tests {
         };
         assert_eq!(charge_after(std::f32::consts::PI), 10.0, "the live clients don't click at nothing");
         assert_eq!(charge_after(0.0), 0.0, "a hit uses the charge");
+    }
+
+    #[test]
+    fn a_person_who_clicks_at_thin_air_loses_the_charge() {
+        let charge_after = |click_air: bool, yaw: f32| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[0].yaw = yaw;
+            a.players[0].time_since_last_attack = 10.0;
+            let ev = a.step(&[Action { click_air, ..attack_action() }, noop()]);
+            (a.players[0].time_since_last_attack < 1.0, ev[0].damage_dealt > 0.0)
+        };
+        assert!(!charge_after(false, std::f32::consts::PI).0, "a policy keeps it");
+        assert_eq!(charge_after(true, std::f32::consts::PI), (true, false));
+        assert!(charge_after(true, 0.0).0, "a hit costs it either way");
     }
 
     #[test]
