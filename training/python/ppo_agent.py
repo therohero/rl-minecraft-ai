@@ -510,9 +510,16 @@ def ppo_update(
         mirror_start = tuple(x[:, slots] for x in mirror_hidden or model.zero_hidden(N, device))
         ticks = torch.arange(T, device=device).unsqueeze(1) * slots.numel()
 
-        def replay(mb_obs, state, sl):
-            out = model.replay(mb_obs, tuple(x[:, sl].contiguous() for x in state), done[:, sl])
-            return tuple(x.flatten(0, 1) for x in out[:5])
+        def replay(seq, sl):
+            """The policy's output for these slots' rollouts, and for their mirror
+            images (`None` if not needed). Both go through the LSTM as one batch: its
+            time depends on the number of ticks, hardly on the number of slots."""
+            ends, state = done[:, sl], tuple(x[:, sl] for x in start_state)
+            if not mirror_coef:
+                return tuple(x.flatten(0, 1) for x in model.replay(seq, state, ends)[:5]), None
+            state = tuple(torch.cat([x, m[:, sl]], 1) for x, m in zip(state, mirror_start))
+            both = model.replay(torch.cat([seq, mirror_obs(seq)], 1), state, torch.cat([ends, ends], 1))[:5]
+            return tuple(tuple(x.flatten(0, 1) for x in half) for half in zip(*(x.chunk(2, 1) for x in both)))
 
     units, per_minibatch = (slots.numel(), max(1, minibatch_size // T)) if model.recurrent else (len(obs), minibatch_size)
     names = ("policy_loss", "value_loss", "entropy", "approx_kl", "clip_frac")
@@ -530,9 +537,7 @@ def ppo_update(
             mirrored = None
             if model.recurrent:
                 sl, seq = idx, obs[:, idx]
-                out = replay(seq, start_state, sl)
-                if mirror_coef:
-                    mirrored = replay(mirror_obs(seq), mirror_start, sl)
+                out, mirrored = replay(seq, sl)
                 mb_obs, idx = seq.flatten(0, 1), (ticks + sl).flatten()
             else:
                 mb_obs = obs[idx]

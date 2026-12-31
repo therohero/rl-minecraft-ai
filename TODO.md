@@ -37,7 +37,7 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
 - [ ] **Train the sword model with memory (`--lstm`).** The current models only see the present tick, so they can't notice
   an enemy's habits (like always jumping or strafing one way) and adapt within a fight. It starts as sword-v1.2
   with an LSTM added (`add_memory.py`; tested, plays the same at first). Running since 2026-12-31 with
-  `--human-opponents 0.4`, goal update 16,000. Compare it with sword-v1.2 against the whole opponent archive, and with itself when its memory is wiped every tick: only that shows whether it uses it.
+  `--human-opponents 0.4`, goal update 14,000. Compare it with sword-v1.2 against the whole opponent archive, and with itself when its memory is wiped every tick: only that shows whether it uses it.
 - [ ] **Train a sword version that may use sprint sweeps.** A sprint sweep is a charged hit with W still held after a
   sprint hit: normal damage, less knockback, no sweep sound or area damage. It keeps an enemy who backs away (holds S)
   in reach and counters deflections. Now `sweep_penalty` charges it like any other plain hit, so no model uses it.
