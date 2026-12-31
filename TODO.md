@@ -25,13 +25,12 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   vs the scripted bot is empirical - tune the weights from the first few
   thousand updates (the unshaped run stalled with entropy flat ~12, returns ~0).
 
-- [ ] **Teach the sword model to hit without being hit back.** Against sword-v1.1 only 8% of its hits are free (no enemy hit
-  within 8 ticks); the rest are trades. A free hit leads to another own hit 30% of the time, an answered one 4%
-  (66% and 9% against an exploiter). A higher ping doesn't give it more free hits.
-  Cause: bots miss 0-2% of their swings, a person half of them, and in the sim a miss used to cost nothing, so there was no
-  opening to learn from. `--human-opponents` adds such openings, but 400 updates with it
-  changed nothing, and neither did charging more for hits taken (0.15 per HP). Neither did showing the policy the enemy's swing (400
-  updates on an experimental sim), which also made it weaker. Against a person v1.2 already gets 50-56% free hits.
+- [ ] **Punish more of a person's missed swings.** Judge free hits (no enemy hit within 8 ticks) against people or
+  `--human-opponents`, not against other models: two models that miss 0-2% of their swings and attack as soon as they are in
+  reach can hardly do anything but trade (7% free hits against sword-v1.1). Against a person 50-56% of the trained bot's hits
+  are free, against human hands 62% of sword-v1.2's, and it lands a hit after 66% of their misses. 400 updates each of
+  `--human-opponents 0.4`, of a higher cost for hits taken (0.15 per HP) and of showing the policy the enemy's swing
+  (experimental sim, also made it weaker) didn't raise that.
   Learned with sword-v1.2: a reward for the distance to the enemy charges more for a sprint hit's knockback than the hit
   earns, so policies prefer crits; `--reward-deflect-bonus` gets farmed; a jump penalty of 0.12 costs strength.
 - [ ] **Train the sword model with memory (`--lstm`).** The current models only see the present tick, so they can't notice
