@@ -29,8 +29,9 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   within 8 ticks); the rest are trades. A free hit leads to another own hit 30% of the time, an answered one 4%
   (66% and 9% against an exploiter). A higher ping doesn't give it more free hits.
   Cause: bots miss 0-2% of their swings, a person half of them, and in the sim a miss used to cost nothing, so there was no
-  opening to learn from. A run with `--human-opponents` tests this. Charging more for hits taken (0.15 per HP) changed nothing.
-  If it isn't enough: the policy can't see the enemy swing, so give it that as an input (both live clients get the animation).
+  opening to learn from. `--human-opponents` adds such openings, but 400 updates with it
+  changed nothing, and neither did charging more for hits taken (0.15 per HP). The policy can't see the enemy swing: a run
+  on an experimental sim tests that as an input. If it helps, add it to the observation (both live clients get the animation).
   Learned with sword-v1.2: a reward for the distance to the enemy charges more for a sprint hit's knockback than the hit
   earns, so policies prefer crits; `--reward-deflect-bonus` gets farmed; a jump penalty of 0.12 costs strength.
 - [ ] **Train the sword model with memory (`--lstm`).** The current models only see the present tick, so they can't notice
