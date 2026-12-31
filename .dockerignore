@@ -17,3 +17,4 @@ mod
 training/checkpoints
 training/datasets
 rl-datasets
+local/
