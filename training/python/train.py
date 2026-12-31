@@ -133,6 +133,7 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_strafe_bias_penalty": ("reward", "strafe_bias_penalty"),
     "reward_combo_bonus": ("reward", "combo_bonus"),
     "reward_crit_bonus": ("reward", "crit_bonus"),
+    "reward_deflect_bonus": ("reward", "deflect_bonus"),
 }
 
 # Default `--num-arenas` is derived from the detected CPU count rather than
@@ -708,6 +709,13 @@ def main():
         type=float,
         default=None,
         help="(sim default 0 = off) extra reward per critical hit that did its full damage.",
+    )
+    sim.add_argument(
+        "--reward-deflect-bonus",
+        type=float,
+        default=None,
+        help="extra reward for a deflection, a sprint hit within 0.6 s of being hit: 30%% at once, the rest when "
+        "another hit follows before the enemy hits back; costs the enemy the same (sim default 0 = off).",
     )
     parser.add_argument(
         "--explore-chance",

@@ -337,3 +337,20 @@ def test_a_player_below_a_step_tries_to_jump_more_often():
         alone = explore_loss(model, obs[1:2], 0.03)
         among_many = explore_loss(model, torch.cat([obs[1:2], obs[:1].expand(999, -1)]), 0.03)
         torch.testing.assert_close(alone, among_many)  # being rare doesn't weaken it
+
+
+def test_losses_give_the_same_gradients_with_a_shared_forward_pass():
+    torch.manual_seed(0)
+    model = ActorCritic(hidden_size=16, num_layers=2)
+    style = ActorCritic(hidden_size=16, num_layers=2)
+    obs = torch.randn(32, features.OBS_DIM)
+
+    def gradients(out):
+        model.zero_grad()
+        loss = mirror_loss(model, obs, out) + style_loss(model, style, obs, out) + explore_loss(model, obs, 0.3, out)
+        loss.backward()
+        return [p.grad.clone() for p in model.parameters() if p.grad is not None]
+
+    alone, shared = gradients(None), gradients(model(obs))
+    assert len(alone) == len(shared) > 0
+    assert all(torch.allclose(a, b, atol=1e-7) for a, b in zip(alone, shared))

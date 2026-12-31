@@ -1,10 +1,10 @@
 """End-to-end smoke test for the training loop - the thing to run to verify
 a training-side change actually works, not just that the unit tests pass.
 
-It launches the real Rust sim + `train.py` twice against a throwaway
-checkpoint dir, on a deliberately tiny config (few arenas, short rollouts,
-a handful of updates) so the whole thing finishes in well under a minute,
-then asserts on the run's own log output + the files it left behind:
+It launches the real Rust sim + `train.py` against throwaway checkpoint
+dirs, on a deliberately tiny config (few arenas, short rollouts,
+a handful of updates), several checks at a time (`--jobs`), then asserts on
+the runs' own log output + the files they left behind:
 
   1. a fresh run trains N updates, writes `latest.pt` + numbered snapshots
      (honouring --keep-checkpoints), freezes opponent-league snapshots, and
@@ -55,6 +55,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from env import DEFAULT_SIM_BINARY
 
@@ -83,49 +84,56 @@ class SmokeFailure(RuntimeError):
     pass
 
 
-def _run_training(sim_binary: str, checkpoint_dir: str, total_updates: int, fresh: bool,
-                  extra: list[str] | None = None) -> str:
-    cmd = [
-        sys.executable, os.path.join(HERE, "train.py"),
-        "--sim-binary", sim_binary,
-        "--checkpoint-dir", checkpoint_dir,
-        "--total-updates", str(total_updates),
-        *COMMON_ARGS,
-        *(extra or []),
-    ]
-    if fresh:
-        cmd.append("--fresh")
-    return _run(cmd, "train.py")
+class Runner:
+    """Starts the commands of one check on its own sim port and collects what it
+    reports, so that several checks can run at the same time."""
 
+    def __init__(self, sim_binary: str, tmp: str, port: int) -> None:
+        self.sim_binary, self.tmp, self.port = sim_binary, tmp, port
+        self.report: list[str] = []
 
-def _run_eval(sim_binary: str, checkpoint_dir: str) -> str:
-    cmd = [
-        sys.executable, os.path.join(HERE, "evaluate.py"),
-        "--sim-binary", sim_binary,
-        "--checkpoint-dir", checkpoint_dir,
-        "--num-arenas", "16",
-        "--matches-per-pair", "6",
-        "--match-time", "8",
-        "--max-ladder", "3",
-        "--seed", "0",
-    ]
-    return _run(cmd, "evaluate.py")
+    def say(self, text: str) -> None:
+        self.report.append(text)
 
+    def command(self, cmd: list[str], what: str) -> str:
+        cmd = [*cmd, "--port", str(self.port)]
+        self.say(f"  $ {' '.join(cmd)}")
+        proc = subprocess.run(cmd, cwd=HERE, capture_output=True, text=True, timeout=300)
+        out = proc.stdout + proc.stderr
+        if proc.returncode != 0:
+            raise SmokeFailure(f"{what} exited {proc.returncode}:\n{_indent(out)}")
+        return out
 
-def _run_export(checkpoint: str) -> subprocess.CompletedProcess:
-    cmd = [sys.executable, os.path.join(HERE, "export_model.py"),
-           "--checkpoint", checkpoint, "--out-dir", os.path.join(os.path.dirname(checkpoint), "model")]
-    print(f"  $ {' '.join(cmd)}")
-    return subprocess.run(cmd, cwd=HERE, capture_output=True, text=True, timeout=120)
+    def train(self, checkpoint_dir: str, total_updates: int, fresh: bool, extra: list[str] | None = None) -> str:
+        cmd = [
+            sys.executable, os.path.join(HERE, "train.py"),
+            "--sim-binary", self.sim_binary,
+            "--checkpoint-dir", checkpoint_dir,
+            "--total-updates", str(total_updates),
+            *COMMON_ARGS,
+            *(extra or []),
+        ]
+        if fresh:
+            cmd.append("--fresh")
+        return self.command(cmd, "train.py")
 
+    def evaluate(self, checkpoint_dir: str) -> str:
+        return self.command([
+            sys.executable, os.path.join(HERE, "evaluate.py"),
+            "--sim-binary", self.sim_binary,
+            "--checkpoint-dir", checkpoint_dir,
+            "--num-arenas", "16",
+            "--matches-per-pair", "6",
+            "--match-time", "8",
+            "--max-ladder", "3",
+            "--seed", "0",
+        ], "evaluate.py")
 
-def _run(cmd: list[str], what: str) -> str:
-    print(f"  $ {' '.join(cmd)}")
-    proc = subprocess.run(cmd, cwd=HERE, capture_output=True, text=True, timeout=300)
-    out = proc.stdout + proc.stderr
-    if proc.returncode != 0:
-        raise SmokeFailure(f"{what} exited {proc.returncode}:\n{_indent(out)}")
-    return out
+    def export(self, checkpoint: str) -> subprocess.CompletedProcess:
+        cmd = [sys.executable, os.path.join(HERE, "export_model.py"),
+               "--checkpoint", checkpoint, "--out-dir", os.path.join(os.path.dirname(checkpoint), "model")]
+        self.say(f"  $ {' '.join(cmd)}")
+        return subprocess.run(cmd, cwd=HERE, capture_output=True, text=True, timeout=120)
 
 
 def _indent(text: str, prefix: str = "    | ") -> str:
@@ -144,10 +152,251 @@ def _last_update_in_log(log: str) -> int:
     return max(updates)
 
 
+def check_core(run: Runner) -> None:
+    """Fresh run, resume, metrics and evaluation."""
+    ckpt = os.path.join(run.tmp, "checkpoints")
+    run.say(f"fresh run: {FRESH_UPDATES} updates -> {ckpt}")
+    log1 = run.train(ckpt, FRESH_UPDATES, fresh=True)
+    _require(os.path.isfile(os.path.join(ckpt, "latest.pt")), "fresh run left no latest.pt", log1)
+    numbered = sorted(f for f in os.listdir(ckpt) if re.match(r"policy_update_\d+\.pt$", f))
+    _require(bool(numbered), "fresh run left no numbered checkpoint", log1)
+    _require(len(numbered) <= 2, f"--keep-checkpoints 2 not honoured: {numbered}", log1)
+    _require("added policy snapshot to opponent pool" in log1,
+             "no opponent-league snapshot was frozen during the fresh run", log1)
+    league = os.path.join(ckpt, "league")
+    persisted = sorted(f for f in os.listdir(league)) if os.path.isdir(league) else []
+    _require(bool(persisted), "opponent league was not persisted to checkpoints/league/", log1)
+    _require(len(persisted) <= 3, f"--opponent-pool-size 3 not honoured on disk: {persisted}", log1)
+    _require(_last_update_in_log(log1) == FRESH_UPDATES,
+             f"fresh run stopped at update {_last_update_in_log(log1)}, expected {FRESH_UPDATES}", log1)
+    run.say(f"      ok: latest.pt + {len(numbered)} numbered snapshot(s) + {len(persisted)} league snapshot(s)")
+
+    run.say(f"resume run: continue to {RESUME_UPDATES} updates")
+    log2 = run.train(ckpt, RESUME_UPDATES, fresh=False)
+    m = re.search(r"resumed from .*latest\.pt at update=(\d+)", log2)
+    _require(m is not None, "resume run did not log 'resumed from ... at update=<n>'", log2)
+    _require(int(m.group(1)) == FRESH_UPDATES + 1,
+             f"resumed at update={m.group(1)}, expected {FRESH_UPDATES + 1}", log2)
+    _require(re.search(r"loaded \d+ opponent-league snapshot", log2) is not None,
+             "resume run did not reload the persisted opponent league", log2)
+    _require(_last_update_in_log(log2) == RESUME_UPDATES,
+             f"resume run stopped at update {_last_update_in_log(log2)}, expected {RESUME_UPDATES}", log2)
+    run.say("      ok: resumed from latest.pt at the right update, reloaded the league, ran on")
+
+    csv_path = os.path.join(ckpt, "metrics.csv")
+    _require(os.path.isfile(csv_path), "no metrics.csv was written", log1 + log2)
+    with open(csv_path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    updates = [int(r["update"]) for r in rows]
+    _require(updates == sorted(updates) and len(updates) >= 4,
+             f"metrics.csv update column looks wrong: {updates}", log1 + log2)
+    _require(updates[-1] == RESUME_UPDATES,
+             f"metrics.csv last row is update {updates[-1]}, expected {RESUME_UPDATES}", log1 + log2)
+    for col in ("policy_loss", "value_loss", "entropy", "approx_kl", "clip_frac", "win_rate"):
+        _require(col in rows[0], f"metrics.csv is missing the '{col}' column", log1 + log2)
+    run.say(f"      ok: metrics.csv has {len(rows)} rows through update {updates[-1]} (appended on resume)")
+
+    run.say("eval run: rate the checkpoints against each other + scripted")
+    log3 = run.evaluate(ckpt)
+    _require("evaluating" in log3 and "players" in log3, "evaluate.py did not start a tournament", log3)
+    _require(re.search(r"candidate:latest\.pt\b.*<- candidate", log3) is not None,
+             "evaluate.py report is missing the candidate row", log3)
+    _require(re.search(r"score vs the field \(\d+ matches\)", log3) is not None,
+             "evaluate.py did not print the candidate summary", log3)
+    _require("vs scripted" in log3, "evaluate.py did not play the scripted bot", log3)
+    run.say("      ok: Elo table printed with the candidate rated against the ladder")
+
+
+def check_frame_stack(run: Runner) -> None:
+    """--frame-stack trains, resumes, evaluates and exports."""
+    fs_ckpt = os.path.join(run.tmp, "fs")
+    run.say(f"frame-stack run: --frame-stack 3 fresh + resume + eval -> {fs_ckpt}")
+    fs1 = run.train(fs_ckpt, 4, fresh=True, extra=["--frame-stack", "3"])
+    _require("frame_stack 3" in fs1, "train.py did not report the stacked obs_dim", fs1)
+    fs2 = run.train(fs_ckpt, 8, fresh=False, extra=["--frame-stack", "3"])
+    _require(re.search(r"resumed from .*at update=5", fs2) is not None,
+             "frame-stack run did not resume at the right update", fs2)
+
+    # resuming the same dir with a different --frame-stack must be rejected
+    mismatch = subprocess.run(
+        [sys.executable, os.path.join(HERE, "train.py"), "--sim-binary", run.sim_binary,
+         "--checkpoint-dir", fs_ckpt, "--total-updates", "8", "--port", str(run.port), *COMMON_ARGS, "--frame-stack", "1"],
+        cwd=HERE, capture_output=True, text=True, timeout=120)
+    _require(mismatch.returncode != 0 and "frame-stack" in (mismatch.stdout + mismatch.stderr).lower(),
+             "resuming with a different --frame-stack should have been rejected",
+             mismatch.stdout + mismatch.stderr)
+
+    fs_eval = run.evaluate(fs_ckpt)
+    _require("frame_stack=3" in fs_eval, "evaluate.py did not pick up the candidate's frame_stack", fs_eval)
+    exp = run.export(os.path.join(fs_ckpt, "latest.pt"))
+    _require(exp.returncode == 0, "export_model.py should export a frame-stacked checkpoint now that "
+             "live frame stacking exists", exp.stdout + exp.stderr)
+    with open(os.path.join(run.tmp, "fs", "model", "spec.json")) as f:
+        fs_spec = json.load(f)
+    _require(fs_spec.get("frame_stack") == 3, f"spec.json frame_stack={fs_spec.get('frame_stack')}, expected 3",
+             exp.stdout + exp.stderr)
+    run.say("      ok: frame stacking trains, resumes, evaluates, exports for live play (spec frame_stack=3)")
+
+
+def check_potions(run: Runner) -> None:
+    """A splash potion and enchantment config."""
+    pot_ckpt = os.path.join(run.tmp, "pot")
+    cfg_path = os.path.join(run.tmp, "pot.json")
+    with open(cfg_path, "w") as f:
+        f.write('{"kit":"uhc","splash_potions":{"poison":4,"speed":2},'
+                '"enchants":{"fire_aspect":2,"flame":1,"knockback_resistance":0.3}}')
+    run.say(f"potions + enchants config run: --sim-config {cfg_path}")
+    pot = run.train(pot_ckpt, 4, fresh=True, extra=["--sim-config", cfg_path])
+    _require(_last_update_in_log(pot) == 4, f"potion/enchant run stopped early: {_last_update_in_log(pot)}", pot)
+    run.evaluate(pot_ckpt)
+    run.say("      ok: a potion + enchant loadout trains and evaluates without error")
+
+
+def check_kits(run: Runner) -> None:
+    """The mace and crystal kits."""
+    for kit in ("mace", "vanilla"):
+        kit_ckpt = os.path.join(run.tmp, f"kit_{kit}")
+        out = run.train(kit_ckpt, 4, fresh=True, extra=["--kit", kit])
+        _require(_last_update_in_log(out) == 4, f"{kit} run stopped early", out)
+        exp = run.export(os.path.join(kit_ckpt, "latest.pt"))
+        _require(exp.returncode == 0, f"exporting a {kit} checkpoint failed", exp.stdout + exp.stderr)
+    run.say("      ok: the mace and crystal kits train and export")
+
+
+def check_curriculum(run: Runner) -> None:
+    """Terrain amplitude ramp."""
+    cur_ckpt = os.path.join(run.tmp, "cur")
+    run.say("terrain curriculum run: amplitude ramp over 4 updates in 2 steps")
+    cur = run.train(cur_ckpt, 6, fresh=True, extra=[
+        "--terrain-curriculum-updates", "4", "--terrain-curriculum-stages", "2",
+        "--terrain-max-amplitude", "3.0"])
+    _require("terrain curriculum" in cur, "curriculum did not activate", cur)
+    _require("sim relaunch" in cur, "curriculum never relaunched the sim at an amplitude step", cur)
+    _require(_last_update_in_log(cur) == 6, f"curriculum run stopped early: {_last_update_in_log(cur)}", cur)
+    run.say("      ok: terrain amplitude ramps up via sim relaunches, run completes")
+
+
+def check_lstm(run: Runner) -> None:
+    """The recurrent head."""
+    lstm_ckpt = os.path.join(run.tmp, "lstm")
+    run.say(f"LSTM run: --lstm fresh + resume + eval + live export -> {lstm_ckpt}")
+    ls1 = run.train(lstm_ckpt, 4, fresh=True, extra=["--lstm", "--lstm-hidden", "16"])
+    _require("head=lstm(16)" in ls1, "train.py did not report the recurrent head", ls1)
+    _require(_last_update_in_log(ls1) == 4, f"lstm run stopped early: {_last_update_in_log(ls1)}", ls1)
+    ls2 = run.train(lstm_ckpt, 8, fresh=False, extra=["--lstm", "--lstm-hidden", "16"])
+    _require(re.search(r"resumed from .*at update=5", ls2) is not None,
+             "lstm run did not resume at the right update", ls2)
+    _require(_last_update_in_log(ls2) == 8, f"lstm resume stopped early: {_last_update_in_log(ls2)}", ls2)
+
+    # resuming the same dir without --lstm (MLP head) must be rejected
+    ls_mismatch = subprocess.run(
+        [sys.executable, os.path.join(HERE, "train.py"), "--sim-binary", run.sim_binary,
+         "--checkpoint-dir", lstm_ckpt, "--total-updates", "8", "--port", str(run.port), *COMMON_ARGS],
+        cwd=HERE, capture_output=True, text=True, timeout=120)
+    _require(ls_mismatch.returncode != 0 and "lstm" in (ls_mismatch.stdout + ls_mismatch.stderr).lower(),
+             "resuming an --lstm checkpoint with the MLP head should have been rejected",
+             ls_mismatch.stdout + ls_mismatch.stderr)
+
+    run.evaluate(lstm_ckpt)
+    ls_exp = run.export(os.path.join(lstm_ckpt, "latest.pt"))
+    _require(ls_exp.returncode == 0,
+             "export_model.py should export a recurrent checkpoint for live play",
+             ls_exp.stdout + ls_exp.stderr)
+    ls_spec_path = os.path.join(lstm_ckpt, "model", "spec.json")
+    with open(ls_spec_path) as f:
+        ls_spec = json.load(f)
+    _require(ls_spec["arch"]["lstm_hidden"] == 16,
+             f"exported spec.json has the wrong lstm_hidden: {ls_spec['arch']}", ls_exp.stdout)
+    _require("lstm_h" in ls_spec["policy_outputs"] and "lstm_c" in ls_spec["policy_outputs"],
+             f"exported spec.json policy_outputs missing lstm_h/lstm_c: {ls_spec['policy_outputs']}",
+             ls_exp.stdout)
+    run.say("      ok: LSTM head trains, resumes, evaluates; head mismatch rejected, live export "
+          "succeeds (see tests/test_inference_server.py for the /act round-trip)")
+
+
+def check_lstm_frame_stack(run: Runner) -> None:
+    """--lstm with --frame-stack is refused at export."""
+    both_ckpt = os.path.join(run.tmp, "both")
+    both = run.train(both_ckpt, 2, fresh=True,
+                          extra=["--lstm", "--lstm-hidden", "8", "--frame-stack", "2"])
+    _require(_last_update_in_log(both) == 2, "combined lstm+frame-stack run stopped early", both)
+    both_exp = run.export(os.path.join(both_ckpt, "latest.pt"))
+    _require(both_exp.returncode != 0 and "combines" in (both_exp.stdout + both_exp.stderr),
+             "export_model.py should still refuse combining --lstm with --frame-stack (untested "
+             "live interaction)", both_exp.stdout + both_exp.stderr)
+    run.say("      ok: combining --lstm with --frame-stack is still refused at export")
+
+
+def check_shaping(run: Runner) -> None:
+    """Reward shaping flags, league.py and probe_human.py."""
+    shp_ckpt = os.path.join(run.tmp, "shape")
+    run.say("reward shaping run: approach + aim + draw penalty")
+    shp = run.train(shp_ckpt, 4, fresh=True, extra=[
+        "--reward-approach-per-block", "0.05", "--reward-aim-bonus", "0.05",
+        "--reward-draw-penalty", "2", "--reward-turn-penalty", "0.05",
+        "--reward-turn-jerk-penalty", "0.02", "--reward-aim-error-penalty", "0.03",
+        "--reward-swing-waste-penalty", "0.04", "--reward-fidget-penalty", "0.05",
+        "--reward-combo-bonus", "0.3", "--reward-crit-bonus", "0.2", "--reward-deflect-bonus", "0.25", "--reward-jump-penalty", "0.07",
+        "--reward-strafe-bias-penalty", "0.06", "--attack-reach", "2.65", "--mirror-coef", "0.5",
+        "--explore-chance", "0.01"])
+    _require(_last_update_in_log(shp) == 4, f"shaping run stopped early: {_last_update_in_log(shp)}", shp)
+    _require('"approach_per_block":0.05' in shp and '"aim_bonus":0.05' in shp
+             and '"draw_penalty":2.0' in shp and '"turn_penalty":0.05' in shp
+             and '"turn_jerk_penalty":0.02' in shp and '"aim_error_penalty":0.03' in shp
+             and '"swing_waste_penalty":0.04' in shp and '"fidget_penalty":0.05' in shp
+             and '"combo_bonus":0.3' in shp and '"crit_bonus":0.2' in shp and '"deflect_bonus":0.25' in shp
+             and '"jump_penalty":0.07' in shp
+             and '"strafe_bias_penalty":0.06' in shp and '"attack_reach":2.65' in shp, "the sim did not receive the shaping reward config", shp)
+    run.say("      ok: shaping flags reach the sim and train")
+    league = run.command([sys.executable, os.path.join(HERE, "league.py"), "--checkpoint-dir", shp_ckpt,
+                   "--cycles", "2", "--exploiter-updates", "2", "--main-updates", "2", "--",
+                   "--sim-binary", run.sim_binary, "--num-arenas", "16", "--rollout-len", "8", "--log-every", "1",
+                   "--opponent-snapshot-every", "1", "--opponent-fraction", "0.5", "--device", "cpu"], "league.py")
+    _require(sorted(os.listdir(os.path.join(shp_ckpt, "exploiters"))) == ["exploiter_01.pt", "exploiter_02.pt"]
+             and _last_update_in_log(league) == 8 and "exploiter_02 " in league,
+             "league.py should add two exploiters and train the main policy to update 8", league)
+    run.say("      ok: league.py trains exploiters and the main policy against them")
+    human = run.command([sys.executable, os.path.join(HERE, "probe_human.py"), "--sim-binary", run.sim_binary,
+                  "--checkpoint-dir", shp_ckpt, "--num-arenas", "8", "--ticks", "200"], "probe_human.py")
+    _require("facing_pct" in human and "human-like" in human, "probe_human.py printed no report", human)
+    # Regression check for the pre-v10 mirrored enemy direction: the scripted
+    # bot turns toward what it observes, so it only faces its enemy if the
+    # sim's observation and its look direction agree.
+    ref = float(re.search(r"^facing_pct\s+\S+\s+(\S+)", human, re.M).group(1))
+    _require(ref > 75, f"the scripted bot faces its enemy only {ref}% of the time", human)
+    run.say(f"      ok: probe_human.py reports in-match behaviour (scripted bot faces its enemy {ref:.0f}%)")
+
+
+def check_pipeline(run: Runner) -> None:
+    """--pipeline-rollout."""
+    pipe_ckpt = os.path.join(run.tmp, "pipe")
+    run.say(f"pipeline-rollout run: --pipeline-rollout fresh + resume + curriculum relaunch -> {pipe_ckpt}")
+    pipe1 = run.train(pipe_ckpt, 4, fresh=True, extra=[
+        "--pipeline-rollout", "--terrain-curriculum-updates", "3", "--terrain-curriculum-stages", "2",
+        "--terrain-max-amplitude", "3.0"])
+    _require("--pipeline-rollout" in pipe1, "train.py did not report pipelined rollout collection", pipe1)
+    _require("sim relaunch" in pipe1, "pipelined run never hit the terrain-curriculum sim relaunch", pipe1)
+    _require(_last_update_in_log(pipe1) == 4, f"pipeline run stopped early: {_last_update_in_log(pipe1)}", pipe1)
+    pipe2 = run.train(pipe_ckpt, 8, fresh=False, extra=[
+        "--pipeline-rollout", "--terrain-curriculum-updates", "3", "--terrain-curriculum-stages", "2",
+        "--terrain-max-amplitude", "3.0"])
+    _require(re.search(r"resumed from .*at update=5", pipe2) is not None,
+             "pipeline-rollout run did not resume at the right update", pipe2)
+    _require(_last_update_in_log(pipe2) == 8, f"pipeline resume stopped early: {_last_update_in_log(pipe2)}", pipe2)
+    run.say("      ok: pipelined rollout collection trains, resumes, survives a mid-run sim relaunch")
+
+
+# The longest first, so that no long one is left to run alone at the end.
+CHECKS = [check_shaping, check_lstm, check_core, check_frame_stack, check_pipeline, check_kits, check_potions, check_curriculum, check_lstm_frame_stack]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sim-binary", default=os.path.join(HERE, DEFAULT_SIM_BINARY))
     ap.add_argument("--keep", action="store_true", help="keep the temp checkpoint dir for inspection")
+    ap.add_argument("--jobs", type=int, default=max(1, min(4, (os.cpu_count() or 1) // 3)),
+                    help="checks to run at the same time (default: a third of the cores, at most 4)")
+    ap.add_argument("--port", type=int, default=9940, help="first of the UDP ports to use, one per check")
     args = ap.parse_args()
 
     sim_binary = os.path.abspath(args.sim_binary)
@@ -156,218 +405,21 @@ def main() -> int:
         return 2
 
     tmp = tempfile.mkdtemp(prefix="rl-smoke-")
-    ckpt = os.path.join(tmp, "checkpoints")
+    failed = []
     try:
-        print(f"[1/9] fresh run: {FRESH_UPDATES} updates -> {ckpt}")
-        log1 = _run_training(sim_binary, ckpt, FRESH_UPDATES, fresh=True)
-        _require(os.path.isfile(os.path.join(ckpt, "latest.pt")), "fresh run left no latest.pt", log1)
-        numbered = sorted(f for f in os.listdir(ckpt) if re.match(r"policy_update_\d+\.pt$", f))
-        _require(bool(numbered), "fresh run left no numbered checkpoint", log1)
-        _require(len(numbered) <= 2, f"--keep-checkpoints 2 not honoured: {numbered}", log1)
-        _require("added policy snapshot to opponent pool" in log1,
-                 "no opponent-league snapshot was frozen during the fresh run", log1)
-        league = os.path.join(ckpt, "league")
-        persisted = sorted(f for f in os.listdir(league)) if os.path.isdir(league) else []
-        _require(bool(persisted), "opponent league was not persisted to checkpoints/league/", log1)
-        _require(len(persisted) <= 3, f"--opponent-pool-size 3 not honoured on disk: {persisted}", log1)
-        _require(_last_update_in_log(log1) == FRESH_UPDATES,
-                 f"fresh run stopped at update {_last_update_in_log(log1)}, expected {FRESH_UPDATES}", log1)
-        print(f"      ok: latest.pt + {len(numbered)} numbered snapshot(s) + {len(persisted)} league snapshot(s)")
-
-        print(f"[2/9] resume run: continue to {RESUME_UPDATES} updates")
-        log2 = _run_training(sim_binary, ckpt, RESUME_UPDATES, fresh=False)
-        m = re.search(r"resumed from .*latest\.pt at update=(\d+)", log2)
-        _require(m is not None, "resume run did not log 'resumed from ... at update=<n>'", log2)
-        _require(int(m.group(1)) == FRESH_UPDATES + 1,
-                 f"resumed at update={m.group(1)}, expected {FRESH_UPDATES + 1}", log2)
-        _require(re.search(r"loaded \d+ opponent-league snapshot", log2) is not None,
-                 "resume run did not reload the persisted opponent league", log2)
-        _require(_last_update_in_log(log2) == RESUME_UPDATES,
-                 f"resume run stopped at update {_last_update_in_log(log2)}, expected {RESUME_UPDATES}", log2)
-        print("      ok: resumed from latest.pt at the right update, reloaded the league, ran on")
-
-        csv_path = os.path.join(ckpt, "metrics.csv")
-        _require(os.path.isfile(csv_path), "no metrics.csv was written", log1 + log2)
-        with open(csv_path, newline="") as f:
-            rows = list(csv.DictReader(f))
-        updates = [int(r["update"]) for r in rows]
-        _require(updates == sorted(updates) and len(updates) >= 4,
-                 f"metrics.csv update column looks wrong: {updates}", log1 + log2)
-        _require(updates[-1] == RESUME_UPDATES,
-                 f"metrics.csv last row is update {updates[-1]}, expected {RESUME_UPDATES}", log1 + log2)
-        for col in ("policy_loss", "value_loss", "entropy", "approx_kl", "clip_frac", "win_rate"):
-            _require(col in rows[0], f"metrics.csv is missing the '{col}' column", log1 + log2)
-        print(f"      ok: metrics.csv has {len(rows)} rows through update {updates[-1]} (appended on resume)")
-
-        print("[3/9] eval run: rate the checkpoints against each other + scripted")
-        log3 = _run_eval(sim_binary, ckpt)
-        _require("evaluating" in log3 and "players" in log3, "evaluate.py did not start a tournament", log3)
-        _require(re.search(r"candidate:latest\.pt\b.*<- candidate", log3) is not None,
-                 "evaluate.py report is missing the candidate row", log3)
-        _require(re.search(r"score vs the field \(\d+ matches\)", log3) is not None,
-                 "evaluate.py did not print the candidate summary", log3)
-        _require("vs scripted" in log3, "evaluate.py did not play the scripted bot", log3)
-        print("      ok: Elo table printed with the candidate rated against the ladder")
-
-        fs_ckpt = os.path.join(tmp, "fs")
-        print(f"[4/9] frame-stack run: --frame-stack 3 fresh + resume + eval -> {fs_ckpt}")
-        fs1 = _run_training(sim_binary, fs_ckpt, 4, fresh=True, extra=["--frame-stack", "3"])
-        _require("frame_stack 3" in fs1, "train.py did not report the stacked obs_dim", fs1)
-        fs2 = _run_training(sim_binary, fs_ckpt, 8, fresh=False, extra=["--frame-stack", "3"])
-        _require(re.search(r"resumed from .*at update=5", fs2) is not None,
-                 "frame-stack run did not resume at the right update", fs2)
-
-        # resuming the same dir with a different --frame-stack must be rejected
-        mismatch = subprocess.run(
-            [sys.executable, os.path.join(HERE, "train.py"), "--sim-binary", sim_binary,
-             "--checkpoint-dir", fs_ckpt, "--total-updates", "8", *COMMON_ARGS, "--frame-stack", "1"],
-            cwd=HERE, capture_output=True, text=True, timeout=120)
-        _require(mismatch.returncode != 0 and "frame-stack" in (mismatch.stdout + mismatch.stderr).lower(),
-                 "resuming with a different --frame-stack should have been rejected",
-                 mismatch.stdout + mismatch.stderr)
-
-        fs_eval = _run_eval(sim_binary, fs_ckpt)
-        _require("frame_stack=3" in fs_eval, "evaluate.py did not pick up the candidate's frame_stack", fs_eval)
-        exp = _run_export(os.path.join(fs_ckpt, "latest.pt"))
-        _require(exp.returncode == 0, "export_model.py should export a frame-stacked checkpoint now that "
-                 "live frame stacking exists", exp.stdout + exp.stderr)
-        with open(os.path.join(tmp, "fs", "model", "spec.json")) as f:
-            fs_spec = json.load(f)
-        _require(fs_spec.get("frame_stack") == 3, f"spec.json frame_stack={fs_spec.get('frame_stack')}, expected 3",
-                 exp.stdout + exp.stderr)
-        print("      ok: frame stacking trains, resumes, evaluates, exports for live play (spec frame_stack=3)")
-
-        pot_ckpt = os.path.join(tmp, "pot")
-        cfg_path = os.path.join(tmp, "pot.json")
-        with open(cfg_path, "w") as f:
-            f.write('{"kit":"uhc","splash_potions":{"poison":4,"speed":2},'
-                    '"enchants":{"fire_aspect":2,"flame":1,"knockback_resistance":0.3}}')
-        print(f"[5/9] potions + enchants config run: --sim-config {cfg_path}")
-        pot = _run_training(sim_binary, pot_ckpt, 4, fresh=True, extra=["--sim-config", cfg_path])
-        _require(_last_update_in_log(pot) == 4, f"potion/enchant run stopped early: {_last_update_in_log(pot)}", pot)
-        _run_eval(sim_binary, pot_ckpt)
-        print("      ok: a potion + enchant loadout trains and evaluates without error")
-
-        for kit in ("mace", "vanilla"):
-            kit_ckpt = os.path.join(tmp, f"kit_{kit}")
-            out = _run_training(sim_binary, kit_ckpt, 4, fresh=True, extra=["--kit", kit])
-            _require(_last_update_in_log(out) == 4, f"{kit} run stopped early", out)
-            exp = _run_export(os.path.join(kit_ckpt, "latest.pt"))
-            _require(exp.returncode == 0, f"exporting a {kit} checkpoint failed", exp.stdout + exp.stderr)
-        print("      ok: the mace and crystal kits train and export")
-
-        cur_ckpt = os.path.join(tmp, "cur")
-        print("[6/9] terrain curriculum run: amplitude ramp over 4 updates in 2 steps")
-        cur = _run_training(sim_binary, cur_ckpt, 6, fresh=True, extra=[
-            "--terrain-curriculum-updates", "4", "--terrain-curriculum-stages", "2",
-            "--terrain-max-amplitude", "3.0"])
-        _require("terrain curriculum" in cur, "curriculum did not activate", cur)
-        _require("sim relaunch" in cur, "curriculum never relaunched the sim at an amplitude step", cur)
-        _require(_last_update_in_log(cur) == 6, f"curriculum run stopped early: {_last_update_in_log(cur)}", cur)
-        print("      ok: terrain amplitude ramps up via sim relaunches, run completes")
-
-        lstm_ckpt = os.path.join(tmp, "lstm")
-        print(f"[7/9] LSTM run: --lstm fresh + resume + eval + live export -> {lstm_ckpt}")
-        ls1 = _run_training(sim_binary, lstm_ckpt, 4, fresh=True, extra=["--lstm", "--lstm-hidden", "16"])
-        _require("head=lstm(16)" in ls1, "train.py did not report the recurrent head", ls1)
-        _require(_last_update_in_log(ls1) == 4, f"lstm run stopped early: {_last_update_in_log(ls1)}", ls1)
-        ls2 = _run_training(sim_binary, lstm_ckpt, 8, fresh=False, extra=["--lstm", "--lstm-hidden", "16"])
-        _require(re.search(r"resumed from .*at update=5", ls2) is not None,
-                 "lstm run did not resume at the right update", ls2)
-        _require(_last_update_in_log(ls2) == 8, f"lstm resume stopped early: {_last_update_in_log(ls2)}", ls2)
-
-        # resuming the same dir without --lstm (MLP head) must be rejected
-        ls_mismatch = subprocess.run(
-            [sys.executable, os.path.join(HERE, "train.py"), "--sim-binary", sim_binary,
-             "--checkpoint-dir", lstm_ckpt, "--total-updates", "8", *COMMON_ARGS],
-            cwd=HERE, capture_output=True, text=True, timeout=120)
-        _require(ls_mismatch.returncode != 0 and "lstm" in (ls_mismatch.stdout + ls_mismatch.stderr).lower(),
-                 "resuming an --lstm checkpoint with the MLP head should have been rejected",
-                 ls_mismatch.stdout + ls_mismatch.stderr)
-
-        _run_eval(sim_binary, lstm_ckpt)
-        ls_exp = _run_export(os.path.join(lstm_ckpt, "latest.pt"))
-        _require(ls_exp.returncode == 0,
-                 "export_model.py should export a recurrent checkpoint for live play",
-                 ls_exp.stdout + ls_exp.stderr)
-        ls_spec_path = os.path.join(lstm_ckpt, "model", "spec.json")
-        with open(ls_spec_path) as f:
-            ls_spec = json.load(f)
-        _require(ls_spec["arch"]["lstm_hidden"] == 16,
-                 f"exported spec.json has the wrong lstm_hidden: {ls_spec['arch']}", ls_exp.stdout)
-        _require("lstm_h" in ls_spec["policy_outputs"] and "lstm_c" in ls_spec["policy_outputs"],
-                 f"exported spec.json policy_outputs missing lstm_h/lstm_c: {ls_spec['policy_outputs']}",
-                 ls_exp.stdout)
-        print("      ok: LSTM head trains, resumes, evaluates; head mismatch rejected, live export "
-              "succeeds (see tests/test_inference_server.py for the /act round-trip)")
-
-        both_ckpt = os.path.join(tmp, "both")
-        both = _run_training(sim_binary, both_ckpt, 2, fresh=True,
-                              extra=["--lstm", "--lstm-hidden", "8", "--frame-stack", "2"])
-        _require(_last_update_in_log(both) == 2, "combined lstm+frame-stack run stopped early", both)
-        both_exp = _run_export(os.path.join(both_ckpt, "latest.pt"))
-        _require(both_exp.returncode != 0 and "combines" in (both_exp.stdout + both_exp.stderr),
-                 "export_model.py should still refuse combining --lstm with --frame-stack (untested "
-                 "live interaction)", both_exp.stdout + both_exp.stderr)
-        print("      ok: combining --lstm with --frame-stack is still refused at export")
-
-        shp_ckpt = os.path.join(tmp, "shape")
-        print("[9/9] reward shaping run: approach + aim + draw penalty")
-        shp = _run_training(sim_binary, shp_ckpt, 4, fresh=True, extra=[
-            "--reward-approach-per-block", "0.05", "--reward-aim-bonus", "0.05",
-            "--reward-draw-penalty", "2", "--reward-turn-penalty", "0.05",
-            "--reward-turn-jerk-penalty", "0.02", "--reward-aim-error-penalty", "0.03",
-            "--reward-swing-waste-penalty", "0.04", "--reward-fidget-penalty", "0.05",
-            "--reward-combo-bonus", "0.3", "--reward-crit-bonus", "0.2", "--reward-jump-penalty", "0.07",
-            "--reward-strafe-bias-penalty", "0.06", "--attack-reach", "2.65", "--mirror-coef", "0.5",
-            "--explore-chance", "0.01"])
-        _require(_last_update_in_log(shp) == 4, f"shaping run stopped early: {_last_update_in_log(shp)}", shp)
-        _require('"approach_per_block":0.05' in shp and '"aim_bonus":0.05' in shp
-                 and '"draw_penalty":2.0' in shp and '"turn_penalty":0.05' in shp
-                 and '"turn_jerk_penalty":0.02' in shp and '"aim_error_penalty":0.03' in shp
-                 and '"swing_waste_penalty":0.04' in shp and '"fidget_penalty":0.05' in shp
-                 and '"combo_bonus":0.3' in shp and '"crit_bonus":0.2' in shp and '"jump_penalty":0.07' in shp
-                 and '"strafe_bias_penalty":0.06' in shp and '"attack_reach":2.65' in shp, "the sim did not receive the shaping reward config", shp)
-        print("      ok: shaping flags reach the sim and train")
-        league = _run([sys.executable, os.path.join(HERE, "league.py"), "--checkpoint-dir", shp_ckpt,
-                       "--cycles", "2", "--exploiter-updates", "2", "--main-updates", "2", "--",
-                       "--sim-binary", sim_binary, "--num-arenas", "16", "--rollout-len", "8", "--log-every", "1",
-                       "--opponent-snapshot-every", "1", "--opponent-fraction", "0.5", "--device", "cpu"], "league.py")
-        _require(sorted(os.listdir(os.path.join(shp_ckpt, "exploiters"))) == ["exploiter_01.pt", "exploiter_02.pt"]
-                 and _last_update_in_log(league) == 8 and "exploiter_02 " in league,
-                 "league.py should add two exploiters and train the main policy to update 8", league)
-        print("      ok: league.py trains exploiters and the main policy against them")
-        human = _run([sys.executable, os.path.join(HERE, "probe_human.py"), "--sim-binary", sim_binary,
-                      "--checkpoint-dir", shp_ckpt, "--num-arenas", "8", "--ticks", "200"], "probe_human.py")
-        _require("facing_pct" in human and "human-like" in human, "probe_human.py printed no report", human)
-        # Regression check for the pre-v10 mirrored enemy direction: the scripted
-        # bot turns toward what it observes, so it only faces its enemy if the
-        # sim's observation and its look direction agree.
-        ref = float(re.search(r"^facing_pct\s+\S+\s+(\S+)", human, re.M).group(1))
-        _require(ref > 75, f"the scripted bot faces its enemy only {ref}% of the time", human)
-        print(f"      ok: probe_human.py reports in-match behaviour (scripted bot faces its enemy {ref:.0f}%)")
-
-        pipe_ckpt = os.path.join(tmp, "pipe")
-        print(f"[8/9] pipeline-rollout run: --pipeline-rollout fresh + resume + curriculum relaunch -> {pipe_ckpt}")
-        pipe1 = _run_training(sim_binary, pipe_ckpt, 4, fresh=True, extra=[
-            "--pipeline-rollout", "--terrain-curriculum-updates", "3", "--terrain-curriculum-stages", "2",
-            "--terrain-max-amplitude", "3.0"])
-        _require("--pipeline-rollout" in pipe1, "train.py did not report pipelined rollout collection", pipe1)
-        _require("sim relaunch" in pipe1, "pipelined run never hit the terrain-curriculum sim relaunch", pipe1)
-        _require(_last_update_in_log(pipe1) == 4, f"pipeline run stopped early: {_last_update_in_log(pipe1)}", pipe1)
-        pipe2 = _run_training(sim_binary, pipe_ckpt, 8, fresh=False, extra=[
-            "--pipeline-rollout", "--terrain-curriculum-updates", "3", "--terrain-curriculum-stages", "2",
-            "--terrain-max-amplitude", "3.0"])
-        _require(re.search(r"resumed from .*at update=5", pipe2) is not None,
-                 "pipeline-rollout run did not resume at the right update", pipe2)
-        _require(_last_update_in_log(pipe2) == 8, f"pipeline resume stopped early: {_last_update_in_log(pipe2)}", pipe2)
-        print("      ok: pipelined rollout collection trains, resumes, survives a mid-run sim relaunch")
-
-        print("\nSMOKE OK - training loop is healthy")
-        return 0
-    except (SmokeFailure, subprocess.TimeoutExpired) as e:
-        print(f"\nSMOKE FAILED: {e}")
-        return 1
+        with ThreadPoolExecutor(args.jobs) as pool:
+            runs = {}
+            for i, check in enumerate(CHECKS):
+                run = Runner(sim_binary, tmp, args.port + i)
+                runs[pool.submit(check, run)] = (check.__name__.removeprefix("check_"), run)
+            for done in as_completed(runs):
+                name, run = runs[done]
+                print(f"[{name}]", *run.report, sep="\n", flush=True)
+                if (error := done.exception()) is not None:
+                    failed.append(name)
+                    print(f"\n[{name}] FAILED: {error!r}" if not isinstance(error, SmokeFailure) else f"\n[{name}] FAILED: {error}")
+        print(f"\nSMOKE FAILED: {', '.join(failed)}" if failed else "\nSMOKE OK - training loop is healthy")
+        return 1 if failed else 0
     finally:
         if args.keep:
             print(f"(kept {tmp})")

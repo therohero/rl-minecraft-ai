@@ -528,6 +528,7 @@ pub(crate) fn land(
         if hurt.full {
             ev[i].full_hit_on = Some(tj);
             ev[i].crit = result.hit_type == HitType::Critical;
+            ev[i].sprint_hit = result.hit_type == HitType::SprintKnockback;
         }
         if s.weapon.is_mace && s.state.can_smash() {
             smash(&s, tj, players, world, terrain, ev);

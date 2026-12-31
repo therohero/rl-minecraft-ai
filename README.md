@@ -410,12 +410,17 @@ enemy, so they telescope to a small bounded total per match and can't be
 farmed by oscillating), and `--reward-draw-penalty` charges an equal-HP
 timeout. Start small, e.g. `--reward-approach-per-block 0.05
 --reward-aim-bonus 0.05 --reward-draw-penalty 2`. `train_from_episodes.py`
-mirrors the two potentials (`--approach-per-block`, `--aim-bonus`).
+mirrors the two potentials (`--approach-per-block`, `--aim-bonus`). Turn the approach
+reward off once the policy finds its enemy: knocking somebody away also costs it, so it
+works against sprint hits and combos (at 0.1, ten times what the hit itself earned).
 
 To make fights less one-sided, `--reward-combo-bonus` pays extra for each
 further hit in a row landed without being hit back (and costs the victim the
-same), and `--reward-crit-bonus` for each full critical hit. The scripted opponents in the league fight in six styles (basic,
-comboing, critting, hit-selecting, punish-critting and standing idle), and most also with
+same), and `--reward-crit-bonus` for each full critical hit. `--reward-deflect-bonus` pays for a
+deflection, the usual answer to somebody who crits all the time: a sprint hit within 0.6 s of
+being hit (30%), and another hit after it before the enemy hits back (the other 70%). The scripted opponents in
+the league fight in ten styles (basic, comboing, critting, hit-selecting, punish-critting,
+standing idle, deflecting, flying out after each hit, lunging and double-critting), and most also with
 five strafe habits (their own, always right, always left, the same way as the enemy,
 or the opposite way). The styles the policy still loses to come up most;
 the training log shows the win rate against each.
@@ -537,7 +542,7 @@ cd training/sim && cargo test   # Rust sim tests
 cd azalea-bot/azalea_bot && cargo test   # live bridge: guard geometry, config
 cd mod && ./gradlew build       # Fabric client mod
 
-python training/python/smoke_train.py   # end-to-end: real sim + train.py, fresh + resume, <1 min
+python training/python/smoke_train.py   # end-to-end: real sim + train.py, fresh + resume, ~1 min
 ```
 
 **CI** (`.github/workflows/ci.yml`) runs all of the above on every push and
@@ -545,9 +550,9 @@ pull request, in four parallel jobs: the two `cargo test` suites, `pytest`,
 `smoke_train.py` (real sim + `train.py`), and the mod's `./gradlew build`.
 
 `smoke_train.py` is the fast end-to-end check for a training-side change:
-it runs the actual Rust sim and `train.py` twice on a tiny config (few
-arenas, short rollouts, a handful of updates) against a throwaway
-checkpoint dir, then asserts on the run's logs and the checkpoint/league
+it runs the actual Rust sim and `train.py` on a tiny config (few
+arenas, short rollouts, a handful of updates) against throwaway
+checkpoint dirs, several checks at a time (`--jobs`), then asserts on the run's logs and the checkpoint/league
 files it leaves behind — a fresh run trains and checkpoints, a second run
 resumes from `latest.pt` at the right update (also checking the
 `--metrics-csv` output), then `evaluate.py` rates the resulting

@@ -54,7 +54,14 @@ def enemy0_offset() -> int:
 #   punish - chase the enemy, and after each hit taken keep the swing for a
 #            critical hit while falling from the knockback
 #   idle   - do nothing at all, like somebody away from the keyboard
-SCRIPTED_STYLES = ("basic", "combo", "crit", "select", "punish", "idle")
+#   deflect - run in sprinting and answer every hit taken with a sprint hit at
+#            once, half of the time with a jump reset (jump as the hit arrives,
+#            which cancels most of its knockback)
+#   flyout - after its own hit, jump away backwards, then come back at full sprint
+#   lunge  - sprint-jump into reach for a sprint hit from the air, W-tap, and again
+#   double - after its own hit, jump at once for a critical hit on the way down,
+#            which beats somebody who tries to punish crit
+SCRIPTED_STYLES = ("basic", "combo", "crit", "select", "punish", "idle", "deflect", "flyout", "lunge", "double")
 
 # Which strafe key a `ScriptedOpponent` holds near its enemy ("basic" ignores it):
 #   own   - whatever the style does by itself
@@ -158,8 +165,38 @@ class ScriptedOpponent:
         move_z = np.where(punish, 1.0, move_z)
         sprint = np.where(punish, present & ~(falling & (horiz < 3.2)), sprint)
         jump = np.where(punish, present & grounded & just_hit & (atk_cd > 0.5), jump)
+
+        deflect = style == SCRIPTED_STYLES.index("deflect")
+        # W-tap after a hit; too close, S first, or the sprint hit won't get it away.
+        tap = (atk_cd < 0.3) | ((horiz < 1.8) & (atk_cd < 0.8))
+        resets = (self._t // 80 + np.arange(n)) % 2 == 0
+        attack = np.where(deflect, ready, attack)
+        move_z = np.where(deflect, np.where(tap, np.where(horiz < 2.2, -1.0, 0.0), 1.0), move_z)
+        sprint = np.where(deflect, present & ~tap, sprint)
+        jump = np.where(deflect, resets & present & grounded & (obs[:, self._HURT] > 0.9), jump)
+
+        flyout = style == SCRIPTED_STYLES.index("flyout")
+        # Out while the swing recharges, unless already far enough away to run up again.
+        out = (atk_cd < 0.9) & (horiz < 4.5)
+        attack = np.where(flyout, ready, attack)
+        move_z = np.where(flyout, np.where(out, -1.0, 1.0), move_z)
+        sprint = np.where(flyout, present & ~out, sprint)
+        jump = np.where(flyout, out & present & grounded & (horiz < 3.2), jump)
+
+        lunge = style == SCRIPTED_STYLES.index("lunge")
+        tap = (atk_cd < 0.3) | (horiz < 1.8)
+        attack = np.where(lunge, ready, attack)
+        move_z = np.where(lunge, np.where(tap, np.where(horiz < 2.2, -1.0, 0.0), 1.0), move_z)
+        sprint = np.where(lunge, present & ~tap, sprint)
+        jump = np.where(lunge, present & grounded & ~tap & (horiz > 2.8) & (horiz < 4.5), jump)
+
+        double = style == SCRIPTED_STYLES.index("double")
+        attack = np.where(double, ready & (grounded | falling), attack)
+        move_z = np.where(double, np.where(~grounded & (horiz < 2.4), -1.0, 1.0), move_z)
+        sprint = np.where(double, present & grounded, sprint)
+        jump = np.where(double, present & grounded & (atk_cd < 0.4) & (horiz < 3.5), jump)
         # Strafing at full speed throws off the comboer and the critters.
-        move_x = np.where(combo | crit | punish, 0.0, np.where(select & (horiz < 6.0), side, move_x))
+        move_x = np.where(combo | crit | punish | deflect | flyout | lunge | double, 0.0, np.where(select & (horiz < 6.0), side, move_x))
 
         habit = np.array(self._habits)[np.arange(n) // len(self._styles) % len(self._habits)]
         # Facing each other, an enemy holding D drifts to our left.

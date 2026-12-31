@@ -352,6 +352,7 @@ def main() -> int:
     ap.add_argument("--max-ladder", type=int, default=8, help="cap on past-checkpoint opponents (0 = all); evenly subsampled")
     ap.add_argument("--num-arenas", type=int, default=64)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--port", type=int, default=9999, help="UDP port for the sim; pick another one to run beside a training run")
     ap.add_argument("--sample", action="store_true", help="sample actions instead of taking the deterministic mode")
     ap.add_argument("--no-scripted", action="store_true", help="leave the scripted bot out of the ladder")
     ap.add_argument("--device", default="cpu", help="torch device for the policies (default cpu - the nets are tiny)")
@@ -368,6 +369,7 @@ def main() -> int:
     env = None
     try:
         env = SelfPlayArenaEnv(
+            port=args.port,
             num_arenas=args.num_arenas,
             sim_binary=args.sim_binary,
             sim_config_path=sim_config_path,

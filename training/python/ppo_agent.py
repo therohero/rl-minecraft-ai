@@ -172,7 +172,14 @@ class ActorCritic(nn.Module):
         """Recomputes log-probs/entropy/value for a PPO update pass. Returns
         `(logprob, entropy, value, new_hidden)` - `new_hidden` is `None` for
         the MLP and the carried LSTM state for the recurrent head."""
-        mean, log_std, binary_logits, slot_logits, value, new_hidden = self.forward(obs, hidden)
+        out = self.forward(obs, hidden)
+        logprob, entropy = self.score(out, raw_cont, binary_action, slot_action)
+        return logprob, entropy, out[4], out[5]
+
+    @staticmethod
+    def score(out: tuple, raw_cont: torch.Tensor, binary_action: torch.Tensor, slot_action: torch.Tensor):
+        """`(logprob, entropy)` of the given actions under `out`, what `forward` returned."""
+        mean, log_std, binary_logits, slot_logits, *_ = out
         std = log_std.exp()
 
         cont_dist = Normal(mean, std)
@@ -189,7 +196,7 @@ class ActorCritic(nn.Module):
 
         logprob = cont_logprob + binary_logprob + slot_logprob
         entropy = cont_entropy + binary_entropy + slot_entropy
-        return logprob, entropy, value, new_hidden
+        return logprob, entropy
 
 
 class PolicyStack:
@@ -324,14 +331,16 @@ class RolloutBuffer:
         return advantages, returns
 
 
-def mirror_loss(model: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
+def mirror_loss(model: ActorCritic, obs: torch.Tensor, out: tuple | None = None) -> torch.Tensor:
     """How differently the policy acts in a situation and in its mirror image.
     Self-play has no reason to treat left and right alike, so it settles on
     always circling the same way; this removes that habit.
 
     Situations with the nearest enemy behind are left out: straight behind is its
     own mirror image, where the only symmetric answer is not to turn at all, and a
-    policy held to that never turns around."""
+    policy held to that never turns around.
+
+    `out`: `model(obs)` if the caller already has it (the same in the losses below)."""
     enemy = features.others_offset()
     in_front = (obs[:, enemy + 4] >= 0).float()  # rel_z, 0 without an enemy
     index, sign = features.mirror_obs_map()
@@ -340,7 +349,7 @@ def mirror_loss(model: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
     index = torch.as_tensor(index, device=obs.device)
     sign = torch.as_tensor(np.tile(sign, frames), device=obs.device)
     flip = torch.tensor(features.MIRROR_CONTINUOUS, device=obs.device)
-    mean, _, buttons, *_ = model(obs)
+    mean, _, buttons, *_ = out or model(obs)
     m_mean, _, m_buttons, *_ = model(obs[:, index] * sign)
     moves = (torch.tanh(mean) - torch.tanh(m_mean) * flip).pow(2).sum(-1)
     presses = (torch.sigmoid(buttons) - torch.sigmoid(m_buttons)).pow(2).sum(-1)
@@ -351,7 +360,7 @@ def mirror_loss(model: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
 _STYLE_MOVES, _STYLE_BUTTONS = [0, 1], [0, 2, 3, 4]
 
 
-def style_loss(model: ActorCritic, style: ActorCritic, obs: torch.Tensor) -> torch.Tensor:
+def style_loss(model: ActorCritic, style: ActorCritic, obs: torch.Tensor, out: tuple | None = None) -> torch.Tensor:
     """How different the policy's footwork (movement keys, jump, sprint, sneak) is
     from that of the frozen policy `style`. Lets a policy that can fight take on
     the way a person moves (see `clone_player.py`).
@@ -359,7 +368,7 @@ def style_loss(model: ActorCritic, style: ActorCritic, obs: torch.Tensor) -> tor
     Aim and swings are left alone: a copy learned from a few minutes of fights
     knows how rarely the person swings but not when, and a policy held to that
     stops swinging. The loss is bounded, so it can't drown out the reward."""
-    mean, _, buttons, *_ = model(obs)
+    mean, _, buttons, *_ = out or model(obs)
     with torch.no_grad():
         s_mean, _, s_buttons, *_ = style(obs)
     moves = torch.tanh(mean[:, _STYLE_MOVES]) - torch.tanh(s_mean[:, _STYLE_MOVES])
@@ -381,7 +390,7 @@ def _below_a_step(obs: torch.Tensor) -> torch.Tensor:
     return (torch.hypot(obs[:, 1], obs[:, 3]) < 0.03) & (rise > 0.6) & (rise < 1.25)
 
 
-def explore_loss(model: ActorCritic, obs: torch.Tensor, chance: float) -> torch.Tensor:
+def explore_loss(model: ActorCritic, obs: torch.Tensor, chance: float, out: tuple | None = None) -> torch.Tensor:
     """Keeps trying to jump, and to let go of sprint, in at least `chance` of the ticks.
 
     Both are bad in most ticks but decide some: only a jump gets over a block and
@@ -392,7 +401,7 @@ def explore_loss(model: ActorCritic, obs: torch.Tensor, chance: float) -> torch.
     it is tried at least `_CLIMB_CHANCE` of the time. Zero once the chances are high enough."""
     limit = math.log(chance / (1.0 - chance))
     climb_limit = math.log(_CLIMB_CHANCE / (1.0 - _CLIMB_CHANCE))
-    buttons = model(obs)[2]
+    buttons = (out or model(obs))[2]
     jump = buttons[:, _JUMP]
     everywhere = (F.relu(limit - jump).pow(2) + F.relu(limit + buttons[:, _SPRINT]).pow(2)).mean()
     # Averaged over the ticks below a step only: among all of them it would be nothing.
@@ -476,9 +485,11 @@ def ppo_update(
         for start in range(0, total_size, minibatch_size):
             idx = perm[start : start + minibatch_size]
 
-            logprob, entropy, value, _ = model.evaluate(
-                obs[idx], raw_cont[idx], binary_action[idx], slot_action[idx]
-            )
+            # One pass through the network for all the losses below.
+            mb_obs = obs[idx]
+            out = model(mb_obs)
+            logprob, entropy = model.score(out, raw_cont[idx], binary_action[idx], slot_action[idx])
+            value = out[4]
             logratio = logprob - old_logprob[idx]
             ratio = logratio.exp()
 
@@ -491,11 +502,11 @@ def ppo_update(
 
             loss = policy_loss + value_coef * value_loss - entropy_coef * entropy_bonus
             if mirror_coef:
-                loss = loss + mirror_coef * mirror_loss(model, obs[idx])
+                loss = loss + mirror_coef * mirror_loss(model, mb_obs, out)
             if style is not None:
-                loss = loss + style_coef * style_loss(model, style, obs[idx])
+                loss = loss + style_coef * style_loss(model, style, mb_obs, out)
             if explore_chance:
-                loss = loss + _EXPLORE_COEF * explore_loss(model, obs[idx], explore_chance)
+                loss = loss + _EXPLORE_COEF * explore_loss(model, mb_obs, explore_chance, out)
 
             optimizer.zero_grad()
             loss.backward()
