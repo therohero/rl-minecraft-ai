@@ -30,6 +30,7 @@ import argparse
 import json
 import os
 import warnings
+import zipfile
 
 import torch
 import torch.nn as nn
@@ -86,6 +87,18 @@ class InferenceRecurrentPolicy(nn.Module):
         slot_probs = torch.softmax(slot_logits, dim=-1)
         new_h, new_c = new_hidden
         return mean, cont_std, binary_probs, slot_probs, new_h, new_c
+
+
+def strip_debug_info(path: str) -> None:
+    """Drop the source locations TorchScript stores in a saved module. They hold
+    the absolute paths of this machine, user name included, and a published
+    policy.pt would show them. Loading and running don't need them."""
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(path) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as dst:
+        for name in src.namelist():
+            if not name.endswith(".debug_pkl"):
+                dst.writestr(name, src.read(name))
+    os.replace(tmp, path)
 
 
 def main():
@@ -164,6 +177,7 @@ def main():
         scripted = torch.jit.trace(wrapped, example_input)
         policy_path = os.path.join(args.out_dir, "policy.pt")
         scripted.save(policy_path)
+    strip_debug_info(policy_path)
 
     c = features.active_constants()
     sim_config = ckpt.get("sim_config") or {}
@@ -361,7 +375,7 @@ def main():
             "max_hp": features.active_constants().max_hp,
             "match_time_seconds": features.active_constants().match_time_seconds,
         },
-        "source_checkpoint": os.path.abspath(args.checkpoint),
+        "source_checkpoint": os.path.basename(args.checkpoint),
         "trained_updates": ckpt.get("update"),
     }
     spec_path = os.path.join(args.out_dir, "spec.json")

@@ -36,6 +36,11 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   that 12400 (24%). Now: train on, let the user judge live whether it combos, then release.
   Learned: the approach reward charged 0.14 for the distance after a sprint hit (the hit itself earned 0.01), so
   every policy trained with it preferred crits; `--reward-deflect-bonus` gets farmed; a jump penalty of 0.12 costs strength.
+- [ ] **Train a sword model with memory (`--lstm`), after sword-v1.2.** The current models only see the present tick, so they
+  can't notice an enemy's habits (like always jumping or strafing one way) and adapt within a fight. Training, export and both
+  live clients support it, but it has to start from scratch: the network has another shape than sword-v1.x. `--mirror-coef`,
+  `--explore-chance` and `--style-checkpoint` don't work with it yet; at least the mirror loss is needed against one-sided strafing.
+  Compare it with sword-v1.2 against the whole opponent archive.
 - [ ] **Train a sword version that may use sprint sweeps.** A sprint sweep is a charged hit with W still held after a
   sprint hit: normal damage, less knockback, no sweep sound or area damage. It keeps an enemy who backs away (holds S)
   in reach and counters deflections. Now `sweep_penalty` charges it like any other plain hit, so no model uses it.

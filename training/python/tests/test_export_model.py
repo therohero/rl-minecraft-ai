@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import zipfile
 
 import torch
 
@@ -75,3 +76,15 @@ def test_spec_still_has_the_fields_the_bridge_reads(tmp_path):
     spec = _export(tmp_path, {"kit": "sword"})
     for key in ("sim_constants", "combat_constants", "input_order", "hotbar_layout", "item_ids"):
         assert key in spec
+
+
+def test_policy_holds_no_paths_of_this_machine(tmp_path):
+    spec = _export(tmp_path, {"kit": "sword"})
+    assert spec["source_checkpoint"] == "latest.pt"
+    path = tmp_path / "model" / "policy.pt"
+    with zipfile.ZipFile(path) as z:
+        contents = b"".join(z.read(name) for name in z.namelist())
+    assert PYDIR.encode() not in contents
+    assert os.path.dirname(torch.__file__).encode() not in contents
+    mean, std, binary, slot = torch.jit.load(str(path))(torch.zeros(1, features.OBS_DIM))
+    assert torch.isfinite(torch.cat([mean, std.reshape(1, -1), binary, slot], dim=1)).all()
