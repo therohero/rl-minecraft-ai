@@ -542,7 +542,7 @@ cd training/sim && cargo test   # Rust sim tests
 cd azalea-bot/azalea_bot && cargo test   # live bridge: guard geometry, config
 cd mod && ./gradlew build       # Fabric client mod
 
-python training/python/smoke_train.py   # end-to-end: real sim + train.py, fresh + resume, <1 min
+python training/python/smoke_train.py   # end-to-end: real sim + train.py, fresh + resume, ~1 min
 ```
 
 **CI** (`.github/workflows/ci.yml`) runs all of the above on every push and
@@ -550,9 +550,9 @@ pull request, in four parallel jobs: the two `cargo test` suites, `pytest`,
 `smoke_train.py` (real sim + `train.py`), and the mod's `./gradlew build`.
 
 `smoke_train.py` is the fast end-to-end check for a training-side change:
-it runs the actual Rust sim and `train.py` twice on a tiny config (few
-arenas, short rollouts, a handful of updates) against a throwaway
-checkpoint dir, then asserts on the run's logs and the checkpoint/league
+it runs the actual Rust sim and `train.py` on a tiny config (few
+arenas, short rollouts, a handful of updates) against throwaway
+checkpoint dirs, several checks at a time (`--jobs`), then asserts on the run's logs and the checkpoint/league
 files it leaves behind — a fresh run trains and checkpoints, a second run
 resumes from `latest.pt` at the right update (also checking the
 `--metrics-csv` output), then `evaluate.py` rates the resulting

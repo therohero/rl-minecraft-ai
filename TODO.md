@@ -43,8 +43,8 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   in reach and counters deflections. Now `sweep_penalty` charges it like any other plain hit, so no model uses it.
   Give it its own small penalty and keep the full one for real sweeps and weak hits. Only start once a version
   deflects and combos well, so it doesn't unlearn letting go of W, and compare it with that version.
-- [ ] **Measure sword-v1.1 at 50, 100 and 200 ms ping live.** The sim now has late
-  attacks and knockback, pings up to 200 ms and lag spikes, but live it was only ever
+- [ ] **Measure the newest sword model at 20, 50 and 90 ms ping live.** The sim has late
+  attacks and knockback and pings of 5 to 90 ms, but live a model was only ever
   tested at about 0 ms.
 - [ ] **Train against a copy of the user's playstyle.** `clone_player.py` makes the copy from
   the test server's recordings, `--style-checkpoint` lets it practise. Needs more recorded
