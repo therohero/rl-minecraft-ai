@@ -32,7 +32,9 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
 - [ ] **Train and release sword-v1.2.** Update 12400 wins 54-58% against the three exploiters that jump and crit all
   the time (sword-v1.1: 35-41%) and 98% against punish, but in live fights it doesn't combo: most of its hits are
   crits, and it answers only 4% of the hits it takes with a sprint hit (a deflection). Training on from it for combos
-  or against jumping lost to those exploiters again. Now training from sword-v1.1 with `--reward-deflect-bonus`.
+  or against jumping lost to those exploiters again. `--reward-deflect-bonus` (0.3 and 0.5, from
+  sword-v1.1) failed: the policy took hits to collect it and won 48% against punish. Also keep the jump penalty at 0.06
+  or less, 0.12 alone costs as much strength. Next: no deflection reward, and matches mostly at low ping.
   It should win against every exploiter and 96% against punish, never sweep, and combo live.
 - [ ] **Train a sword version that may use sprint sweeps.** A sprint sweep is a charged hit with W still held after a
   sprint hit: normal damage, less knockback, no sweep sound or area damage. It keeps an enemy who backs away (holds S)
