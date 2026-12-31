@@ -30,14 +30,14 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   (66% and 9% against an exploiter). A higher ping doesn't give it more free hits.
   Cause: bots miss 0-2% of their swings, a person half of them, and in the sim a miss used to cost nothing, so there was no
   opening to learn from. `--human-opponents` adds such openings, but 400 updates with it
-  changed nothing, and neither did charging more for hits taken (0.15 per HP). The policy can't see the enemy swing: a run
-  on an experimental sim tests that as an input. If it helps, add it to the observation (both live clients get the animation).
+  changed nothing, and neither did charging more for hits taken (0.15 per HP). Neither did showing the policy the enemy's swing (400
+  updates on an experimental sim), which also made it weaker. Against a person v1.2 already gets 50-56% free hits.
   Learned with sword-v1.2: a reward for the distance to the enemy charges more for a sprint hit's knockback than the hit
   earns, so policies prefer crits; `--reward-deflect-bonus` gets farmed; a jump penalty of 0.12 costs strength.
 - [ ] **Train the sword model with memory (`--lstm`).** The current models only see the present tick, so they can't notice
   an enemy's habits (like always jumping or strafing one way) and adapt within a fight. It starts as sword-v1.2
-  with an LSTM added (`add_memory.py`; tested, plays the same at first), once the item above about free hits is worked in. Compare it with sword-v1.2 against the
-  whole opponent archive, and with itself when its memory is wiped every tick: only that shows whether it uses it.
+  with an LSTM added (`add_memory.py`; tested, plays the same at first). Running since 2026-12-31 with
+  `--human-opponents 0.4`, goal update 16,000. Compare it with sword-v1.2 against the whole opponent archive, and with itself when its memory is wiped every tick: only that shows whether it uses it.
 - [ ] **Train a sword version that may use sprint sweeps.** A sprint sweep is a charged hit with W still held after a
   sprint hit: normal damage, less knockback, no sweep sound or area damage. It keeps an enemy who backs away (holds S)
   in reach and counters deflections. Now `sweep_penalty` charges it like any other plain hit, so no model uses it.
