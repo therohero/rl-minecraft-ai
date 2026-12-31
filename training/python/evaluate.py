@@ -40,7 +40,7 @@ from env import CHECKPOINT_DIR, DEFAULT_SIM_BINARY, SelfPlayArenaEnv
 from frame_stack import FrameStacker
 from logging_setup import get_logger
 from opponents import ScriptedOpponent
-from ppo_agent import ActorCritic
+from ppo_agent import ActorCritic, policy_from_state
 from train import _numbered_checkpoints, build_actions
 
 log = get_logger(__name__)
@@ -84,7 +84,6 @@ def load_policy(path: str, device: torch.device, frame_stack: int) -> ActorCriti
     the rest of the ladder (`frame_stack`)."""
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
     features.require_current_obs(ckpt, os.path.basename(path))
-    arch = ckpt.get("arch", {})
     ckpt_fs = ckpt.get("frame_stack", 1)
     if ckpt_fs != frame_stack:
         raise ValueError(
@@ -96,16 +95,7 @@ def load_policy(path: str, device: torch.device, frame_stack: int) -> ActorCriti
             f"{os.path.basename(path)} trained with base obs_dim={base}, but this sim config "
             f"gives obs_dim={features.OBS_DIM} - it can't be judged on the same ladder"
         )
-    model = ActorCritic(
-        features.OBS_DIM * frame_stack,
-        hidden_size=arch.get("hidden_size", 256),
-        num_layers=arch.get("num_layers", 2),
-        slot_dim=arch.get("slot_dim", features.HOTBAR_ACTION_DIM),
-        lstm_hidden=arch.get("lstm_hidden", 0),
-    ).to(device)
-    model.load_state_dict(ckpt["model_state_dict"])
-    model.eval()
-    return model
+    return policy_from_state(ckpt["model_state_dict"]).to(device).eval()
 
 
 # --------------------------------------------------------------------------
@@ -121,6 +111,8 @@ def policy_actions(model: ActorCritic, obs: torch.Tensor, sample: bool, hidden=N
     observation rows. `sample=False` plays as the live server does: the
     distribution's mode (tanh(mean), logit>0, argmax), except for the buttons in
     `features.SAMPLED_BUTTONS`, which are drawn by their chance. `new_hidden` is `None` for the MLP head."""
+    if hidden is None and getattr(model, "recurrent", False):
+        raise ValueError("this policy has a memory: pass its state, or play it with `Player`")
     if sample:
         out = model.act(obs, hidden)
         new_hidden = out["hidden"]
@@ -135,6 +127,25 @@ def policy_actions(model: ActorCritic, obs: torch.Tensor, sample: bool, hidden=N
             "slot_action": slot_logits.argmax(dim=-1),
         }
     return build_actions(out, obs.shape[0]), new_hidden
+
+
+class Player:
+    """A policy playing `n` rows, with or without a memory."""
+
+    def __init__(self, model: ActorCritic, n: int, sample: bool = False) -> None:
+        self.model, self.sample = model, sample
+        self.hidden = model.zero_hidden(n)
+
+    def actions(self, obs: np.ndarray) -> np.ndarray:
+        """The actions for this tick's observations. Call it once per tick."""
+        actions, self.hidden = policy_actions(self.model, torch.as_tensor(obs), self.sample, self.hidden)
+        return actions
+
+    def reset(self, dones: np.ndarray) -> None:
+        """Forget the matches that just ended."""
+        if self.hidden is not None and dones.any():
+            for state in self.hidden:
+                state[:, torch.as_tensor(np.asarray(dones, dtype=bool))] = 0.0
 
 
 # --------------------------------------------------------------------------

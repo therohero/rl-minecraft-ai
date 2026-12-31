@@ -45,7 +45,7 @@ from frame_stack import FrameStacker
 from logging_setup import get_logger, paint
 from metrics import MetricsWriter
 from opponents import MatchOpponents, OpponentPool, opponent_slot_mask
-from ppo_agent import ActorCritic, RolloutBuffer, ppo_update
+from ppo_agent import ActorCritic, RolloutBuffer, mirrored_state_after, policy_from_state, ppo_update
 
 log = get_logger(__name__)
 
@@ -347,16 +347,16 @@ def build_actions(act_out: dict, num_slots: int) -> np.ndarray:
 
 def act_for(model: ActorCritic, obs: torch.Tensor, hidden, live: np.ndarray) -> dict:
     """`model.act`, computed only for the `live` slots. Opponents play the others and
-    those never train, so their lines are left 0. (An LSTM policy does all slots, to
-    keep its state in one piece.)"""
-    if hidden is not None or live.all():
+    those never train, so their lines (and their LSTM state) are left 0."""
+    if live.all():
         return model.act(obs, hidden)
     rows = torch.as_tensor(np.nonzero(live)[0])
-    full = {}
-    for key, part in model.act(obs[rows]).items():
-        if part is not None:
-            full[key] = part.new_zeros((len(live), *part.shape[1:])).index_copy_(0, rows, part)
-    return {**full, "hidden": None}
+    out = model.act(obs[rows], None if hidden is None else tuple(x[:, rows] for x in hidden))
+    state = out.pop("hidden")
+    full = {key: part.new_zeros((len(live), *part.shape[1:])).index_copy_(0, rows, part) for key, part in out.items()}
+    if state is not None:
+        state = tuple(x.new_zeros((1, len(live), x.shape[2])).index_copy_(1, rows, x) for x in state)
+    return {**full, "hidden": state}
 
 
 def main():
@@ -477,18 +477,16 @@ def main():
         "--lstm",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="swap the memoryless MLP head for a recurrent LSTM head (default off). Unlike "
-        "--frame-stack's fixed window, the LSTM carries unbounded state across ticks (truncated "
-        "at the rollout boundary for BPTT), which suits the latency-delayed, occlusion-limited "
-        "POMDP view of other players. The PPO update replays each slot's rollout as a sequence. "
-        "Changing this makes existing checkpoints unresumable (pass --fresh). Playable live "
-        "with both azalea_bot and the mod.",
+        help="give the policy a memory (default off): an LSTM beside the trunk that carries state "
+        "across ticks for a whole match, unlike --frame-stack's fixed window. The PPO update replays "
+        "each slot's rollout as a sequence. To give it to a policy that can already fight, convert "
+        "the checkpoint with add_memory.py. Playable live with both azalea_bot and the mod.",
     )
     net.add_argument(
         "--lstm-hidden",
         type=int,
         default=256,
-        help="LSTM hidden width when --lstm is set (default 256). Ignored for the MLP head.",
+        help="LSTM hidden width when --lstm is set (default 256).",
     )
     net.add_argument(
         "--frame-stack",
@@ -722,20 +720,20 @@ def main():
         type=float,
         default=0.0,
         help="keep the chance to jump, and to let go of sprint, at least this high per tick, so the policy "
-        "can learn when they help although they usually don't, e.g. 0.01 (default 0 = off; not with --lstm).",
+        "can learn when they help although they usually don't, e.g. 0.01 (default 0 = off).",
     )
     parser.add_argument(
         "--mirror-coef",
         type=float,
         default=0.0,
         help="weight of a loss that makes the policy act the same with left and right swapped "
-        "(default 0 = off; not with --lstm).",
+        "(default 0 = off).",
     )
     parser.add_argument(
         "--style-checkpoint",
         default=None,
         help="take on the footwork (movement keys, jump, sprint) of this checkpoint while training, "
-        "e.g. a copy of a person made by clone_player.py (not with --lstm). --style-coef sets how strictly.",
+        "e.g. a copy of a person made by clone_player.py (one without --lstm). --style-coef sets how strictly.",
     )
     parser.add_argument("--style-coef", type=float, default=0.3, help="weight of --style-checkpoint (default 0.3)")
     parser.add_argument(
@@ -1049,7 +1047,7 @@ def main():
                     f"checkpoint architecture {ckpt_arch} != requested "
                     f"hidden_size={args.hidden_size} num_layers={args.num_layers} slot_dim={slot_dim} "
                     f"lstm_hidden={lstm_hidden}; pass matching --hidden-size/--num-layers/--lstm "
-                    "(and kit) to resume, or --fresh to start over"
+                    "(and kit) to resume, convert it with add_memory.py to add an LSTM, or --fresh to start over"
                 )
             ckpt_frame_stack = ckpt.get("frame_stack", 1)
             if ckpt_frame_stack != frame_stack:
@@ -1081,8 +1079,9 @@ def main():
         if args.style_checkpoint:
             style_ckpt = torch.load(args.style_checkpoint, map_location=device, weights_only=False)
             features.require_current_obs(style_ckpt, "--style-checkpoint")
-            style = make_policy().to(device).eval()
-            style.load_state_dict(style_ckpt["model_state_dict"])
+            style = policy_from_state(style_ckpt["model_state_dict"]).to(device).eval()
+            if style.recurrent:
+                raise SystemExit("--style-checkpoint has to be a policy without an LSTM")
 
         # Rollout collection (model.act on one tiny batch per env step) runs
         # on its own CPU copy of the policy, kept in sync with the real
@@ -1130,7 +1129,6 @@ def main():
         # policy. `learner_slots` marks the slots that still train.
         opp_rng = np.random.default_rng(args.seed)
         pool = OpponentPool(
-            make_model=make_policy,
             capacity=args.opponent_pool_size,
             snapshot_dir=os.path.join(args.checkpoint_dir, "league"),
             pinned_dir=args.pinned_opponents,
@@ -1151,10 +1149,11 @@ def main():
             log.info("opponent league disabled (--opponent-fraction 0) - pure self-play")
         team_size = env.players_per_arena // 2
         opponents = MatchOpponents(
-            pool, opp_rng, args.scripted_opponent_prob, n_opp_arenas, team_size, collect_model.zero_hidden, build_actions
+            pool, opp_rng, args.scripted_opponent_prob, n_opp_arenas, team_size, build_actions
         )
         scripted_wins = 0
         scripted_matches = 0
+        mirror_hidden = None  # see `mirrored_state_after`
 
         # `cur_obs_np` is always the latest single frame (the scripted
         # opponent reads fixed indices out of it); `obs` is what the policy
@@ -1406,10 +1405,13 @@ def main():
                     max_grad_norm=args.max_grad_norm,
                     sample_mask=iter_mask_t,
                     mirror_coef=args.mirror_coef,
+                    mirror_hidden=mirror_hidden,
                     explore_chance=args.explore_chance,
                     style=style,
                     style_coef=args.style_coef,
                 )
+                if model.recurrent and args.mirror_coef:
+                    mirror_hidden = mirrored_state_after(model, device_buffer, mirror_hidden)
             finally:
                 if cpu_threaded_update:
                     torch.set_num_threads(rollout_threads)

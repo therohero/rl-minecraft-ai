@@ -83,7 +83,7 @@ def test_pool_snapshot_and_choice():
     def make():
         return ActorCritic(obs_dim=features.OBS_DIM, hidden_size=8, num_layers=1)
 
-    pool = OpponentPool(make_model=make, capacity=2)
+    pool = OpponentPool(capacity=2)
     rng = np.random.default_rng(0)
     # empty pool, no scripted draw -> "none"
     assert pool.choose(rng, scripted_prob=0.0)[0] == "none"
@@ -104,23 +104,23 @@ def test_pool_persists_and_reloads(tmp_path):
         return ActorCritic(obs_dim=features.OBS_DIM, hidden_size=8, num_layers=1)
 
     d = str(tmp_path / "league")
-    pool = OpponentPool(make_model=make, capacity=2, snapshot_dir=d)
+    pool = OpponentPool(capacity=2, snapshot_dir=d)
     m = make()
     pool.add_snapshot(m)
     pool.add_snapshot(m)
     pool.add_snapshot(m)  # capacity 2 -> two files on disk, oldest dropped
 
-    reloaded = OpponentPool(make_model=make, capacity=2, snapshot_dir=d)
+    reloaded = OpponentPool(capacity=2, snapshot_dir=d)
     assert reloaded.load() == 2
     assert len(reloaded) == 2
     kind, _, net = reloaded.choose(np.random.default_rng(0), scripted_prob=0.0)
     assert kind == "net" and isinstance(net, ActorCritic)
 
     # shrinking the pool prunes stale higher-index files on the next save.
-    smaller = OpponentPool(make_model=make, capacity=1, snapshot_dir=d)
+    smaller = OpponentPool(capacity=1, snapshot_dir=d)
     smaller.load()
     smaller.add_snapshot(m)
-    assert OpponentPool(make_model=make, capacity=2, snapshot_dir=d).load() == 1
+    assert OpponentPool(capacity=2, snapshot_dir=d).load() == 1
 
 
 def test_ppo_update_sample_mask_drops_masked_slots():
@@ -235,7 +235,7 @@ def test_pinned_opponents_that_win_come_up_most(tmp_path):
 
     for name in ("easy", "hard"):
         torch.save({"model_state_dict": make().state_dict()}, tmp_path / f"{name}.pt")
-    pool = OpponentPool(make_model=make, capacity=0, pinned_dir=str(tmp_path))
+    pool = OpponentPool(capacity=0, pinned_dir=str(tmp_path))
     rng = np.random.default_rng(0)
     seen = {"easy": 0, "hard": 0}
     for _ in range(4000):
@@ -248,7 +248,7 @@ def test_pinned_opponents_that_win_come_up_most(tmp_path):
 
 
 def test_scripted_styles_that_win_come_up_most():
-    pool = OpponentPool(make_model=None, capacity=0)
+    pool = OpponentPool(capacity=0)
     rng = np.random.default_rng(0)
     seen = dict.fromkeys(SCRIPTED_STYLES, 0)
     for _ in range(6000):
@@ -261,7 +261,7 @@ def test_scripted_styles_that_win_come_up_most():
 
 def test_a_scripted_arena_fights_in_the_style_it_drew():
     pool = _FixedPool([("scripted", "idle", None), ("scripted", "basic", None)])
-    opp = MatchOpponents(pool, None, 1.0, num_arenas=2, team_size=1, zero_hidden=lambda n: None, to_actions=None)
+    opp = MatchOpponents(pool, None, 1.0, num_arenas=2, team_size=1, to_actions=None)
     frame = _obs_with_enemy(0.0, 0.0, 2.5, n=2)
     actions = np.zeros((2, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
     opp.act(torch.as_tensor(frame), frame, actions)
@@ -299,7 +299,7 @@ class _FixedPool:
 def test_an_arena_keeps_its_opponent_until_its_match_ends():
     a, b, c = _constant_policy(1), _constant_policy(2), _constant_policy(3)
     pool = _FixedPool([("net", "a", a), ("net", "b", b), ("none", None, None), ("net", "c", c)])
-    opp = MatchOpponents(pool, None, 0.0, num_arenas=3, team_size=2, zero_hidden=lambda n: None,
+    opp = MatchOpponents(pool, None, 0.0, num_arenas=3, team_size=2,
                          to_actions=lambda out, n: out["slot_action"].numpy().reshape(n, 1).astype(np.float32))
 
     def played():
@@ -319,7 +319,7 @@ def test_a_dropped_snapshot_never_comes_back_as_a_later_one():
     def make():
         return ActorCritic(obs_dim=features.OBS_DIM, hidden_size=8, num_layers=1)
 
-    pool = OpponentPool(make_model=make, capacity=1)
+    pool = OpponentPool(capacity=1)
     rng = np.random.default_rng(0)
     for _ in range(20):
         m = make()
@@ -332,8 +332,37 @@ def test_opponents_with_different_numbers_of_rows_each_get_their_own_net():
     nets = [_constant_policy(k) for k in (1, 2, 3)]
     order = [0, 1, 0, 2, 0, 1]  # which net plays which arena
     pool = _FixedPool([("net", None, nets[k]) for k in order])
-    opp = MatchOpponents(pool, None, 0.0, num_arenas=6, team_size=1, zero_hidden=lambda n: None,
+    opp = MatchOpponents(pool, None, 0.0, num_arenas=6, team_size=1,
                          to_actions=lambda out, n: out["slot_action"].numpy().reshape(n, 1).astype(np.float32))
     actions = np.zeros((6, 1), dtype=np.float32)
     opp.act(torch.randn(6, 4), np.zeros((6, 4), dtype=np.float32), actions)
     assert actions[:, 0].tolist() == [k + 1 for k in order]
+
+
+def test_policies_with_and_without_a_memory_play_side_by_side():
+    plain = _constant_policy(1)
+    recurrent = ActorCritic(obs_dim=4, hidden_size=8, num_layers=1, lstm_hidden=3)
+    seen = []
+    act = recurrent.act
+
+    def spy(obs, hidden):
+        seen.append(hidden[0][0, :, 0].tolist())
+        return act(obs, hidden)
+
+    recurrent.act = spy
+    with torch.no_grad():
+        recurrent.slot_logits.bias[2] = 1000.0
+    pool = _FixedPool([("net", "a", plain), ("net", "b", recurrent), ("net", "b", recurrent), ("net", "b", recurrent)])
+    opp = MatchOpponents(pool, None, 0.0, num_arenas=3, team_size=1,
+                         to_actions=lambda out, n: out["slot_action"].numpy().reshape(n, 1).astype(np.float32))
+
+    def play():
+        actions = np.zeros((3, 1), dtype=np.float32)
+        opp.act(torch.ones(3, 4), np.zeros((3, 4), dtype=np.float32), actions)
+        return actions[:, 0].tolist()
+
+    assert play() == play() == [1, 2, 2]
+    opp.finish(np.array([2]), np.array([True]))
+    assert play() == [1, 2, 2]
+    assert seen[0] == [0.0, 0.0] and 0.0 not in seen[1], "remembers the match"
+    assert seen[2][0] != 0.0 and seen[2][1] == 0.0, "and forgets it when it is over"

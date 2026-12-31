@@ -38,7 +38,7 @@ import torch.nn as nn
 import features
 from features import CONTINUOUS_ACTION_DIM, BINARY_ACTION_DIM
 from logging_setup import get_logger
-from ppo_agent import ActorCritic
+from ppo_agent import ActorCritic, policy_from_state
 
 log = get_logger(__name__)
 
@@ -134,7 +134,6 @@ def main():
     # checkpoint was trained with, so the exported policy + spec.json match.
     sim_constants = ckpt.get("sim_constants", {})
     features.configure(**sim_constants)
-    arch = ckpt.get("arch", {})
     obs_dim = ckpt.get("obs_dim", features.OBS_DIM)
     if obs_dim != features.OBS_DIM:
         log.warning(
@@ -144,15 +143,7 @@ def main():
             features.OBS_DIM,
         )
 
-    model = ActorCritic(
-        obs_dim,
-        hidden_size=arch.get("hidden_size", 256),
-        num_layers=arch.get("num_layers", 2),
-        slot_dim=arch.get("slot_dim", features.HOTBAR_ACTION_DIM),
-        lstm_hidden=arch.get("lstm_hidden", 0),
-    )
-    model.load_state_dict(ckpt["model_state_dict"])
-    model.eval()
+    model = policy_from_state(ckpt["model_state_dict"]).eval()
 
     if lstm_hidden:
         wrapped = InferenceRecurrentPolicy(model)

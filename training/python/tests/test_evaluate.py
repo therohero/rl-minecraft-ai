@@ -4,6 +4,7 @@ checkpoints -> Elo table) is exercised by `smoke_train.py`.
 """
 
 import numpy as np
+import pytest
 import torch
 
 import evaluate
@@ -91,3 +92,15 @@ def test_only_jump_is_pressed_by_its_chance():
     pressed = actions[:, first_button : first_button + features.BINARY_ACTION_DIM].mean(0)
     assert 0.2 < pressed[0] < 0.3
     assert (pressed[1:] == 0).all()
+
+
+def test_a_player_remembers_its_match_and_forgets_the_last_one():
+    model = evaluate.ActorCritic(hidden_size=16, num_layers=1, lstm_hidden=4)
+    obs = np.random.default_rng(0).normal(size=(3, features.OBS_DIM)).astype(np.float32)
+    with pytest.raises(ValueError, match="memory"):
+        evaluate.policy_actions(model, torch.as_tensor(obs), sample=False)
+    player = evaluate.Player(model, 3)
+    player.actions(obs)
+    player.reset(np.array([False, True, False]))
+    kept = player.hidden[0][0].abs().sum(-1) > 0
+    assert kept.tolist() == [True, False, True]

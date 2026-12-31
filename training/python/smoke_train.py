@@ -310,8 +310,27 @@ def check_lstm(run: Runner) -> None:
     _require("lstm_h" in ls_spec["policy_outputs"] and "lstm_c" in ls_spec["policy_outputs"],
              f"exported spec.json policy_outputs missing lstm_h/lstm_c: {ls_spec['policy_outputs']}",
              ls_exp.stdout)
-    run.say("      ok: LSTM head trains, resumes, evaluates; head mismatch rejected, live export "
-          "succeeds (see tests/test_inference_server.py for the /act round-trip)")
+    # A policy without a memory gets one and trains on, with the losses and an
+    # opponent that has none.
+    given = os.path.join(run.tmp, "given-memory")
+    pinned = os.path.join(given, "pinned")
+    os.makedirs(pinned)
+    run.train(given, 2, fresh=True)
+    shutil.copy(os.path.join(given, "latest.pt"), os.path.join(pinned, "mlp.pt"))
+    latest = os.path.join(given, "latest.pt")
+    subprocess.run([sys.executable, os.path.join(HERE, "add_memory.py"), latest, latest, "--lstm-hidden", "16"],
+                   check=True, cwd=HERE, timeout=120)
+    ls3 = run.train(given, 4, fresh=False, extra=[
+        "--lstm", "--lstm-hidden", "16", "--mirror-coef", "0.3", "--explore-chance", "0.03",
+        "--opponent-fraction", "0.5", "--scripted-opponent-prob", "0", "--pinned-opponents", pinned])
+    _require("at update=3" in ls3 and _last_update_in_log(ls3) == 4, "a policy given a memory did not train on", ls3)
+    probe = subprocess.run(
+        [sys.executable, os.path.join(HERE, "probe_human.py"), "--checkpoint", latest, "--sim-binary", run.sim_binary,
+         "--port", str(run.port), "--ticks", "60", "--num-arenas", "4", "--json"],
+        cwd=HERE, capture_output=True, text=True, timeout=120)
+    _require(probe.returncode == 0, "probe_human.py failed on a policy with a memory", probe.stdout + probe.stderr)
+    run.say("      ok: a policy with an LSTM trains, resumes, evaluates and exports; one without gets a "
+          "memory and trains on (see tests/test_inference_server.py for the /act round-trip)")
 
 
 def check_lstm_frame_stack(run: Runner) -> None:
