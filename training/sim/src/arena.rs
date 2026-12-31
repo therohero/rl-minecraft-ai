@@ -242,6 +242,23 @@ fn put_mid_fight(p: &mut Player, rng: &mut StdRng) {
     p.hp = rng.gen_range(0.4..=1.0) * combat::MAX_HP;
 }
 
+/// Share of the mid-fight starts that are a chase, see [`put_in_chase`].
+const CHASE_START_SHARE: f32 = 0.35;
+
+/// Put a player who faces the enemy a moment after a sprint hit: the one who landed it
+/// (`chaser`) still runs with W held, the other one backs off. A policy that always lets
+/// go of W after a hit never gets here by itself, so it can't learn a sprint sweep.
+fn put_in_chase(p: &mut Player, chaser: bool, rng: &mut StdRng) {
+    let (sin, cos) = p.yaw.sin_cos();
+    let toward = if chaser { rng.gen_range(0.12..0.22) } else { rng.gen_range(-0.25..-0.1) };
+    p.vel = Vec3::new(-sin * toward, 0.0, cos * toward);
+    p.sprinting = chaser;
+    p.sprint_spent = chaser;
+    // Seconds since the last swing; a sword needs 0.625.
+    p.time_since_last_attack = rng.gen_range(0.3..0.6);
+    p.hp = rng.gen_range(0.4..=1.0) * combat::MAX_HP;
+}
+
 /// A spot right below a block step on the way to `target`, where walking straight on
 /// gets stuck: walks there from random places within `max_r` of the centre until one
 /// is in the way. `None` if there is none (flat terrain).
@@ -407,6 +424,11 @@ impl Arena {
         if mid_fight {
             dist = self.rng.gen_range(0.6..2.5);
         }
+        // The team that just landed a sprint hit and still holds W, if any.
+        let chasing = (mid_fight && self.rng.gen::<f32>() < CHASE_START_SHARE).then(|| self.rng.gen_range(0u8..2));
+        if chasing.is_some() {
+            dist = self.rng.gen_range(1.2..1.7);
+        }
         let blocked = (!mid_fight && self.rng.gen::<f32>() < cfg().random_start_blocked)
             .then(|| self.rng.gen_range(0..self.players.len()));
 
@@ -430,7 +452,10 @@ impl Arena {
                 let yaw = yaw_towards(Vec3::new(pos.x, 0.0, pos.z), enemy_centroid);
                 self.players[idx].respawn(pos, yaw, &l);
                 if mid_fight {
-                    put_mid_fight(&mut self.players[idx], &mut self.rng);
+                    match chasing {
+                        Some(chaser) => put_in_chase(&mut self.players[idx], chaser == team, &mut self.rng),
+                        None => put_mid_fight(&mut self.players[idx], &mut self.rng),
+                    }
                 } else if self.rng.gen::<f32>() < cfg().random_start_view {
                     random_view(&mut self.players[idx], &mut self.rng);
                 }
@@ -2189,6 +2214,31 @@ mod tests {
         assert!(!hit(0.1, false), "a sprint hit");
         let r = crate::config::RewardConfig { chase_sweep_bonus: 0.5, ..Default::default() };
         assert_eq!(StepEvents { chase_sweep: true, ..Default::default() }.reward_with(&r), 0.5);
+    }
+
+    #[test]
+    fn holding_w_in_a_chase_gives_a_sprint_sweep() {
+        let mut rng = StdRng::seed_from_u64(4);
+        let mut sweeps = 0;
+        for _ in 0..50 {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[1].pos.z = a.players[0].pos.z + 2.4 * (a.players[1].pos.z - a.players[0].pos.z).signum();
+            put_in_chase(&mut a.players[0], true, &mut rng);
+            put_in_chase(&mut a.players[1], false, &mut rng);
+            let run = Action { move_z: 1.0, sprint: true, ..Action::NOOP };
+            let back = Action { move_z: -1.0, ..Action::NOOP };
+            for _ in 0..12 {
+                let ready = a.players[0].time_since_last_attack > 0.6;
+                let mut ev = [StepEvents::default(); 2];
+                if ready {
+                    a.click(0, &Action { attack: true, ..run }, &mut ev);
+                    sweeps += ev[0].chase_sweep as u32;
+                    break;
+                }
+                a.step(&[run, back]);
+            }
+        }
+        assert!(sweeps > 40, "only {sweeps} of 50");
     }
 
     #[test]
