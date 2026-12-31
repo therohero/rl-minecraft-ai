@@ -33,43 +33,31 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   (experimental sim, also made it weaker) didn't raise that.
   Learned with sword-v1.2: a reward for the distance to the enemy charges more for a sprint hit's knockback than the hit
   earns, so policies prefer crits; `--reward-deflect-bonus` gets farmed; a jump penalty of 0.12 costs strength.
-- [ ] **Train the sword model with memory (`--lstm`).** The current models only see the present tick, so they can't notice
-  an enemy's habits (like always jumping or strafing one way) and adapt within a fight. It starts as sword-v1.2
-  with an LSTM added (`add_memory.py`; tested, plays the same at first). Running since 2026-12-31 with
-  `--human-opponents 0.4`, goal update 14,000. Compare it with sword-v1.2 against the whole opponent archive, and with itself when its memory is wiped every tick: only that shows whether it uses it.
-- [ ] **Use the sword guide** ("How to Actually Get Good at Minecraft PvP", Intel Edits, High Tier 2:
-  https://www.youtube.com/watch?v=G_-FqCxdnAE). Its core: whoever moves faster toward the other at contact hits from outside
-  the other's reach (a "stun"), so leave a trade, run up for half a second (full sprint), then come back. Already in:
-  scripted opponents that deflect, punish-crit, fly out, lunge, double-crit and W-tap. Most useful first:
-  - [ ] **Get out of trades and run up again.** Only 0.6% of sword-v1.2's hits against v1.1 (1.5% against exploiter_09) open a
-    new exchange; otherwise it stays in reach and trades. Against exploiter_09 its hits are 36-40% free when it is at
-    least as fast as the enemy and 10-15% when slower. The guide's way out: hit first, then hold S and jump just *before* the
-    next hit arrives, best when the enemy deflects; far enough for a full run-up, but not waiting so long that the enemy is there first.
-  - [ ] **Measure every technique before training any.** A probe that counts fly-outs, run-ups (speed at contact), deflections
-    (also S-tap and reverse ones), jump resets, delayed hits and baits, each with how often a free hit follows, for
-    sim fights and recordings. Don't pay for a technique itself: the deflection bonus got farmed. Pay for what it leads to.
-  - [ ] **Start matches in the middle of a situation,** as the guide says to practise one technique at a time: being comboed,
-    just after a fly-out, the enemy too close to deflect, both running at each other. Like `random_start_view`.
-  - [ ] **Take hits while falling, give them to an enemy on the ground.** Somebody hit while falling isn't lifted and is fast again
-    sooner. Only 4-7% of the hits v1.2 takes are like that, and it lands the next hit after 64% of them (49% of the others) against v1.1.
-    Also in a combo: wait for the enemy to land, a hit that comes too early gives them exactly this.
-  - [ ] **Jump resets, rarely and only when sure:** jump in the tick the hit arrives while sprinting forward, then punish-crit and fly out.
-    First check with a unit test that the sim cancels the knockback like vanilla.
-  - [ ] **New scripted opponents:** one that jump-resets the 2nd to 4th hit of a combo (the answer is a *delayed* sprint hit), one that
-    baits (runs in, then holds S so the swing or crit misses), one that waits out of reach after its fly-out and lunges for
-    a crit at whoever follows, and one that combos with uppercuts (sprint hit while rising) and hops into a lunge.
-  - [ ] **Sprint crits:** after a sprint hit without a sprint reset, crits work with W held and reach farther. Check that the
-    fidget and sweep penalties don't stand in the way.
-  - [ ] **Ping:** the more ping both have together, the longer trades last and the harder it is to get out, so run up from farther
-    away. The lower ping lands the first hit and reverse deflections, the higher ping the second hit and deflections.
-    Compare the model's results by ping with that.
-  - Left out: weak hits (the user wants none), turning around in mid-air during a fly-out (looks like a cheat and fights the turn
-    penalty). Sprint sweeps have their own item below.
-- [ ] **Train a sword version that may use sprint sweeps.** A sprint sweep is a charged hit with W still held after a
-  sprint hit: normal damage, less knockback, no sweep sound or area damage. It keeps an enemy who backs away (holds S)
-  in reach and counters deflections (hit, keep W, sweep, then a punish crit when they deflect, then fly out). Now `sweep_penalty` charges it like any other plain hit, so no model uses it.
-  Give it its own small penalty and keep the full one for real sweeps and weak hits. Only start once a version
-  deflects and combos well, so it doesn't unlearn letting go of W, and compare it with that version.
+- [ ] **Give sword-v1.3 a memory (`--lstm`)** (running since 2026-12-31, goal update 16,000). Without one it only sees the present
+  tick, so it can't notice habits (like always jumping or strafing one way) or count the hits of a combo. It starts as sword-v1.3 with an LSTM
+  added (`add_memory.py`, plays the same at first). A first try on sword-v1.2 was stopped after 260 updates, too early to tell.
+  Compare it with sword-v1.3 against the whole archive, and with itself when its memory is wiped every tick: only that shows whether it uses it.
+- [ ] **Improve on sword-v1.3** (released 2026-12-31: beats every older model, 11:0 live against one person, 56% of its live hits unanswered).
+  Use everything in the sword guide (the user's decision, 2026-12-31): "How to Actually Get Good at Minecraft PvP", Intel Edits,
+  https://www.youtube.com/watch?v=G_-FqCxdnAE. Free hits are near their limit, measured with specialists trained for them alone: 8-9% against
+  a model that hardly ever misses (84% of both sides' swings come within a tick of each other), 72% against one with human hands (v1.3: 68%, v1.2: 72%).
+  Still open: 4.1 button changes a second (`probe_human.py` allows 4), 0-0.4 sprint sweeps a minute (in fights that start right after a
+  sprint hit it holds W and hits in 29%, with more damage dealt), 88-90% against the fly-out, weak-hit and sweep styles.
+  In training since 2026-12-31: `--reward-free-hit-bonus`, own prices for sprint sweeps and weak hits, `--reward-chase-sweep-bonus`, looking away while
+  flying out, `--random-start-exchange`, and opponents that jump-reset, bait, wait, uppercut, hop, sweep and hit weakly.
+  To check on the finished model, and to train on purpose if it doesn't use them:
+  - [ ] **Win the way back in.** About 75% of the model's hits come right after the two were over 4.5 blocks apart, but
+    both run back in and hit at almost the same moment. The guide: be faster at contact (half a second of run-up), bait the swing, or delay the hit.
+  - [ ] **Sprint sweeps:** the starting model has none, because they cost as much as any plain hit. Used to chase somebody who
+    holds S, and against deflections (sprint hit, keep W, sweep, punish crit when they deflect, fly out).
+  - [ ] **Weak hits, only where the guide uses them:** one or two before the enemy leaves reach, to set up a free or double crit, or
+    right after a miss on an enemy who holds S. Not as spam in a normal trade.
+  - [ ] **Take hits while falling, give them to an enemy on the ground** (falling knockback doesn't lift, so the speed is back sooner).
+  - [ ] **Deflections** (also S-tap and reverse ones), **jump resets** (rarely), **punish and double crits, sprint crits** (W held),
+    **uppercuts, lunges, hops, delayed sprint hits** (the 2nd to 4th hit of a combo) and **strafing** to fine-tune the distance.
+  - [ ] **Turning around in mid-air during a fly-out** is free now, but at 0.2 rad per tick a half turn takes 16 ticks, longer than
+    most fly-outs. More needs a higher `max_look_delta`, so a model trained anew. `probe_human.py` must not count it as a spin.
+  - [ ] **Ping:** the more ping both have, the longer trades last, so run up from farther away. Compare the model by ping.
 - [ ] **Measure the newest sword model at 20, 50 and 90 ms ping live.** The sim has late
   attacks and knockback and pings of 5 to 90 ms, but live a model was only ever
   tested at about 0 ms.

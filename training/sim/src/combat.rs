@@ -230,6 +230,9 @@ pub fn apply_iframes(
     }
 }
 
+/// Moving away faster than this (blocks per tick) counts as backing off.
+const BACKING_OFF_SPEED: f32 = 0.05;
+
 /// Vanilla `Player.attack`: both special hits need a nearly-full swing, so
 /// a spam-clicked sprint hit is a plain weak hit with no extra knockback.
 /// A crit also needs to be falling, out of water and not sprinting.
@@ -452,9 +455,15 @@ pub(crate) fn swing(
         gliding: atk.gliding,
     };
     let hit_type = hit_type(&state, &weapon);
-    if matches!(target, Target::Player(_)) {
+    if let Target::Player(j) = target {
+        let strength = strength_scale(state.time_since_last_attack, weapon.recharge_seconds);
         ev[i].swept = hit_type == HitType::Sweep && !(weapon.is_mace && state.can_smash());
-        ev[i].swing_waste = 1.0 - strength_scale(state.time_since_last_attack, weapon.recharge_seconds);
+        ev[i].weak = strength <= cfg().combat.charged_hit_threshold;
+        ev[i].sprint_sweep = !ev[i].weak && atk.sprinting && atk.sprint_spent;
+        let (dx, dz) = (players[j].pos.x - state.pos.x, players[j].pos.z - state.pos.z);
+        let away = (players[j].vel.x * dx + players[j].vel.z * dz) / dx.hypot(dz).max(1e-3);
+        ev[i].chase_sweep = ev[i].sprint_sweep && away > BACKING_OFF_SPEED;
+        ev[i].swing_waste = 1.0 - strength;
     }
 
     let swing = Swing {
@@ -527,6 +536,8 @@ pub(crate) fn land(
         apply_knockback(s.state.pos, s.forward, s.weapon.knockback, &mut players[tj], result.hit_type, hurt.full);
         if hurt.full {
             ev[i].full_hit_on = Some(tj);
+            ev[i].charged_hit = strength_scale(s.state.time_since_last_attack, s.weapon.recharge_seconds)
+                > combat_cfg.charged_hit_threshold;
             ev[i].crit = result.hit_type == HitType::Critical;
             ev[i].sprint_hit = result.hit_type == HitType::SprintKnockback;
         }

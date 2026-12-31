@@ -356,7 +356,8 @@ def check_shaping(run: Runner) -> None:
         "--reward-draw-penalty", "2", "--reward-turn-penalty", "0.05",
         "--reward-turn-jerk-penalty", "0.02", "--reward-aim-error-penalty", "0.03",
         "--reward-swing-waste-penalty", "0.04", "--reward-fidget-penalty", "0.05",
-        "--reward-combo-bonus", "0.3", "--reward-crit-bonus", "0.2", "--reward-deflect-bonus", "0.25", "--reward-jump-penalty", "0.07",
+        "--reward-combo-bonus", "0.3", "--reward-crit-bonus", "0.2", "--reward-deflect-bonus", "0.25", "--reward-free-hit-bonus", "0.35",
+        "--reward-sprint-sweep-penalty", "0.01", "--reward-weak-hit-penalty", "0.08", "--reward-chase-sweep-bonus", "0.03", "--random-start-exchange", "0.45", "--reward-jump-penalty", "0.07",
         "--reward-strafe-bias-penalty", "0.06", "--attack-reach", "2.65", "--mirror-coef", "0.5",
         "--explore-chance", "0.01"])
     _require(_last_update_in_log(shp) == 4, f"shaping run stopped early: {_last_update_in_log(shp)}", shp)
@@ -365,6 +366,8 @@ def check_shaping(run: Runner) -> None:
              and '"turn_jerk_penalty":0.02' in shp and '"aim_error_penalty":0.03' in shp
              and '"swing_waste_penalty":0.04' in shp and '"fidget_penalty":0.05' in shp
              and '"combo_bonus":0.3' in shp and '"crit_bonus":0.2' in shp and '"deflect_bonus":0.25' in shp
+             and '"free_hit_bonus":0.35' in shp and '"sprint_sweep_penalty":0.01' in shp
+             and '"weak_hit_penalty":0.08' in shp and '"chase_sweep_bonus":0.03' in shp and '"random_start_exchange":0.45' in shp
              and '"jump_penalty":0.07' in shp
              and '"strafe_bias_penalty":0.06' in shp and '"attack_reach":2.65' in shp, "the sim did not receive the shaping reward config", shp)
     run.say("      ok: shaping flags reach the sim and train")

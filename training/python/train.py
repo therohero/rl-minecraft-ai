@@ -120,6 +120,11 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_win": ("reward", "win"),
     "reward_loss": ("reward", "loss"),
     "reward_sweep_penalty": ("reward", "sweep_penalty"),
+    "reward_sprint_sweep_penalty": ("reward", "sprint_sweep_penalty"),
+    "reward_chase_sweep_bonus": ("reward", "chase_sweep_bonus"),
+    "reward_weak_hit_penalty": ("reward", "weak_hit_penalty"),
+    "reward_free_hit_bonus": ("reward", "free_hit_bonus"),
+    "random_start_exchange": (None, "random_start_exchange"),
     "reward_friendly_fire_penalty": ("reward", "friendly_fire_penalty"),
     "reward_approach_per_block": ("reward", "approach_per_block"),
     "reward_aim_bonus": ("reward", "aim_bonus"),
@@ -608,6 +613,40 @@ def main():
     sim.add_argument("--reward-win", type=float, default=None)
     sim.add_argument("--reward-loss", type=float, default=None)
     sim.add_argument("--reward-sweep-penalty", type=float, default=None)
+    sim.add_argument(
+        "--reward-sprint-sweep-penalty",
+        type=float,
+        default=None,
+        help="what a sprint sweep (charged hit with W still held after a sprint hit) costs instead of "
+        "--reward-sweep-penalty (sim default: the same).",
+    )
+    sim.add_argument(
+        "--reward-chase-sweep-bonus",
+        type=float,
+        default=None,
+        help="(sim default 0 = off) extra reward for a sprint sweep on an enemy who is moving away: it pushes "
+        "less than a sprint hit, so they stay in reach.",
+    )
+    sim.add_argument(
+        "--reward-weak-hit-penalty",
+        type=float,
+        default=None,
+        help="what a hit before the weapon recharged costs instead of --reward-sweep-penalty (sim default: the same).",
+    )
+    sim.add_argument(
+        "--reward-free-hit-bonus",
+        type=float,
+        default=None,
+        help="(sim default 0 = off) extra reward for a charged hit with no hit taken within 8 ticks before or "
+        "after it; the victim loses the same, so trading blows earns nothing.",
+    )
+    sim.add_argument(
+        "--random-start-exchange",
+        type=float,
+        default=None,
+        help="chance (0..1) that a match starts in the middle of a fight: close together, running in, flying "
+        "back or falling, with any attack charge (sim default 0).",
+    )
     sim.add_argument(
         "--reward-friendly-fire-penalty",
         type=float,

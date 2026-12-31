@@ -48,6 +48,9 @@ pub struct Arena {
     strafe_avg: Vec<f32>,
     /// Melee hits each slot has landed in a row without being hit back.
     combo: Vec<u32>,
+    /// Each slot's hit that may still turn out free, for `free_hit_bonus`: whom it
+    /// hit, and for how many more ticks an answer spoils it.
+    unanswered: Vec<Option<(usize, u32)>>,
     /// Each slot's deflection in progress, for `deflect_bonus`.
     deflection: Vec<Deflection>,
 }
@@ -63,6 +66,9 @@ enum LateUse {
 
 /// The combo bonus stops growing after this many hits in a row.
 pub(crate) const MAX_COMBO_STEPS: u32 = 3;
+
+/// A hit is free if the attacker takes none within this many ticks before or after it.
+pub(crate) const FREE_HIT_TICKS: u32 = 8;
 
 /// A sprint hit counts as a deflection up to this many ticks after being hit.
 pub(crate) const DEFLECT_TICKS: u32 = 12;
@@ -109,6 +115,12 @@ pub(crate) struct StepEvents {
     pub damage_taken: f32,
     pub friendly_damage: f32,
     pub swept: bool,
+    /// `swept`, because the weapon hadn't recharged.
+    pub weak: bool,
+    /// `swept` with W still held after a sprint hit.
+    pub sprint_sweep: bool,
+    /// A `sprint_sweep` on somebody who is moving away.
+    pub chase_sweep: bool,
     pub won: bool,
     pub lost: bool,
     pub done: bool,
@@ -132,12 +144,16 @@ pub(crate) struct StepEvents {
     pub jumped: bool,
     /// Slot this player's melee swing hit for full damage (a new hurt window).
     pub full_hit_on: Option<usize>,
+    /// That hit was made with a recharged weapon.
+    pub charged_hit: bool,
     /// Landed a critical hit that opened a new hurt window.
     pub crit: bool,
     /// Landed a sprint hit that opened a new hurt window.
     pub sprint_hit: bool,
     /// Combo steps scored (positive) or suffered (negative) this tick.
     pub combo: f32,
+    /// A free hit confirmed (1) or suffered (-1) this tick, see [`FREE_HIT_TICKS`].
+    pub free_hit: f32,
     /// Share of a deflection scored (positive) or suffered (negative) this tick.
     pub deflected: f32,
 }
@@ -153,8 +169,8 @@ impl StepEvents {
         let mut reward = self.damage_dealt * r.per_hp_dealt - self.damage_taken * r.per_hp_taken;
         reward -= self.friendly_damage * r.friendly_fire_penalty;
         reward += self.shaping;
-        reward += self.combo * r.combo_bonus + self.deflected * r.deflect_bonus;
-        reward += self.crit as u8 as f32 * r.crit_bonus;
+        reward += self.combo * r.combo_bonus + self.deflected * r.deflect_bonus + self.free_hit * r.free_hit_bonus;
+        reward += self.crit as u8 as f32 * r.crit_bonus + self.chase_sweep as u8 as f32 * r.chase_sweep_bonus;
         reward -= self.turn * r.turn_penalty
             + self.turn_jerk * r.turn_jerk_penalty
             + self.aim_error * r.aim_error_penalty
@@ -163,7 +179,12 @@ impl StepEvents {
             + self.strafe_bias * r.strafe_bias_penalty
             + self.jumped as u8 as f32 * r.jump_penalty;
         if self.swept {
-            reward -= r.sweep_penalty;
+            reward -= match (self.weak, self.sprint_sweep) {
+                (true, _) => r.weak_hit_penalty,
+                (_, true) => r.sprint_sweep_penalty,
+                _ => None,
+            }
+            .unwrap_or(r.sweep_penalty);
         }
         if self.won {
             reward += r.win;
@@ -198,6 +219,44 @@ fn roll_ping(rng: &mut StdRng) -> f32 {
 fn random_view(p: &mut Player, rng: &mut StdRng) {
     p.yaw = rng.gen_range(-std::f32::consts::PI..std::f32::consts::PI);
     p.pitch = rng.gen_range(-1.4..1.4);
+}
+
+/// Put a player who faces the enemy into some moment of a fight: running in, flying
+/// back from a hit, falling from a jump, or standing.
+fn put_mid_fight(p: &mut Player, rng: &mut StdRng) {
+    let (sin, cos) = p.yaw.sin_cos();
+    let moment = rng.gen_range(0..4);
+    // Blocks per tick toward the enemy and up, and blocks above the ground.
+    let (toward, up, height) = match moment {
+        0 => (rng.gen_range(0.1..0.28), 0.0, 0.0),
+        1 => (rng.gen_range(-0.45..-0.2), rng.gen_range(-0.3..0.36), rng.gen_range(0.1..0.8)),
+        2 => (rng.gen_range(0.15..0.33), rng.gen_range(-0.35..0.0), rng.gen_range(0.2..1.2)),
+        _ => (0.0, 0.0, 0.0),
+    };
+    p.vel = Vec3::new(-sin * toward, up, cos * toward);
+    p.pos.y += height;
+    p.on_ground = height == 0.0;
+    p.fall_distance = if up < 0.0 { 0.1 } else { 0.0 };
+    p.sprinting = toward > 0.0;
+    p.time_since_last_attack = rng.gen_range(0.0..1.0);
+    p.hp = rng.gen_range(0.4..=1.0) * combat::MAX_HP;
+}
+
+/// Share of the mid-fight starts that are a chase, see [`put_in_chase`].
+const CHASE_START_SHARE: f32 = 0.35;
+
+/// Put a player who faces the enemy a moment after a sprint hit: the one who landed it
+/// (`chaser`) still runs with W held, the other one backs off. A policy that always lets
+/// go of W after a hit never gets here by itself, so it can't learn a sprint sweep.
+fn put_in_chase(p: &mut Player, chaser: bool, rng: &mut StdRng) {
+    let (sin, cos) = p.yaw.sin_cos();
+    let toward = if chaser { rng.gen_range(0.12..0.22) } else { rng.gen_range(-0.25..-0.1) };
+    p.vel = Vec3::new(-sin * toward, 0.0, cos * toward);
+    p.sprinting = chaser;
+    p.sprint_spent = chaser;
+    // Seconds since the last swing; a sword needs 0.625.
+    p.time_since_last_attack = rng.gen_range(0.3..0.6);
+    p.hp = rng.gen_range(0.4..=1.0) * combat::MAX_HP;
 }
 
 /// A spot right below a block step on the way to `target`, where walking straight on
@@ -289,6 +348,7 @@ impl Arena {
             prev_buttons: vec![[0; 5]; 2 * team_size],
             strafe_avg: vec![0.0; 2 * team_size],
             combo: vec![0; 2 * team_size],
+            unanswered: vec![None; 2 * team_size],
             deflection: vec![Deflection::NONE; 2 * team_size],
         };
         arena.randomize_spawns();
@@ -359,7 +419,17 @@ impl Arena {
         let k = self.team_size as f32;
         let max_r = cfg().arena_radius * 0.9;
         let l = loadout(cfg().kit);
-        let blocked = (self.rng.gen::<f32>() < cfg().random_start_blocked)
+        let chance = cfg().random_start_exchange;
+        let mid_fight = chance > 0.0 && self.rng.gen::<f32>() < chance;
+        if mid_fight {
+            dist = self.rng.gen_range(0.6..2.5);
+        }
+        // The team that just landed a sprint hit and still holds W, if any.
+        let chasing = (mid_fight && self.rng.gen::<f32>() < CHASE_START_SHARE).then(|| self.rng.gen_range(0u8..2));
+        if chasing.is_some() {
+            dist = self.rng.gen_range(1.2..1.7);
+        }
+        let blocked = (!mid_fight && self.rng.gen::<f32>() < cfg().random_start_blocked)
             .then(|| self.rng.gen_range(0..self.players.len()));
 
         for team in 0u8..2 {
@@ -381,7 +451,12 @@ impl Arena {
                 }
                 let yaw = yaw_towards(Vec3::new(pos.x, 0.0, pos.z), enemy_centroid);
                 self.players[idx].respawn(pos, yaw, &l);
-                if self.rng.gen::<f32>() < cfg().random_start_view {
+                if mid_fight {
+                    match chasing {
+                        Some(chaser) => put_in_chase(&mut self.players[idx], chaser == team, &mut self.rng),
+                        None => put_mid_fight(&mut self.players[idx], &mut self.rng),
+                    }
+                } else if self.rng.gen::<f32>() < cfg().random_start_view {
                     random_view(&mut self.players[idx], &mut self.rng);
                 }
                 // A real connection's latency is roughly stable over a match,
@@ -397,6 +472,7 @@ impl Arena {
         self.prev_buttons.fill([0; 5]);
         self.strafe_avg.fill(0.0);
         self.combo.fill(0);
+        self.unanswered.fill(None);
         self.deflection.fill(Deflection::NONE);
     }
 
@@ -444,7 +520,7 @@ impl Arena {
             player::apply_look_and_hotbar(&mut self.players[i], &eff[i]);
             let turn = (self.players[i].yaw - yaw, self.players[i].pitch - pitch);
             let prev = std::mem::replace(&mut self.prev_turn[i], turn);
-            ev[i].turn = turn.0.abs() + turn.1.abs();
+            ev[i].turn = if self.flying_out(i) { 0.0 } else { turn.0.abs() + turn.1.abs() };
             let now = buttons(&actions[i]);
             ev[i].fidget = fidget(std::mem::replace(&mut self.prev_buttons[i], now), now);
             self.strafe_avg[i] += (now[3] as f32 - self.strafe_avg[i]) * STRAFE_AVG_RATE;
@@ -510,6 +586,7 @@ impl Arena {
         }
         self.land_uses(&mut ev);
 
+        self.score_free_hits(&mut ev);
         self.score_combos(&mut ev);
 
         let blasts = projectile::step_all(
@@ -546,7 +623,7 @@ impl Arena {
 
         if cfg_.reward.aim_error_penalty != 0.0 {
             for i in 0..n {
-                if self.players[i].alive() {
+                if self.players[i].alive() && !self.flying_out(i) {
                     ev[i].aim_error = self.nearest_enemy(i).map_or(0.0, |e| aim_error(&self.players[i], e));
                 }
             }
@@ -713,6 +790,41 @@ impl Arena {
         }
         self.late_uses.push((half_trip_ticks(p.delay_ms), i, LateUse::Detonate(cell)));
         true
+    }
+
+    /// Score the hits that stayed unanswered. Runs before [`Self::score_combos`], which
+    /// counts this tick's hits into `deflection.since_hit`.
+    fn score_free_hits(&mut self, ev: &mut [StepEvents]) {
+        for i in 0..ev.len() {
+            if let Some((v, ticks)) = self.unanswered[i].take() {
+                if ticks > 1 {
+                    self.unanswered[i] = Some((v, ticks - 1));
+                } else if !ev.iter().any(|e| e.full_hit_on == Some(i)) {
+                    ev[i].free_hit += 1.0;
+                    ev[v].free_hit -= 1.0;
+                }
+            }
+            let enemy = ev[i].full_hit_on.filter(|&v| self.players[v].team != self.players[i].team);
+            if let (Some(v), true) = (enemy, ev[i].charged_hit && self.deflection[i].since_hit >= FREE_HIT_TICKS) {
+                self.unanswered[i] = Some((v, FREE_HIT_TICKS));
+            }
+        }
+        for e in ev.iter() {
+            if let Some(v) = e.full_hit_on {
+                self.unanswered[v] = None;
+            }
+        }
+    }
+
+    /// Whether slot `i` is on its way out of a trade: in the air, out of the enemy's
+    /// reach and flying away from it. A player may look where they are going then.
+    fn flying_out(&self, i: usize) -> bool {
+        let p = &self.players[i];
+        !p.on_ground
+            && self.nearest_enemy(i).is_some_and(|e| {
+                let (dx, dz) = (e.pos.x - p.pos.x, e.pos.z - p.pos.z);
+                dx.hypot(dz) > cfg().combat.attack_reach && p.vel.x * dx + p.vel.z * dz < 0.0
+            })
     }
 
     /// Update every slot's hits-in-a-row from this tick's full melee hits and
@@ -1013,6 +1125,7 @@ mod tests {
             prev_buttons: vec![[0; 5]; 2],
             strafe_avg: vec![0.0; 2],
             combo: vec![0; 2],
+            unanswered: vec![None; 2],
             deflection: vec![Deflection::NONE; 2],
         }
     }
@@ -2025,6 +2138,137 @@ mod tests {
         assert_eq!(tick(hit), (0.0, 0.0), "a trade ends the combo");
         let r = crate::config::RewardConfig { combo_bonus: 0.5, ..Default::default() };
         assert_eq!(StepEvents { combo: 2.0, ..Default::default() }.reward_with(&r), 1.0);
+    }
+
+    #[test]
+    fn a_free_hit_pays_only_without_a_hit_back() {
+        // Player 0 hits on tick 20, player 1 on `answer`: what the match paid player 0.
+        let play = |answer: Option<u32>, charged: bool| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            (0..60).fold(0.0, |sum, t| {
+                let mut ev = [StepEvents::default(); 2];
+                if t == 20 {
+                    ev[0] = StepEvents { full_hit_on: Some(1), charged_hit: charged, ..Default::default() };
+                }
+                if Some(t) == answer {
+                    ev[1] = StepEvents { full_hit_on: Some(0), ..Default::default() };
+                }
+                a.score_free_hits(&mut ev);
+                a.score_combos(&mut ev);
+                assert_eq!(ev[0].free_hit, -ev[1].free_hit);
+                sum + ev[0].free_hit
+            })
+        };
+        assert_eq!(play(None, true), 1.0);
+        assert_eq!(play(None, false), 0.0, "a weak hit isn't one");
+        for answer in [12, 16, 20, 24, 28] {
+            assert_eq!(play(Some(answer), true), 0.0, "traded with the hit on tick {answer}");
+        }
+        for answer in [11, 29] {
+            assert_eq!(play(Some(answer), true), 1.0, "the hit on tick {answer} is another exchange");
+        }
+        let r = crate::config::RewardConfig { free_hit_bonus: 0.5, ..Default::default() };
+        assert_eq!(StepEvents { free_hit: 1.0, ..Default::default() }.reward_with(&r), 0.5);
+    }
+
+    #[test]
+    fn sprint_sweeps_and_weak_hits_have_their_own_price() {
+        let hit = |charge: f32, spent: bool| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[0].time_since_last_attack = charge;
+            a.players[0].sprinting = spent;
+            a.players[0].sprint_spent = spent;
+            let run = Action { move_z: 1.0, sprint: spent, attack: true, ..Action::NOOP };
+            let mut ev = [StepEvents::default(); 2];
+            a.click(0, &run, &mut ev);
+            assert!(ev[0].swept);
+            (ev[0].weak, ev[0].sprint_sweep)
+        };
+        assert_eq!(hit(FULLY_CHARGED, true), (false, true));
+        assert_eq!(hit(FULLY_CHARGED, false), (false, false));
+        assert_eq!(hit(0.1, true), (true, false));
+
+        let price = |weak, sprint_sweep, r: &crate::config::RewardConfig| {
+            -StepEvents { swept: true, weak, sprint_sweep, ..Default::default() }.reward_with(r)
+        };
+        let mut r = crate::config::RewardConfig { sweep_penalty: 0.5, ..Default::default() };
+        assert_eq!([price(true, false, &r), price(false, true, &r), price(false, false, &r)], [0.5; 3]);
+        (r.sprint_sweep_penalty, r.weak_hit_penalty) = (Some(0.0), Some(0.25));
+        assert_eq!([price(true, false, &r), price(false, true, &r), price(false, false, &r)], [0.25, 0.0, 0.5]);
+    }
+
+    #[test]
+    fn a_chase_sweep_needs_an_enemy_who_backs_off() {
+        let hit = |away: f32, spent: bool| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[1].vel.z = away * (a.players[1].pos.z - a.players[0].pos.z).signum();
+            a.players[0].time_since_last_attack = FULLY_CHARGED;
+            (a.players[0].sprinting, a.players[0].sprint_spent) = (true, spent);
+            let mut ev = [StepEvents::default(); 2];
+            a.click(0, &Action { move_z: 1.0, sprint: true, attack: true, ..Action::NOOP }, &mut ev);
+            ev[0].chase_sweep
+        };
+        assert!(hit(0.1, true));
+        assert!(!hit(-0.1, true), "running in");
+        assert!(!hit(0.0, true), "standing");
+        assert!(!hit(0.1, false), "a sprint hit");
+        let r = crate::config::RewardConfig { chase_sweep_bonus: 0.5, ..Default::default() };
+        assert_eq!(StepEvents { chase_sweep: true, ..Default::default() }.reward_with(&r), 0.5);
+    }
+
+    #[test]
+    fn holding_w_in_a_chase_gives_a_sprint_sweep() {
+        let mut rng = StdRng::seed_from_u64(4);
+        let mut sweeps = 0;
+        for _ in 0..50 {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[1].pos.z = a.players[0].pos.z + 2.4 * (a.players[1].pos.z - a.players[0].pos.z).signum();
+            put_in_chase(&mut a.players[0], true, &mut rng);
+            put_in_chase(&mut a.players[1], false, &mut rng);
+            let run = Action { move_z: 1.0, sprint: true, ..Action::NOOP };
+            let back = Action { move_z: -1.0, ..Action::NOOP };
+            for _ in 0..12 {
+                let ready = a.players[0].time_since_last_attack > 0.6;
+                let mut ev = [StepEvents::default(); 2];
+                if ready {
+                    a.click(0, &Action { attack: true, ..run }, &mut ev);
+                    sweeps += ev[0].chase_sweep as u32;
+                    break;
+                }
+                a.step(&[run, back]);
+            }
+        }
+        assert!(sweeps > 40, "only {sweeps} of 50");
+    }
+
+    #[test]
+    fn a_fly_out_may_look_away() {
+        let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+        let toward = a.players[1].pos.z - a.players[0].pos.z;
+        a.players[0].pos.z -= 4.0 * toward.signum();
+        a.players[0].vel.z = -0.3 * toward.signum();
+        assert!(!a.flying_out(0), "on the ground");
+        a.players[0].on_ground = false;
+        assert!(a.flying_out(0));
+        a.players[0].vel.z *= -1.0;
+        assert!(!a.flying_out(0), "flying in");
+    }
+
+    #[test]
+    fn mid_fight_starts_differ_and_face_the_enemy() {
+        let mut rng = StdRng::seed_from_u64(3);
+        let (mut air, mut running) = (0, 0);
+        for _ in 0..200 {
+            let mut p = duel(combat::MAX_HP, combat::MAX_HP).players.swap_remove(0);
+            let (yaw, ground) = (p.yaw, p.pos.y);
+            put_mid_fight(&mut p, &mut rng);
+            assert_eq!(p.yaw, yaw);
+            assert_eq!(p.on_ground, p.pos.y == ground);
+            assert!((0.4 * combat::MAX_HP..=combat::MAX_HP).contains(&p.hp));
+            air += !p.on_ground as u32;
+            running += p.sprinting as u32;
+        }
+        assert!((60..140).contains(&air) && (60..140).contains(&running), "{air} {running}");
     }
 
     #[test]
