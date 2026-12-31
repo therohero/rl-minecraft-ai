@@ -29,15 +29,13 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   (idle 100%, crit 99.8%, select 99.9%, punish 94.7%, combo 98.6%, basic 98.9%), beats sword-v1 96% of the time and
   turns around live in 10 of 10 tries. Open: does its jumping (27 a minute) look natural, and 2-3% of its hits
   are still neither sprint hits nor crits (the user wants none; sword-v1 had 40%).
-- [ ] **Train and release sword-v1.2.** Update 12400 wins 54-58% against the three exploiters that jump and crit all
-  the time (sword-v1.1: 35-41%) and 98% against punish, but in live fights it doesn't combo: most of its hits are
-  crits, and it answers 11% of the hits it takes with a sprint hit (a deflection), sword-v1.1 16%. Training on from it for combos
-  or against jumping lost to those exploiters again. `--reward-deflect-bonus` (0.3 and 0.5, from
-  sword-v1.1) failed: the policy took hits to collect it and won 48% against punish. Also keep the jump penalty at 0.06
-  or less, 0.12 alone costs as much strength. All of these runs also had `--reward-approach-per-block 0.1`, which charged
-  0.14 for the distance after a sprint hit (the hit itself earned 0.01, a crit cost half as much). Now training from
-  sword-v1.1 without it, with half the strafe penalty and pings up to 90 ms.
-  It should win against every exploiter and 96% against punish, never sweep, and combo live.
+- [ ] **Train and release sword-v1.2.** The run from sword-v1.1 without `--reward-approach-per-block`, with half the
+  strafe penalty and pings up to 90 ms, reaches the goals in the sim at update 12000: 63% against the three
+  exploiters that jump and crit all the time, 96.4% against punish, no real sweeps, 84% of its hits are sprint hits
+  and 23% follow another (update 12400 of the run before it hit mostly crits and didn't combo live). It still loses to
+  that 12400 (24%). Now: train on, let the user judge live whether it combos, then release.
+  Learned: the approach reward charged 0.14 for the distance after a sprint hit (the hit itself earned 0.01), so
+  every policy trained with it preferred crits; `--reward-deflect-bonus` gets farmed; a jump penalty of 0.12 costs strength.
 - [ ] **Train a sword version that may use sprint sweeps.** A sprint sweep is a charged hit with W still held after a
   sprint hit: normal damage, less knockback, no sweep sound or area damage. It keeps an enemy who backs away (holds S)
   in reach and counters deflections. Now `sweep_penalty` charges it like any other plain hit, so no model uses it.
