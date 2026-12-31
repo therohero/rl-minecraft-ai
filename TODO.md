@@ -34,6 +34,11 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   crits, and it answers only 4% of the hits it takes with a sprint hit (a deflection). Training on from it for combos
   or against jumping lost to those exploiters again. Now training from sword-v1.1 with `--reward-deflect-bonus`.
   It should win against every exploiter and 96% against punish, never sweep, and combo live.
+- [ ] **Train a sword version that may use sprint sweeps.** A sprint sweep is a charged hit with W still held after a
+  sprint hit: normal damage, less knockback, no sweep sound or area damage. It keeps an enemy who backs away (holds S)
+  in reach and counters deflections. Now `sweep_penalty` charges it like any other plain hit, so no model uses it.
+  Give it its own small penalty and keep the full one for real sweeps and weak hits. Only start once a version
+  deflects and combos well, so it doesn't unlearn letting go of W, and compare it with that version.
 - [ ] **Measure sword-v1.1 at 50, 100 and 200 ms ping live.** The sim now has late
   attacks and knockback, pings up to 200 ms and lag spikes, but live it was only ever
   tested at about 0 ms.
