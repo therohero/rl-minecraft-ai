@@ -173,6 +173,7 @@
     "jump_penalty": 0.0,
     "strafe_bias_penalty": 0.0,
     "combo_bonus": 0.0,
-    "crit_bonus": 0.0
+    "crit_bonus": 0.0,
+    "deflect_bonus": 0.0
   }
 }

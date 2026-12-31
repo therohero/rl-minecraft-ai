@@ -120,6 +120,8 @@ pub struct Player {
     pub sneaking: bool,
     /// `jump` held this tick - `integrate` reads it for swim-up.
     jump_held: bool,
+    /// Knockback arrived this tick while on the ground: a jump now is a jump reset.
+    pub(crate) knocked: bool,
     pub shield_time: f32,
     pub shield_disabled_time: f32,
     pub hurt_time_left: f32,
@@ -236,6 +238,7 @@ impl Player {
             sprint_spent: false,
             sneaking: false,
             jump_held: false,
+            knocked: false,
             shield_time: 0.0,
             shield_disabled_time: 0.0,
             hurt_time_left: 0.0,
@@ -316,6 +319,7 @@ impl Player {
         self.sprint_spent = false;
         self.sneaking = false;
         self.jump_held = false;
+        self.knocked = false;
         self.food = MAX_FOOD;
         self.saturation = START_SATURATION;
         self.exhaustion = 0.0;
@@ -1365,9 +1369,13 @@ impl Player {
     /// One tick of the way for knockback; what arrives replaces the velocity.
     pub(crate) fn receive_knockback(&mut self) {
         let vel = &mut self.vel;
+        let knocked = &mut self.knocked;
+        *knocked = false;
+        let on_ground = self.on_ground;
         self.incoming_knockback.retain_mut(|(ticks_left, new_vel)| {
             if *ticks_left == 0 {
                 *vel = *new_vel;
+                *knocked = on_ground;
                 return false;
             }
             *ticks_left -= 1;

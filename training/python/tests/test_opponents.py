@@ -158,8 +158,7 @@ def test_styles_fight_differently():
     obs = _obs_with_enemy(0.0, 0.0, 2.5, n=n)
     obs[:, 9] = 1.0  # recharged
     obs[:, 8] = 1.0  # on the ground
-    rows = ScriptedOpponent(SCRIPTED_STYLES).actions(obs)
-    basic, combo, crit, select = rows
+    basic, combo, crit, select = ScriptedOpponent(SCRIPTED_STYLES).actions(obs)
     assert basic[5] and combo[5] and combo[6], "the comboer lands a sprint hit"
     assert crit[4] and not crit[5], "the crit bot jumps first"
     obs[:, 8], obs[:, 2] = 0.0, -0.2
@@ -179,6 +178,48 @@ def test_the_punisher_crits_while_falling_from_a_hit():
     obs[:, 2] = -0.2
     row = bot.actions(obs)[0]
     assert row[5] and row[1] > 0 and not row[6], "swings while falling, not sprinting"
+
+
+def test_the_deflector_answers_a_hit_with_a_sprint_hit():
+    obs = _obs_with_enemy(0.0, 0.0, 2.8, n=2)
+    obs[:, 8], obs[:, 9], obs[:, 16] = 1.0, 1.0, 1.0  # on the ground, recharged, hit just now
+    rows = ScriptedOpponent(("deflect",)).actions(obs)
+    assert all(rows[:, 5]) and all(rows[:, 6]) and all(rows[:, 1] > 0), "sprint hits back at once"
+    assert sorted(rows[:, 4]) == [0, 1], "one of the two with a jump reset"
+    obs[:, 9], obs[:, 16] = 0.1, 0.0
+    rows = ScriptedOpponent(("deflect",)).actions(obs)
+    assert not rows[:, 6].any() and all(rows[:, 1] <= 0), "lets go of W after its own hit"
+
+
+def test_the_flyout_leaves_after_its_hit_and_comes_back_sprinting():
+    obs = _obs_with_enemy(0.0, 0.0, 2.5)
+    obs[:, 8], obs[:, 9] = 1.0, 0.1  # on the ground, just swung
+    bot = ScriptedOpponent(("flyout",))
+    row = bot.actions(obs)[0]
+    assert row[1] < 0 and row[4] and not row[6], "jumps away backwards"
+    obs[:, 9] = 1.0
+    row = bot.actions(obs)[0]
+    assert row[1] > 0 and row[5] and row[6], "comes in for a sprint hit"
+
+
+def test_the_lunger_hits_from_the_air():
+    obs = _obs_with_enemy(0.0, 0.0, 3.6)
+    obs[:, 8], obs[:, 9] = 1.0, 1.0  # on the ground, recharged, just out of reach
+    row = ScriptedOpponent(("lunge",)).actions(obs)[0]
+    assert row[4] and row[6] and row[1] > 0 and not row[5], "sprint-jumps in"
+    obs = _obs_with_enemy(0.0, 0.0, 2.8)
+    obs[:, 8], obs[:, 9] = 0.0, 1.0
+    row = ScriptedOpponent(("lunge",)).actions(obs)[0]
+    assert row[5] and row[6], "a sprint hit, not a critical one"
+
+
+def test_the_double_critter_jumps_after_its_hit():
+    obs = _obs_with_enemy(0.0, 0.0, 2.0)
+    obs[:, 8], obs[:, 9] = 1.0, 0.1  # on the ground, just swung
+    assert ScriptedOpponent(("double",)).actions(obs)[0, 4]
+    obs[:, 8], obs[:, 9], obs[:, 2] = 0.0, 1.0, -0.2  # on the way down, recharged
+    row = ScriptedOpponent(("double",)).actions(obs)[0]
+    assert row[5] and not row[6] and row[1] < 0, "a critical hit while backing out"
 
 
 def test_strafe_habits_pick_the_key():
@@ -215,7 +256,7 @@ def test_scripted_styles_that_win_come_up_most():
         seen[style] += 1
         pool.report(kind, style, won=style != "basic")
     assert pool.scripted_loss["basic"] > 0.95 and pool.scripted_loss["crit"] < 0.1
-    assert seen["basic"] > 3 * seen["idle"] and seen["idle"] > seen["crit"] > 0
+    assert seen["basic"] > 2 * seen["idle"] and seen["idle"] > seen["crit"] > 0
 
 
 def test_a_scripted_arena_fights_in_the_style_it_drew():

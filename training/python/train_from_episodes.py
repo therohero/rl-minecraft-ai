@@ -94,7 +94,8 @@ def _human_penalty(prev2: dict | None, prev: dict, cur: dict, e0, present: bool)
     StepEvents::reward_with`), rebuilt from consecutive logged look angles.
     `swing_waste_penalty` has no mirror (the log doesn't say whether a swing
     connected), and neither do `fidget_penalty`,
-    `jump_penalty`, `strafe_bias_penalty`, `combo_bonus` and `crit_bonus`."""
+    `jump_penalty`, `strafe_bias_penalty`, `combo_bonus`, `crit_bonus` and
+    `deflect_bonus`."""
     if not (ARGS.turn_penalty or ARGS.turn_jerk_penalty or ARGS.aim_error_penalty):
         return 0.0
 

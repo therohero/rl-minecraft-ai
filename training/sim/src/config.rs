@@ -638,7 +638,8 @@ pub struct RewardConfig {
     /// direction change, plus a quarter of it per tick each of the three is held.
     pub fidget_penalty: f32,
     /// Subtracted per jump off the ground, so a jump has to pay for itself (a
-    /// critical hit, a gap closed) instead of being a habit. Climbing a step is free.
+    /// critical hit, a gap closed) instead of being a habit. Climbing a step is free, and
+    /// so is a jump reset (jumping as knockback arrives, which cancels most of it).
     pub jump_penalty: f32,
     /// Human-likeness (default 0 = off): per-tick penalty times how one-sided
     /// the last few seconds of strafing were (0 = balanced or none, 1 = only one
@@ -650,6 +651,10 @@ pub struct RewardConfig {
     pub combo_bonus: f32,
     /// Extra reward per critical hit that did its full damage (default 0 = off).
     pub crit_bonus: f32,
+    /// Extra reward for a deflection that works: a sprint hit right after being hit
+    /// (within [`crate::arena::DEFLECT_TICKS`]), followed by another hit before the
+    /// enemy hits back. Costs the enemy the same.
+    pub deflect_bonus: f32,
 }
 
 impl Default for RewardConfig {
@@ -673,6 +678,7 @@ impl Default for RewardConfig {
             strafe_bias_penalty: 0.0,
             combo_bonus: 0.0,
             crit_bonus: 0.0,
+            deflect_bonus: 0.0,
         }
     }
 }

@@ -48,6 +48,8 @@ pub struct Arena {
     strafe_avg: Vec<f32>,
     /// Melee hits each slot has landed in a row without being hit back.
     combo: Vec<u32>,
+    /// Each slot's deflection in progress, for `deflect_bonus`.
+    deflection: Vec<Deflection>,
 }
 
 /// A use whose result only the server decides.
@@ -61,6 +63,23 @@ enum LateUse {
 
 /// The combo bonus stops growing after this many hits in a row.
 pub(crate) const MAX_COMBO_STEPS: u32 = 3;
+
+/// A sprint hit counts as a deflection up to this many ticks after being hit.
+pub(crate) const DEFLECT_TICKS: u32 = 12;
+/// The hit that follows a deflection must land within this many ticks of being hit.
+const DEFLECT_FOLLOW_TICKS: u32 = 40;
+
+#[derive(Clone, Copy, Debug)]
+struct Deflection {
+    /// Ticks since the last full melee hit taken.
+    since_hit: u32,
+    /// Answered it with a sprint hit, and wasn't hit since.
+    landed: bool,
+}
+
+impl Deflection {
+    const NONE: Self = Self { since_hit: u32::MAX, landed: false };
+}
 
 /// How fast the average strafe key follows the current one, per tick (~2 s).
 const STRAFE_AVG_RATE: f32 = 1.0 / 40.0;
@@ -113,8 +132,12 @@ pub(crate) struct StepEvents {
     pub full_hit_on: Option<usize>,
     /// Landed a critical hit that opened a new hurt window.
     pub crit: bool,
+    /// Landed a sprint hit that opened a new hurt window.
+    pub sprint_hit: bool,
     /// Combo steps scored (positive) or suffered (negative) this tick.
     pub combo: f32,
+    /// Deflections followed up (positive) or suffered (negative) this tick.
+    pub deflected: f32,
 }
 
 impl StepEvents {
@@ -128,7 +151,7 @@ impl StepEvents {
         let mut reward = self.damage_dealt * r.per_hp_dealt - self.damage_taken * r.per_hp_taken;
         reward -= self.friendly_damage * r.friendly_fire_penalty;
         reward += self.shaping;
-        reward += self.combo * r.combo_bonus;
+        reward += self.combo * r.combo_bonus + self.deflected * r.deflect_bonus;
         reward += self.crit as u8 as f32 * r.crit_bonus;
         reward -= self.turn * r.turn_penalty
             + self.turn_jerk * r.turn_jerk_penalty
@@ -265,6 +288,7 @@ impl Arena {
             prev_buttons: vec![[0; 5]; 2 * team_size],
             strafe_avg: vec![0.0; 2 * team_size],
             combo: vec![0; 2 * team_size],
+            deflection: vec![Deflection::NONE; 2 * team_size],
         };
         arena.randomize_spawns();
         arena
@@ -372,6 +396,7 @@ impl Arena {
         self.prev_buttons.fill([0; 5]);
         self.strafe_avg.fill(0.0);
         self.combo.fill(0);
+        self.deflection.fill(Deflection::NONE);
     }
 
     #[allow(clippy::needless_range_loop)]
@@ -439,7 +464,7 @@ impl Arena {
                 action.use_item = false;
             }
             player::apply_use_and_movement(&mut self.players[i], &action);
-            ev[i].jumped = grounded && !climbing && !self.players[i].on_ground;
+            ev[i].jumped = grounded && !climbing && !self.players[i].knocked && !self.players[i].on_ground;
 
             if let Some(shot) = self.players[i].pending_shot.take() {
                 projectile::spawn(&mut self.projectiles, &mut self.players[i], i, shot, &mut self.rng);
@@ -686,7 +711,7 @@ impl Arena {
     }
 
     /// Update every slot's hits-in-a-row from this tick's full melee hits and
-    /// score the steps. A trade (both hit on the same tick) ends both combos.
+    /// score the steps, and the deflections. A trade (both hit on the same tick) ends both combos.
     fn score_combos(&mut self, ev: &mut [StepEvents]) {
         let mut hit = vec![false; ev.len()];
         for e in ev.iter() {
@@ -700,12 +725,23 @@ impl Arena {
                 let steps = self.combo[i].min(MAX_COMBO_STEPS) as f32;
                 ev[i].combo += steps;
                 ev[v].combo -= steps;
+
+                let d = &mut self.deflection[i];
+                if d.landed && d.since_hit < DEFLECT_FOLLOW_TICKS {
+                    ev[i].deflected += 1.0;
+                    ev[v].deflected -= 1.0;
+                }
+                // Only the first hit back is a deflection.
+                d.landed = self.combo[i] == 0 && ev[i].sprint_hit && d.since_hit < DEFLECT_TICKS;
                 self.combo[i] += 1;
             }
         }
-        for (combo, hit) in self.combo.iter_mut().zip(hit) {
+        for ((combo, deflection), hit) in self.combo.iter_mut().zip(&mut self.deflection).zip(hit) {
             if hit {
                 *combo = 0;
+                *deflection = Deflection { since_hit: 0, landed: false };
+            } else {
+                deflection.since_hit = deflection.since_hit.saturating_add(1);
             }
         }
     }
@@ -968,6 +1004,7 @@ mod tests {
             prev_buttons: vec![[0; 5]; 2],
             strafe_avg: vec![0.0; 2],
             combo: vec![0; 2],
+            deflection: vec![Deflection::NONE; 2],
         }
     }
 
@@ -1982,6 +2019,54 @@ mod tests {
     }
 
     #[test]
+    fn a_deflection_pays_once_when_another_hit_follows() {
+        // Player 1 hits first; player 0 answers after `wait` quiet ticks, then hits again
+        // `gap` quiet ticks later. Returns what each of player 0's two hits scored.
+        let play = |wait: usize, gap: usize, sprint_hit: bool, hit_between: bool| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            let mut tick = |hits: [Option<usize>; 2]| {
+                let mut ev = hits.map(|h| StepEvents { full_hit_on: h, sprint_hit, ..Default::default() });
+                a.score_combos(&mut ev);
+                assert_eq!(ev[0].deflected, -ev[1].deflected);
+                ev[0].deflected
+            };
+            tick([None, Some(0)]);
+            (0..wait).for_each(|_| assert_eq!(tick([None, None]), 0.0));
+            let first = tick([Some(1), None]);
+            (0..gap).for_each(|_| assert_eq!(tick([None, None]), 0.0));
+            if hit_between {
+                tick([None, Some(0)]);
+            }
+            let second = tick([Some(1), None]);
+            assert!(hit_between || tick([Some(1), None]) == 0.0, "a longer combo isn't another deflection");
+            (first, second)
+        };
+        assert_eq!(play(5, 10, true, false), (0.0, 1.0));
+        assert_eq!(play(5, 10, false, false), (0.0, 0.0), "not a sprint hit");
+        assert_eq!(play(DEFLECT_TICKS as usize, 10, true, false), (0.0, 0.0), "too late");
+        assert_eq!(play(5, 40, true, false), (0.0, 0.0), "the second hit is a new fight");
+        assert_eq!(play(5, 10, true, true), (0.0, 0.0), "the enemy hit back");
+        let r = crate::config::RewardConfig { deflect_bonus: 0.5, ..Default::default() };
+        assert_eq!(StepEvents { deflected: 1.0, ..Default::default() }.reward_with(&r), 0.5);
+    }
+
+    #[test]
+    fn only_a_real_sprint_hit_deflects() {
+        for sprinting in [true, false] {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.step(&[noop(), noop()]);
+            a.players[0].time_since_last_attack = FULLY_CHARGED;
+            a.players[0].sprinting = sprinting;
+            a.deflection[0].since_hit = 3;
+            let run = Action { move_z: 1.0, sprint: sprinting, attack: true, ..Action::NOOP };
+            a.step(&[run, noop()]);
+            assert!(a.players[1].hp < combat::MAX_HP, "the hit landed");
+            assert_eq!(a.deflection[0].landed, sprinting);
+            assert_eq!(a.deflection[1].since_hit, 0, "the victim's clock starts");
+        }
+    }
+
+    #[test]
     fn only_a_critical_hit_earns_the_crit_bonus() {
         let r = crate::config::RewardConfig { crit_bonus: 0.5, ..Default::default() };
         assert_eq!(StepEvents { crit: true, ..Default::default() }.reward_with(&r), 0.5);
@@ -1997,6 +2082,30 @@ mod tests {
         p.on_ground = true;
         player::apply_input(&mut p, &jump);
         assert!(!p.on_ground, "jumping leaves the ground in the same tick, which is what `jumped` checks");
+    }
+
+    #[test]
+    fn a_jump_reset_is_free_and_cancels_knockback() {
+        // Player 1 runs at player 0, is sprint hit, and jumps `wait` ticks after it.
+        // Returns whether that jump cost something and how far back it ended up.
+        let play = |wait: usize| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.step(&[noop(), noop()]);
+            let run = Action { move_z: 1.0, sprint: true, ..Action::NOOP };
+            for p in &mut a.players {
+                p.sprinting = true;
+                p.time_since_last_attack = FULLY_CHARGED;
+            }
+            a.step(&[Action { attack: true, ..run }, run]);
+            assert!(a.players[1].hp < combat::MAX_HP && a.players[1].knocked);
+            let z = a.players[1].pos.z;
+            for tick in 0..10 {
+                a.step(&[noop(), Action { jump: tick == wait, ..run }]);
+                assert!(!a.players[1].knocked, "only on the tick after the hit");
+            }
+            (a.players[1].pos.z - z).abs()
+        };
+        assert!(play(0) < 0.6 * play(99), "{} vs {}", play(0), play(99));
     }
 
     #[test]
