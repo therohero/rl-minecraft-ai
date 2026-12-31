@@ -33,10 +33,13 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   (experimental sim, also made it weaker) didn't raise that.
   Learned with sword-v1.2: a reward for the distance to the enemy charges more for a sprint hit's knockback than the hit
   earns, so policies prefer crits; `--reward-deflect-bonus` gets farmed; a jump penalty of 0.12 costs strength.
-- [ ] **Give sword-v1.3 a memory (`--lstm`)** (running since 2026-12-31, goal update 16,000). Without one it only sees the present
-  tick, so it can't notice habits (like always jumping or strafing one way) or count the hits of a combo. It starts as sword-v1.3 with an LSTM
-  added (`add_memory.py`, plays the same at first). A first try on sword-v1.2 was stopped after 260 updates, too early to tell.
-  Compare it with sword-v1.3 against the whole archive, and with itself when its memory is wiped every tick: only that shows whether it uses it.
+- [ ] **Give the sword model a reason to remember (`--lstm`).** Without a memory it only sees the present tick, so it can't notice habits (like
+  always jumping or strafing one way) or count the hits of a combo. sword-v1.3 with an LSTM added (`add_memory.py`) and 1,200 updates of
+  training doesn't use it: 70.6% wins against the archive, 70.3% with the memory wiped every tick, sword-v1.3 itself 71.3%.
+  At 700 updates it looked useful (71.4% against 69.5%), which didn't last. Probably most opponents have no habit
+  that a memory helps against. Next try: opponents that keep one habit for a whole match and can only be punished by remembering it
+  (always jump-reset the 3rd hit, bait every second approach). Again wipe the memory to see whether it is used.
+  Old copies of a policy with memory play one at a time on the CPU, so use `--opponent-pool-size 2`, or batch them first.
 - [ ] **Improve on sword-v1.3** (released 2026-12-31: beats every older model, 11:0 live against one person, 56% of its live hits unanswered).
   Use everything in the sword guide (the user's decision, 2026-12-31): "How to Actually Get Good at Minecraft PvP", Intel Edits,
   https://www.youtube.com/watch?v=G_-FqCxdnAE. Free hits are near their limit, measured with specialists trained for them alone: 8-9% against
