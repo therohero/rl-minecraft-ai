@@ -33,18 +33,16 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   (experimental sim, also made it weaker) didn't raise that.
   Learned with sword-v1.2: a reward for the distance to the enemy charges more for a sprint hit's knockback than the hit
   earns, so policies prefer crits; `--reward-deflect-bonus` gets farmed; a jump penalty of 0.12 costs strength.
-- [ ] **Give sword-v1.3 a memory (`--lstm`)** (running since 2026-12-31, goal update 16,400). Without one it only sees the present
-  tick, so it can't notice habits (like always jumping or strafing one way) or count the hits of a combo. It starts as v1.3-c_14800 with an LSTM
+- [ ] **Give sword-v1.3 a memory (`--lstm`)** (running since 2026-12-31, goal update 16,000). Without one it only sees the present
+  tick, so it can't notice habits (like always jumping or strafing one way) or count the hits of a combo. It starts as sword-v1.3 with an LSTM
   added (`add_memory.py`, plays the same at first). A first try on sword-v1.2 was stopped after 260 updates, too early to tell.
-  Compare it with v1.3-c_14800 against the whole archive, and with itself when its memory is wiped every tick: only that shows whether it uses it.
-- [ ] **Train sword-v1.3** (running, `feature/v1.3`): keep v1.2's 72% free hits against an opponent with human hands (`--human-opponents`),
-  beat every saved model, have no weak spot, and use everything in the sword guide (the user's decision, 2026-12-31):
-  "How to Actually Get Good at Minecraft PvP", Intel Edits, https://www.youtube.com/watch?v=G_-FqCxdnAE.
-  Both limits were measured with specialists trained for free hits alone: against v1.2-d, which hardly ever misses, 8-9% is all
-  there is (84% of both sides' swings come within a tick of each other), against its human-handed version 72%.
-  Best so far is v1.3-c_14800: beats every model from before v1.3, 68% free hits. Still open: 0-0.4 sprint sweeps a minute
-  (in fights that start right after a sprint hit it holds W and hits in 29%, with more damage dealt), 88-90% against the
-  fly-out, weak-hit and sweep styles, and 49 jumps a minute (v1.2: 13), which only live play can judge.
+  Compare it with sword-v1.3 against the whole archive, and with itself when its memory is wiped every tick: only that shows whether it uses it.
+- [ ] **Improve on sword-v1.3** (released 2026-12-31: beats every older model, 11:0 live against one person, 56% of its live hits unanswered).
+  Use everything in the sword guide (the user's decision, 2026-12-31): "How to Actually Get Good at Minecraft PvP", Intel Edits,
+  https://www.youtube.com/watch?v=G_-FqCxdnAE. Free hits are near their limit, measured with specialists trained for them alone: 8-9% against
+  a model that hardly ever misses (84% of both sides' swings come within a tick of each other), 72% against one with human hands (v1.3: 68%, v1.2: 72%).
+  Still open: 4.1 button changes a second (`probe_human.py` allows 4), 0-0.4 sprint sweeps a minute (in fights that start right after a
+  sprint hit it holds W and hits in 29%, with more damage dealt), 88-90% against the fly-out, weak-hit and sweep styles.
   In training since 2026-12-31: `--reward-free-hit-bonus`, own prices for sprint sweeps and weak hits, `--reward-chase-sweep-bonus`, looking away while
   flying out, `--random-start-exchange`, and opponents that jump-reset, bait, wait, uppercut, hop, sweep and hit weakly.
   To check on the finished model, and to train on purpose if it doesn't use them:
