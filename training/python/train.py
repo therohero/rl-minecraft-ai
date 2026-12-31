@@ -714,8 +714,8 @@ def main():
         "--reward-deflect-bonus",
         type=float,
         default=None,
-        help="extra reward for a deflection that works: a sprint hit within 0.6 s of being hit, followed "
-        "by another hit before the enemy hits back; costs the enemy the same (sim default 0 = off).",
+        help="extra reward for a deflection, a sprint hit within 0.6 s of being hit: 30%% at once, the rest when "
+        "another hit follows before the enemy hits back; costs the enemy the same (sim default 0 = off).",
     )
     parser.add_argument(
         "--explore-chance",

@@ -651,9 +651,9 @@ pub struct RewardConfig {
     pub combo_bonus: f32,
     /// Extra reward per critical hit that did its full damage (default 0 = off).
     pub crit_bonus: f32,
-    /// Extra reward for a deflection that works: a sprint hit right after being hit
-    /// (within [`crate::arena::DEFLECT_TICKS`]), followed by another hit before the
-    /// enemy hits back. Costs the enemy the same.
+    /// Extra reward for a deflection: a sprint hit right after being hit (within
+    /// [`crate::arena::DEFLECT_TICKS`]). Part of it is paid at once, the rest when
+    /// another hit follows before the enemy hits back. Costs the enemy the same.
     pub deflect_bonus: f32,
 }
 

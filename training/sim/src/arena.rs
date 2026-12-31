@@ -66,6 +66,8 @@ pub(crate) const MAX_COMBO_STEPS: u32 = 3;
 
 /// A sprint hit counts as a deflection up to this many ticks after being hit.
 pub(crate) const DEFLECT_TICKS: u32 = 12;
+/// Share of `deflect_bonus` paid for the deflection itself; the hit that follows pays the rest.
+const DEFLECT_FIRST_SHARE: f32 = 0.3;
 /// The hit that follows a deflection must land within this many ticks of being hit.
 const DEFLECT_FOLLOW_TICKS: u32 = 40;
 
@@ -136,7 +138,7 @@ pub(crate) struct StepEvents {
     pub sprint_hit: bool,
     /// Combo steps scored (positive) or suffered (negative) this tick.
     pub combo: f32,
-    /// Deflections followed up (positive) or suffered (negative) this tick.
+    /// Share of a deflection scored (positive) or suffered (negative) this tick.
     pub deflected: f32,
 }
 
@@ -727,12 +729,16 @@ impl Arena {
                 ev[v].combo -= steps;
 
                 let d = &mut self.deflection[i];
-                if d.landed && d.since_hit < DEFLECT_FOLLOW_TICKS {
-                    ev[i].deflected += 1.0;
-                    ev[v].deflected -= 1.0;
-                }
+                let followed_up = d.landed && d.since_hit < DEFLECT_FOLLOW_TICKS;
                 // Only the first hit back is a deflection.
                 d.landed = self.combo[i] == 0 && ev[i].sprint_hit && d.since_hit < DEFLECT_TICKS;
+                let share = match (d.landed, followed_up) {
+                    (true, _) => DEFLECT_FIRST_SHARE,
+                    (_, true) => 1.0 - DEFLECT_FIRST_SHARE,
+                    _ => 0.0,
+                };
+                ev[i].deflected += share;
+                ev[v].deflected -= share;
                 self.combo[i] += 1;
             }
         }
@@ -2019,7 +2025,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deflection_pays_once_when_another_hit_follows() {
+    fn a_deflection_pays_a_share_and_the_rest_when_another_hit_follows() {
         // Player 1 hits first; player 0 answers after `wait` quiet ticks, then hits again
         // `gap` quiet ticks later. Returns what each of player 0's two hits scored.
         let play = |wait: usize, gap: usize, sprint_hit: bool, hit_between: bool| {
@@ -2041,11 +2047,12 @@ mod tests {
             assert!(hit_between || tick([Some(1), None]) == 0.0, "a longer combo isn't another deflection");
             (first, second)
         };
-        assert_eq!(play(5, 10, true, false), (0.0, 1.0));
+        let (first, rest) = (DEFLECT_FIRST_SHARE, 1.0 - DEFLECT_FIRST_SHARE);
+        assert_eq!(play(5, 10, true, false), (first, rest));
         assert_eq!(play(5, 10, false, false), (0.0, 0.0), "not a sprint hit");
         assert_eq!(play(DEFLECT_TICKS as usize, 10, true, false), (0.0, 0.0), "too late");
-        assert_eq!(play(5, 40, true, false), (0.0, 0.0), "the second hit is a new fight");
-        assert_eq!(play(5, 10, true, true), (0.0, 0.0), "the enemy hit back");
+        assert_eq!(play(5, 40, true, false), (first, 0.0), "the second hit is a new fight");
+        assert_eq!(play(5, 10, true, true).0, first, "the enemy hit back");
         let r = crate::config::RewardConfig { deflect_bonus: 0.5, ..Default::default() };
         assert_eq!(StepEvents { deflected: 1.0, ..Default::default() }.reward_with(&r), 0.5);
     }

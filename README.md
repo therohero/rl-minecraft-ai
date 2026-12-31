@@ -415,8 +415,8 @@ mirrors the two potentials (`--approach-per-block`, `--aim-bonus`).
 To make fights less one-sided, `--reward-combo-bonus` pays extra for each
 further hit in a row landed without being hit back (and costs the victim the
 same), and `--reward-crit-bonus` for each full critical hit. `--reward-deflect-bonus` pays for a
-deflection that works, the usual answer to somebody who crits all the time: a sprint hit within
-0.6 s of being hit, followed by another hit before the enemy hits back. The scripted opponents in
+deflection, the usual answer to somebody who crits all the time: a sprint hit within 0.6 s of
+being hit (30%), and another hit after it before the enemy hits back (the other 70%). The scripted opponents in
 the league fight in ten styles (basic, comboing, critting, hit-selecting, punish-critting,
 standing idle, deflecting, flying out after each hit, lunging and double-critting), and most also with
 five strafe habits (their own, always right, always left, the same way as the enemy,
