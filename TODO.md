@@ -25,21 +25,12 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   vs the scripted bot is empirical - tune the weights from the first few
   thousand updates (the unshaped run stalled with entropy flat ~12, returns ~0).
 
-- [ ] **Get the user's verdict on sword-v1.1 (released).** At update 11400 it meets every goal in the sim
-  (idle 100%, crit 99.8%, select 99.9%, punish 94.7%, combo 98.6%, basic 98.9%), beats sword-v1 96% of the time and
-  turns around live in 10 of 10 tries. Open: does its jumping (27 a minute) look natural, and 2-3% of its hits
-  are still neither sprint hits nor crits (the user wants none; sword-v1 had 40%).
-- [ ] **Release sword-v1.2.** Update 12800 of the run from sword-v1.1 without `--reward-approach-per-block`, with half the
-  strafe penalty and pings up to 90 ms, meets the goals in the sim: 75% against the three exploiters that jump and crit all
-  the time, 97.6% against punish, no real sweeps. Update 12000 of that run also comboed in a short live fight (3.2 hits in a
-  row on average, 11 at most). Open: the user's live verdict on 12800. It still wins only about 40% against sword-v1.1 and
-  31% against update 12400 of the run before it.
-  Learned: the approach reward charged 0.14 for the distance after a sprint hit (the hit itself earned 0.01), so
-  every policy trained with it preferred crits; `--reward-deflect-bonus` gets farmed; a jump penalty of 0.12 costs strength.
 - [ ] **Teach the sword model to hit without being hit back.** Against sword-v1.1 only 8% of its hits are free (no enemy hit
   within 8 ticks); the rest are trades. A free hit leads to another own hit 30% of the time, an answered one 4%
   (66% and 9% against an exploiter). A higher ping doesn't give it more free hits.
-- [ ] **Train a sword model with memory (`--lstm`), after sword-v1.2.** The current models only see the present tick, so they
+  Learned with sword-v1.2: a reward for the distance to the enemy charges more for a sprint hit's knockback than the hit
+  earns, so policies prefer crits; `--reward-deflect-bonus` gets farmed; a jump penalty of 0.12 costs strength.
+- [ ] **Train a sword model with memory (`--lstm`).** The current models only see the present tick, so they
   can't notice an enemy's habits (like always jumping or strafing one way) and adapt within a fight. Training, export and both
   live clients support it, but it has to start from scratch: the network has another shape than sword-v1.x. `--mirror-coef`,
   `--explore-chance` and `--style-checkpoint` don't work with it yet; at least the mirror loss is needed against one-sided strafing.
