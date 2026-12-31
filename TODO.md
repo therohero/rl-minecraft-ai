@@ -29,10 +29,11 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   (idle 100%, crit 99.8%, select 99.9%, punish 94.7%, combo 98.6%, basic 98.9%), beats sword-v1 96% of the time and
   turns around live in 10 of 10 tries. Open: does its jumping (27 a minute) look natural, and 2-3% of its hits
   are still neither sprint hits nor crits (the user wants none; sword-v1 had 40%).
-- [ ] **Pick and release sword-v1.2.** Update 12400 beats every exploiter (54-58% against the three that jump and crit
-  all the time; sword-v1.1 won 37% against two of them), wins 98% against punish and has 0.5% plain hits, but jumps 52
-  times a minute and fails `probe_human.py` (22% sprint hits, the limit is 30%). Update 12800 passes it with 38 jumps
-  a minute, but wins only 42-49% against those three. Needs the user's verdict from live fights.
+- [ ] **Train and release sword-v1.2.** Update 12400 wins 54-58% against the three exploiters that jump and crit all
+  the time (sword-v1.1: 35-41%) and 98% against punish, but in live fights it doesn't combo: most of its hits are
+  crits, and it answers only 4% of the hits it takes with a sprint hit (a deflection). Training on from it for combos
+  or against jumping lost to those exploiters again. Now training from sword-v1.1 with `--reward-deflect-bonus`.
+  It should win against every exploiter and 96% against punish, never sweep, and combo live.
 - [ ] **Measure sword-v1.1 at 50, 100 and 200 ms ping live.** The sim now has late
   attacks and knockback, pings up to 200 ms and lag spikes, but live it was only ever
   tested at about 0 ms.
