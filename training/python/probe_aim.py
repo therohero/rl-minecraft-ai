@@ -75,7 +75,8 @@ def probe(model, sample: bool = False) -> list[dict]:
             cases.append((dist, deg, rel_x, rel_z))
             rows.append(features.observation_to_row(fake_observation(rel_x, rel_z)))
     obs = torch.tensor(np.asarray(rows, dtype=np.float32))
-    actions, _ = policy_actions(model, obs, sample)
+    # A policy with a memory is judged on the first tick of a match.
+    actions, _ = policy_actions(model, obs, sample, model.zero_hidden(len(obs)))
     out = []
     for (dist, deg, rel_x, rel_z), act in zip(cases, actions):
         row = {"dist": dist, "bearing": deg, "needed_yaw": required_turn(rel_x, rel_z)}
@@ -118,8 +119,6 @@ def main() -> int:
     frame_stack = ckpt.get("frame_stack", 1)
     if frame_stack != 1:
         raise SystemExit("probe_aim.py needs a frame_stack=1 checkpoint (it feeds one fake observation)")
-    if ckpt.get("arch", {}).get("lstm_hidden", 0):
-        raise SystemExit("probe_aim.py doesn't support --lstm checkpoints (no carried state across fake ticks)")
     model = load_policy(path, resolve_device(args.device), frame_stack)
 
     print(f"{os.path.basename(path)} (update {ckpt.get('update')}, max_look_delta "

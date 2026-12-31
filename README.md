@@ -350,20 +350,36 @@ play an `N>1` checkpoint; the mod doesn't stack yet, so train with
 `--frame-stack 1` if you want to use `/fight`. A checkpoint that combines
 `--frame-stack` with `--lstm` can't be exported.
 
-### LSTM policy head (`--lstm`)
+### A policy with a memory (`--lstm`)
 
 Where `--frame-stack` gives the MLP a *fixed* window of history, `--lstm`
-replaces the memoryless trunk head with a single-layer LSTM
-(`--lstm-hidden`, default 256) that carries state across ticks -
-unbounded memory for the POMDP, truncated at the rollout boundary for
-BPTT. The rollout loop carries the hidden state per slot and zeroes it the
-tick a match ends (like the frame stacker's history clear); the PPO update
-(`_ppo_update_recurrent`) replays each slot's rollout as a sequence, one
-minibatch = a batch of whole slot-sequences. `evaluate.py` carries hidden
-state per player. The MLP stays the default. `export_model.py` exports an
-`--lstm` checkpoint too - both live bridges (`azalea-bot`, `mod`) carry the
-recurrent `(h, c)` state between ticks as an `lstm_state` field on the
-`/act` request/response, zeroed at each episode boundary (see
+adds an LSTM (`--lstm-hidden`, default 256) that carries state across ticks
+for a whole match, so a policy can notice an enemy's habits and adapt to
+them. It reads the trunk's features and adds what it recalls to them. The
+layer in between starts at zero, so a policy that can already fight doesn't
+have to start over:
+
+```sh
+python training/python/add_memory.py old.pt runs/x/latest.pt --lstm-hidden 128
+python training/python/train.py --checkpoint-dir runs/x --lstm --lstm-hidden 128 --total-updates N
+```
+
+The converted policy plays exactly like the old one, until training finds a
+use for the memory.
+
+The rollout loop carries the state per slot and zeroes it the tick a match
+ends. The PPO update replays each slot's rollout as a sequence, one minibatch =
+a batch of whole slots, and gradients stop at the start of the rollout
+(`--rollout-len`, 6.4 s by default). `--mirror-coef`, `--explore-chance` and
+`--style-checkpoint` work as for an MLP; for the mirror loss the trainer also
+keeps the state the policy would have if it had seen every match mirrored.
+Opponents with and without a memory can be pinned in the same run.
+`evaluate.py`, `probe_human.py` and `probe_aim.py` play such policies too; in
+your own scripts use `evaluate.Player`, which carries the state.
+
+`export_model.py` exports an `--lstm` checkpoint too - both live bridges
+(`azalea-bot`, `mod`) carry the `(h, c)` state between ticks as an `lstm_state`
+field on the `/act` request/response, zeroed at each episode boundary (see
 `azalea-bot/README.md`'s "Recurrent (`--lstm`) checkpoints" section for the
 wire contract).
 

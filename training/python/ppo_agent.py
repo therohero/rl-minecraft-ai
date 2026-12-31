@@ -74,10 +74,10 @@ class ActorCritic(nn.Module):
         self.hidden_size = hidden_size
         self.num_layers = num_layers
         self.slot_dim = slot_dim
-        # `lstm_hidden > 0` swaps the memoryless MLP for a recurrent head: a
-        # single-layer LSTM after the trunk carries state across ticks, so the
-        # policy has unbounded (truncated-BPTT) memory for the POMDP instead of
-        # the fixed window `--frame-stack` gives. The MLP stays the default.
+        # `lstm_hidden > 0` adds a memory: an LSTM that reads the trunk's features
+        # and carries state across ticks. What it recalls is added to those same
+        # features through `memory`, which starts at zero, so a trained MLP given a
+        # memory (`add_memory.py`) first plays exactly as before.
         self.lstm_hidden = lstm_hidden
         self.recurrent = lstm_hidden > 0
 
@@ -88,15 +88,16 @@ class ActorCritic(nn.Module):
             layers.append(nn.Tanh())
             in_dim = hidden_size
         self.trunk = nn.Sequential(*layers)
-        head_dim = hidden_size
         if self.recurrent:
             self.lstm = nn.LSTM(hidden_size, lstm_hidden)
-            head_dim = lstm_hidden
-        self.continuous_mean = nn.Linear(head_dim, CONTINUOUS_ACTION_DIM)
+            self.memory = nn.Linear(lstm_hidden, hidden_size)
+            nn.init.zeros_(self.memory.weight)
+            nn.init.zeros_(self.memory.bias)
+        self.continuous_mean = nn.Linear(hidden_size, CONTINUOUS_ACTION_DIM)
         self.continuous_log_std = nn.Parameter(torch.zeros(CONTINUOUS_ACTION_DIM) - 0.5)
-        self.binary_logits = nn.Linear(head_dim, BINARY_ACTION_DIM)
-        self.slot_logits = nn.Linear(head_dim, slot_dim)
-        self.value_head = nn.Linear(head_dim, 1)
+        self.binary_logits = nn.Linear(hidden_size, BINARY_ACTION_DIM)
+        self.slot_logits = nn.Linear(hidden_size, slot_dim)
+        self.value_head = nn.Linear(hidden_size, 1)
 
     def zero_hidden(self, batch: int, device: torch.device | None = None):
         """A fresh zeroed `(h, c)` LSTM state for `batch` slots, or `None` for
@@ -117,8 +118,29 @@ class ActorCritic(nn.Module):
             # leading time axis either way.
             single = feat.dim() == 2
             seq = feat.unsqueeze(0) if single else feat
-            seq, new_hidden = self.lstm(seq, hidden)
-            feat = seq.squeeze(0) if single else seq
+            recalled, new_hidden = self.lstm(seq, hidden)
+            feat = feat + self.memory(recalled.squeeze(0) if single else recalled)
+        return (*self._heads(feat), new_hidden)
+
+    def replay(self, obs: torch.Tensor, hidden, done: torch.Tensor):
+        """`forward` over a rollout `obs` `[T, N, D]` whose matches may end on the
+        way: the state of a slot is zeroed after each step where `done` `[T, N]` is
+        set. The LSTM runs over whole stretches between such steps, which is many
+        times faster than tick by tick."""
+        feat = self.trunk(obs)
+        if not self.recurrent:
+            return (*self._heads(feat), None)
+        last = len(obs) - 1
+        recalled, start = [], 0
+        for end in [*torch.nonzero(done[:last].any(1)).flatten().tolist(), last]:
+            part, (h, c) = self.lstm(feat[start : end + 1], hidden)
+            keep = (1.0 - done[end]).view(1, -1, 1)
+            hidden = (h * keep, c * keep)
+            recalled.append(part)
+            start = end + 1
+        return (*self._heads(feat + self.memory(torch.cat(recalled))), hidden)
+
+    def _heads(self, feat: torch.Tensor):
         mean = self.continuous_mean(feat)
         # Every continuous action is tanh-squashed, so a std much above 1.0
         # in this raw pre-squash space makes the squashed action a near-
@@ -127,7 +149,7 @@ class ActorCritic(nn.Module):
         binary_logits = self.binary_logits(feat)
         slot_logits = self.slot_logits(feat)
         value = self.value_head(feat).squeeze(-1)
-        return mean, log_std, binary_logits, slot_logits, value, new_hidden
+        return mean, log_std, binary_logits, slot_logits, value
 
     @torch.no_grad()
     def act(self, obs: torch.Tensor, hidden=None):
@@ -197,6 +219,19 @@ class ActorCritic(nn.Module):
         logprob = cont_logprob + binary_logprob + slot_logprob
         entropy = cont_entropy + binary_entropy + slot_entropy
         return logprob, entropy
+
+
+def policy_from_state(state: dict) -> ActorCritic:
+    """The policy a state dict was saved from; its shape follows from the weights."""
+    model = ActorCritic(
+        obs_dim=state["trunk.0.weight"].shape[1],
+        hidden_size=state["trunk.0.weight"].shape[0],
+        num_layers=sum(k.startswith("trunk.") and k.endswith(".weight") for k in state),
+        slot_dim=state["slot_logits.weight"].shape[0],
+        lstm_hidden=state["memory.weight"].shape[1] if "memory.weight" in state else 0,
+    )
+    model.load_state_dict(state)
+    return model
 
 
 class PolicyStack:
@@ -331,7 +366,16 @@ class RolloutBuffer:
         return advantages, returns
 
 
-def mirror_loss(model: ActorCritic, obs: torch.Tensor, out: tuple | None = None) -> torch.Tensor:
+def mirror_obs(obs: torch.Tensor) -> torch.Tensor:
+    """The same situations with left and right swapped."""
+    index, sign = features.mirror_obs_map()
+    frames = obs.shape[-1] // len(index)  # frame stacking repeats the layout
+    index = np.concatenate([index + k * len(index) for k in range(frames)])
+    return obs[..., torch.as_tensor(index, device=obs.device)] * torch.as_tensor(np.tile(sign, frames), device=obs.device)
+
+
+def mirror_loss(model: ActorCritic, obs: torch.Tensor, out: tuple | None = None,
+                mirrored: tuple | None = None) -> torch.Tensor:
     """How differently the policy acts in a situation and in its mirror image.
     Self-play has no reason to treat left and right alike, so it settles on
     always circling the same way; this removes that habit.
@@ -340,17 +384,14 @@ def mirror_loss(model: ActorCritic, obs: torch.Tensor, out: tuple | None = None)
     own mirror image, where the only symmetric answer is not to turn at all, and a
     policy held to that never turns around.
 
-    `out`: `model(obs)` if the caller already has it (the same in the losses below)."""
+    `out`: `model(obs)` if the caller already has it (the same in the losses below).
+    `mirrored`: `model(mirror_obs(obs))`; a policy with memory needs both, as they
+    follow from what it saw before."""
     enemy = features.others_offset()
     in_front = (obs[:, enemy + 4] >= 0).float()  # rel_z, 0 without an enemy
-    index, sign = features.mirror_obs_map()
-    frames = obs.shape[-1] // len(index)  # frame stacking repeats the layout
-    index = np.concatenate([index + k * len(index) for k in range(frames)])
-    index = torch.as_tensor(index, device=obs.device)
-    sign = torch.as_tensor(np.tile(sign, frames), device=obs.device)
     flip = torch.tensor(features.MIRROR_CONTINUOUS, device=obs.device)
     mean, _, buttons, *_ = out or model(obs)
-    m_mean, _, m_buttons, *_ = model(obs[:, index] * sign)
+    m_mean, _, m_buttons, *_ = mirrored or model(mirror_obs(obs))
     moves = (torch.tanh(mean) - torch.tanh(m_mean) * flip).pow(2).sum(-1)
     presses = (torch.sigmoid(buttons) - torch.sigmoid(m_buttons)).pow(2).sum(-1)
     return ((moves + presses) * in_front).mean()
@@ -428,66 +469,74 @@ def ppo_update(
     max_grad_norm: float = 0.5,
     sample_mask: torch.Tensor | None = None,
     mirror_coef: float = 0.0,
+    mirror_hidden=None,
     style: ActorCritic | None = None,
     style_coef: float = 0.0,
     explore_chance: float = 0.0,
 ):
-    """`mirror_coef`: weight of `mirror_loss` (MLP policy only).
-    `style`, `style_coef`: the policy to stay close to and the weight of
-    `style_loss` (MLP policy only).
-    `explore_chance`: see `explore_loss`, 0 = off (MLP policy only).
+    """`mirror_coef`: weight of `mirror_loss`.
+    `mirror_hidden`: LSTM policy only, its state at the start of the rollout had it
+    seen everything mirrored (`None` = zeros), see `mirrored_state_after`.
+    `style`, `style_coef`: the policy to stay close to (without memory) and the
+    weight of `style_loss`.
+    `explore_chance`: see `explore_loss`, 0 = off.
 
     `sample_mask`: optional bool `[num_slots]` - when given, only slots
     marked `True` (the learner-controlled ones) contribute to the update.
     Opponent-controlled slots are still collected into the buffer (their
     transitions drive the sim) but must not train the policy toward imitating
-    a frozen snapshot or the scripted bot."""
-    if getattr(buffer, "lstm_hidden", 0) > 0:
-        if mirror_coef or explore_chance or style is not None:
-            raise ValueError("mirror_coef, explore_chance and style are not supported with an LSTM policy")
-        return _ppo_update_recurrent(
-            model, optimizer, buffer, advantages, returns,
-            epochs=epochs, minibatch_size=minibatch_size, clip_ratio=clip_ratio,
-            value_coef=value_coef, entropy_coef=entropy_coef,
-            max_grad_norm=max_grad_norm, sample_mask=sample_mask,
-        )
+    a frozen snapshot or the scripted bot.
+
+    An MLP trains on single ticks in random order. An LSTM policy trains on whole
+    slots, replayed from the state they entered the rollout with, so gradients flow
+    back through time up to the start of the rollout."""
     T, N = buffer.rollout_len, buffer.num_slots
-    obs = buffer.obs.reshape(T * N, -1)
-    raw_cont = buffer.raw_cont.reshape(T * N, -1)
-    binary_action = buffer.binary_action.reshape(T * N, -1)
-    slot_action = buffer.slot_action.reshape(T * N)
-    old_logprob = buffer.logprob.reshape(T * N)
-    adv = advantages.reshape(T * N)
-    ret = returns.reshape(T * N)
+    device = buffer.obs.device
+    keep = torch.ones(N, dtype=torch.bool, device=device) if sample_mask is None else sample_mask.to(device, torch.bool)
+    slots = torch.nonzero(keep).squeeze(-1)
 
-    if sample_mask is not None:
-        # buffer tensors are [T, N, ...] flattened row-major, so slot n lives
-        # at indices n, N+n, 2N+n, ... -> tiling the [N] mask T times lines up.
-        keep = sample_mask.to(device=obs.device, dtype=torch.bool).repeat(T)
-        obs, raw_cont, binary_action = obs[keep], raw_cont[keep], binary_action[keep]
-        slot_action, old_logprob = slot_action[keep], old_logprob[keep]
-        adv, ret = adv[keep], ret[keep]
+    def pick(x: torch.Tensor) -> torch.Tensor:
+        """The training slots' part of a `[T, N, ...]` tensor, ticks in a row."""
+        return x[:, slots].flatten(0, 1)
 
+    obs = buffer.obs[:, slots] if model.recurrent else pick(buffer.obs)
+    raw_cont, binary_action, slot_action = pick(buffer.raw_cont), pick(buffer.binary_action), pick(buffer.slot_action)
+    old_logprob, adv, ret = pick(buffer.logprob), pick(advantages), pick(returns)
     adv = (adv - adv.mean()) / (adv.std() + 1e-8)
 
-    total_size = obs.shape[0]
-    # Accumulated as device tensors and pulled to Python floats once at the
-    # end - `.item()` forces a host<->device sync.
-    policy_loss_sum = torch.zeros((), device=obs.device)
-    value_loss_sum = torch.zeros((), device=obs.device)
-    entropy_sum = torch.zeros((), device=obs.device)
-    approx_kl_sum = torch.zeros((), device=obs.device)
-    clip_frac_sum = torch.zeros((), device=obs.device)
+    if model.recurrent:
+        done = buffer.done[:, slots]
+        start_state = tuple(x[:, slots] for x in (buffer.init_h, buffer.init_c))
+        mirror_start = tuple(x[:, slots] for x in mirror_hidden or model.zero_hidden(N, device))
+        ticks = torch.arange(T, device=device).unsqueeze(1) * slots.numel()
+
+        def replay(mb_obs, state, sl):
+            out = model.replay(mb_obs, tuple(x[:, sl].contiguous() for x in state), done[:, sl])
+            return tuple(x.flatten(0, 1) for x in out[:5])
+
+    units, per_minibatch = (slots.numel(), max(1, minibatch_size // T)) if model.recurrent else (len(obs), minibatch_size)
+    names = ("policy_loss", "value_loss", "entropy", "approx_kl", "clip_frac")
+    # Summed on the device and pulled to Python floats once at the end -
+    # `.item()` forces a host<->device sync.
+    sums = torch.zeros(len(names), device=device)
     num_updates = 0
 
     for _ in range(epochs):
-        perm = torch.randperm(total_size, device=obs.device)
-        for start in range(0, total_size, minibatch_size):
-            idx = perm[start : start + minibatch_size]
+        perm = torch.randperm(units, device=device)
+        for start in range(0, units, per_minibatch):
+            idx = perm[start : start + per_minibatch]
 
             # One pass through the network for all the losses below.
-            mb_obs = obs[idx]
-            out = model(mb_obs)
+            mirrored = None
+            if model.recurrent:
+                sl, seq = idx, obs[:, idx]
+                out = replay(seq, start_state, sl)
+                if mirror_coef:
+                    mirrored = replay(mirror_obs(seq), mirror_start, sl)
+                mb_obs, idx = seq.flatten(0, 1), (ticks + sl).flatten()
+            else:
+                mb_obs = obs[idx]
+                out = model(mb_obs)
             logprob, entropy = model.score(out, raw_cont[idx], binary_action[idx], slot_action[idx])
             value = out[4]
             logratio = logprob - old_logprob[idx]
@@ -502,7 +551,7 @@ def ppo_update(
 
             loss = policy_loss + value_coef * value_loss - entropy_coef * entropy_bonus
             if mirror_coef:
-                loss = loss + mirror_coef * mirror_loss(model, mb_obs, out)
+                loss = loss + mirror_coef * mirror_loss(model, mb_obs, out, mirrored)
             if style is not None:
                 loss = loss + style_coef * style_loss(model, style, mb_obs, out)
             if explore_chance:
@@ -516,126 +565,18 @@ def ppo_update(
             with torch.no_grad():
                 # Schulman's low-variance approx KL(old||new); clip fraction
                 # is the share of samples the PPO ratio clamp actually bit.
-                approx_kl_sum += ((ratio - 1.0) - logratio).mean()
-                clip_frac_sum += ((ratio - 1.0).abs() > clip_ratio).float().mean()
-
-            policy_loss_sum += policy_loss.detach()
-            value_loss_sum += value_loss.detach()
-            entropy_sum += entropy_bonus.detach()
+                approx_kl = ((ratio - 1.0) - logratio).mean()
+                clip_frac = ((ratio - 1.0).abs() > clip_ratio).float().mean()
+                sums += torch.stack([policy_loss, value_loss, entropy_bonus, approx_kl, clip_frac])
             num_updates += 1
 
-    denom = max(num_updates, 1)
-    return {
-        "policy_loss": (policy_loss_sum / denom).item(),
-        "value_loss": (value_loss_sum / denom).item(),
-        "entropy": (entropy_sum / denom).item(),
-        "approx_kl": (approx_kl_sum / denom).item(),
-        "clip_frac": (clip_frac_sum / denom).item(),
-    }
+    return dict(zip(names, (sums / max(num_updates, 1)).tolist()))
 
 
-def _ppo_update_recurrent(
-    model: ActorCritic,
-    optimizer: torch.optim.Optimizer,
-    buffer: RolloutBuffer,
-    advantages: torch.Tensor,
-    returns: torch.Tensor,
-    epochs: int,
-    minibatch_size: int,
-    clip_ratio: float,
-    value_coef: float,
-    entropy_coef: float,
-    max_grad_norm: float,
-    sample_mask: torch.Tensor | None,
-):
-    """PPO update for the LSTM head. The minibatch unit is a whole slot
-    sequence, not a flattened transition: the rollout is replayed step by step
-    from `buffer.init_h/init_c` so gradients flow back through time (truncated
-    at the rollout boundary), with the hidden state zeroed for any slot whose
-    previous step ended its episode. `sample_mask` drops opponent slots from
-    both the loss and the advantage normalization, exactly as the MLP path.
-    """
-    T, N = buffer.rollout_len, buffer.num_slots
-    device = buffer.obs.device
-    obs = buffer.obs                    # [T, N, D]
-    raw_cont = buffer.raw_cont          # [T, N, 4]
-    binary_action = buffer.binary_action
-    slot_action = buffer.slot_action    # [T, N]
-    old_logprob = buffer.logprob        # [T, N]
-    done = buffer.done                  # [T, N]
-
-    if sample_mask is not None:
-        slot_keep = sample_mask.to(device=device, dtype=torch.bool)
-    else:
-        slot_keep = torch.ones(N, dtype=torch.bool, device=device)
-    train_slots = torch.nonzero(slot_keep, as_tuple=False).squeeze(-1)
-
-    adv_keep = advantages[:, slot_keep]
-    adv = (advantages - adv_keep.mean()) / (adv_keep.std() + 1e-8)
-    ret = returns
-
-    seq_per_mb = max(1, minibatch_size // T)
-
-    policy_loss_sum = torch.zeros((), device=device)
-    value_loss_sum = torch.zeros((), device=device)
-    entropy_sum = torch.zeros((), device=device)
-    approx_kl_sum = torch.zeros((), device=device)
-    clip_frac_sum = torch.zeros((), device=device)
-    num_updates = 0
-
-    for _ in range(epochs):
-        perm = train_slots[torch.randperm(train_slots.numel(), device=device)]
-        for start in range(0, perm.numel(), seq_per_mb):
-            sl = perm[start : start + seq_per_mb]
-            h = buffer.init_h[:, sl].contiguous()
-            c = buffer.init_c[:, sl].contiguous()
-
-            lp_steps, ent_steps, val_steps = [], [], []
-            for t in range(T):
-                if t > 0:
-                    keep = (1.0 - done[t - 1, sl]).view(1, -1, 1)
-                    h = h * keep
-                    c = c * keep
-                lp, ent, val, (h, c) = model.evaluate(
-                    obs[t, sl], raw_cont[t, sl], binary_action[t, sl], slot_action[t, sl], (h, c)
-                )
-                lp_steps.append(lp)
-                ent_steps.append(ent)
-                val_steps.append(val)
-
-            logprob = torch.stack(lp_steps)        # [T, b]
-            entropy = torch.stack(ent_steps)
-            value = torch.stack(val_steps)
-            mb_adv = adv[:, sl]
-            mb_ret = ret[:, sl]
-
-            logratio = logprob - old_logprob[:, sl]
-            ratio = logratio.exp()
-            surr1 = ratio * mb_adv
-            surr2 = torch.clamp(ratio, 1.0 - clip_ratio, 1.0 + clip_ratio) * mb_adv
-            policy_loss = -torch.min(surr1, surr2).mean()
-            value_loss = ((value - mb_ret) ** 2).mean()
-            entropy_bonus = entropy.mean()
-            loss = policy_loss + value_coef * value_loss - entropy_coef * entropy_bonus
-
-            optimizer.zero_grad()
-            loss.backward()
-            nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
-            optimizer.step()
-
-            with torch.no_grad():
-                approx_kl_sum += ((ratio - 1.0) - logratio).mean()
-                clip_frac_sum += ((ratio - 1.0).abs() > clip_ratio).float().mean()
-            policy_loss_sum += policy_loss.detach()
-            value_loss_sum += value_loss.detach()
-            entropy_sum += entropy_bonus.detach()
-            num_updates += 1
-
-    denom = max(num_updates, 1)
-    return {
-        "policy_loss": (policy_loss_sum / denom).item(),
-        "value_loss": (value_loss_sum / denom).item(),
-        "entropy": (entropy_sum / denom).item(),
-        "approx_kl": (approx_kl_sum / denom).item(),
-        "clip_frac": (clip_frac_sum / denom).item(),
-    }
+@torch.no_grad()
+def mirrored_state_after(model: ActorCritic, buffer: RolloutBuffer, hidden):
+    """The LSTM state at the end of the rollout in `buffer`, had the policy seen it
+    mirrored, starting from `hidden` (`None` = zeros). The next rollout's mirror
+    loss starts there: against an empty memory it would punish remembering."""
+    hidden = hidden or model.zero_hidden(buffer.num_slots, buffer.obs.device)
+    return model.replay(mirror_obs(buffer.obs), hidden, buffer.done)[5]

@@ -32,7 +32,7 @@ import numpy as np
 import torch
 
 import features
-from ppo_agent import PolicyStack, sample_actions
+from ppo_agent import PolicyStack, policy_from_state, sample_actions
 
 from logging_setup import get_logger
 
@@ -239,12 +239,11 @@ class OpponentPool:
     _FILE_GLOB = "snapshot_*.pt"
 
     def __init__(
-        self, make_model, capacity: int, snapshot_dir: str | None = None, pinned_dir: str | None = None
+        self, capacity: int, snapshot_dir: str | None = None, pinned_dir: str | None = None
     ) -> None:
-        """`make_model`: `() -> ActorCritic` (on CPU, eval-mode is set here).
-        `pinned_dir`: checkpoints that stay in the pool for good (exploiters,
-        see `league.py`); the ones that still beat the learner come up most."""
-        self._make_model = make_model
+        """`pinned_dir`: checkpoints that stay in the pool for good (exploiters,
+        see `league.py`); the ones that still beat the learner come up most. They
+        may have a memory when the learner has none, and the other way round."""
         self.capacity = max(int(capacity), 0)
         self.snapshot_dir = snapshot_dir
         self._snapshots: list[dict] = []
@@ -346,9 +345,7 @@ class OpponentPool:
         if id(state_dict) not in self._models:
             current = {id(sd) for sd in (*self._snapshots, *self._pinned.values())}
             self._models = {k: m for k, m in self._models.items() if k in current}
-            model = self._make_model()
-            model.load_state_dict(state_dict)
-            self._models[id(state_dict)] = (state_dict, model.eval())
+            self._models[id(state_dict)] = (state_dict, policy_from_state(state_dict).eval())
         return self._models[id(state_dict)][1]
 
     def built_models(self) -> list[torch.nn.Module]:
@@ -375,11 +372,10 @@ class MatchOpponents:
     """
 
     def __init__(self, pool: OpponentPool, rng: np.random.Generator, scripted_prob: float,
-                 num_arenas: int, team_size: int, zero_hidden, to_actions) -> None:
-        """`zero_hidden(n)`: a fresh recurrent state for `n` rows (`None` for an
-        MLP). `to_actions(act_out, n)`: a policy's output as wire action rows."""
+                 num_arenas: int, team_size: int, to_actions) -> None:
+        """`to_actions(act_out, n)`: a policy's output as wire action rows."""
         self._pool, self._rng, self._scripted_prob = pool, rng, scripted_prob
-        self._team_size, self._to_actions, self._zero_hidden = team_size, to_actions, zero_hidden
+        self._team_size, self._to_actions = team_size, to_actions
         self._num_arenas = num_arenas
         self._stack: PolicyStack | None = None
         self.restart()
@@ -388,7 +384,8 @@ class MatchOpponents:
         """New opponents everywhere (all matches were just reset)."""
         self._playing = [self._draw() for _ in range(self._num_arenas)]
         self._plan = None
-        self._hidden = self._zero_hidden(self._num_arenas * self._team_size)
+        # LSTM state of every opponent with a memory, by its id(): `(h, c)` over all rows.
+        self._hidden: dict[int, tuple] = {}
 
     def _draw(self):
         return self._pool.choose(self._rng, self._scripted_prob)
@@ -405,15 +402,20 @@ class MatchOpponents:
         """Who plays which rows; worked out again only after a match has ended."""
         if self._plan is None:
             models = {id(o[2]): o[2] for o in self._playing if o[0] == "net"}
+            rows_of = [(m, np.nonzero(self._rows(lambda o, m=m: o[2] is m))[0]) for m in models.values()]
+            self._hidden = {
+                id(m): self._hidden.get(id(m)) or m.zero_hidden(self._num_arenas * self._team_size)
+                for m, _ in rows_of if m.recurrent
+            }
             self._plan = {
                 "controlled": self._rows(lambda o: o[0] != "none"),
                 "scripted": self._rows(lambda o: o[0] == "scripted"),
                 "styles": np.repeat([SCRIPTED_STYLES.index(o[1]) if o[0] == "scripted" else 0 for o in self._playing],
                                     self._team_size),
-                "nets": [(m, np.nonzero(self._rows(lambda o, m=m: o[2] is m))[0]) for m in models.values()],
+                "recurrent": [(m, rows) for m, rows in rows_of if m.recurrent],
             }
-            if models and self._hidden is None:
-                self._plan["batch"] = self._batch(self._plan["nets"])
+            if mlps := [(m, rows) for m, rows in rows_of if not m.recurrent]:
+                self._plan["batch"] = self._batch(mlps)
         return self._plan
 
     def _batch(self, nets: list) -> tuple[torch.Tensor, torch.Tensor, np.ndarray]:
@@ -422,7 +424,7 @@ class MatchOpponents:
         known = {id(m) for m in self._stack.models} if self._stack else set()
         if any(id(m) not in known for m, _ in nets):
             # Everything the pool can draw, so this is rare, plus who is still playing.
-            wanted = {id(m): m for m in (*self._pool.built_models(), *(m for m, _ in nets))}
+            wanted = {id(m): m for m in (*self._pool.built_models(), *(m for m, _ in nets)) if not m.recurrent}
             self._stack = PolicyStack(list(wanted.values()))
         place = {id(m): i for i, m in enumerate(self._stack.models)}
         shape = (len(place), max(rows.size for _, rows in nets))
@@ -448,12 +450,11 @@ class MatchOpponents:
             index, used, rows = plan["batch"]
             out = self._stack.forward(obs[index])
             actions[rows] = self._to_actions(sample_actions(*(o[used] for o in out)), rows.size)
-            return
-        for model, rows in plan["nets"]:  # recurrent policies, one at a time
-            h = self._hidden
-            out = model.act(obs[rows], (h[0][:, rows], h[1][:, rows]))
+        for model, rows in plan["recurrent"]:  # one at a time
+            h, c = self._hidden[id(model)]
+            out = model.act(obs[rows], (h[:, rows], c[:, rows]))
             actions[rows] = self._to_actions(out, rows.size)
-            h[0][:, rows], h[1][:, rows] = out["hidden"]
+            h[:, rows], c[:, rows] = out["hidden"]
 
     def finish(self, arenas: np.ndarray, won: np.ndarray) -> None:
         """These arenas' matches ended (`won`: by the learner): draw new opponents."""
@@ -461,10 +462,9 @@ class MatchOpponents:
         for arena, learner_won in zip(arenas, won):
             self._pool.report(*self._playing[arena][:2], bool(learner_won))
             self._playing[arena] = self._draw()
-            if self._hidden is not None:
-                rows = slice(arena * self._team_size, (arena + 1) * self._team_size)
-                self._hidden[0][:, rows] = 0.0
-                self._hidden[1][:, rows] = 0.0
+            rows = slice(arena * self._team_size, (arena + 1) * self._team_size)
+            for h, c in self._hidden.values():
+                h[:, rows], c[:, rows] = 0.0, 0.0
 
 
 def opponent_slot_mask(num_arenas: int, players_per_arena: int, opponent_fraction: float) -> np.ndarray:

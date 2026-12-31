@@ -14,6 +14,10 @@ from ppo_agent import (
     _below_a_step,
     explore_loss,
     mirror_loss,
+    mirror_obs,
+    mirrored_state_after,
+    policy_from_state,
+    ppo_update,
     sample_actions,
     style_loss,
 )
@@ -115,11 +119,73 @@ def test_buffer_to_same_device_is_identity():
     assert b.to(CPU) is b
 
 
-# --- LSTM (recurrent) head -------------------------------------------------
+# --- LSTM policy (a memory beside the trunk) -------------------------------------------------
 
 def _lstm_model(obs_dim=24, lstm_hidden=12):
     torch.manual_seed(0)
-    return ActorCritic(obs_dim=obs_dim, hidden_size=16, num_layers=1, lstm_hidden=lstm_hidden)
+    model = ActorCritic(obs_dim=obs_dim, hidden_size=16, num_layers=1, lstm_hidden=lstm_hidden)
+    torch.nn.init.normal_(model.memory.weight)  # a memory in use
+    return model
+
+
+def _rollout(model, T, N, ends=()):
+    """A filled buffer and the state it ended in; `ends`: `(tick, slot)` of finished matches."""
+    buf = RolloutBuffer(T, N, features.OBS_DIM, CPU, lstm_hidden=model.lstm_hidden)
+    hidden = tuple(torch.randn(1, N, model.lstm_hidden) for _ in range(2))
+    buf.set_init_hidden(hidden)
+    for t in range(T):
+        obs = torch.randn(N, features.OBS_DIM)
+        out = model.act(obs, hidden)
+        done = np.array([(t, n) in ends for n in range(N)])
+        hidden = tuple(x * torch.as_tensor(~done).view(1, -1, 1) for x in out["hidden"])
+        buf.add(obs, out["raw_cont"], out["binary_action"], out["slot_action"], out["logprob"],
+                np.random.default_rng(t).normal(size=N).astype(np.float32), done, out["value"])
+    return buf, hidden
+
+
+def test_a_replayed_rollout_is_what_was_played():
+    model = _lstm_model(features.OBS_DIM)
+    buf, end = _rollout(model, 9, 4, ends={(2, 1), (5, 0), (5, 3), (8, 2)})
+    out = model.replay(buf.obs, (buf.init_h, buf.init_c), buf.done)
+    torch.testing.assert_close(out[4], buf.value)
+    logprob, _ = model.score(out, buf.raw_cont, buf.binary_action, buf.slot_action)
+    torch.testing.assert_close(logprob, buf.logprob, rtol=1e-4, atol=1e-4)
+    for got, played in zip(out[5], end):
+        torch.testing.assert_close(got, played)
+
+
+def test_the_mirrored_state_carries_over_to_the_next_rollout():
+    model = _lstm_model(features.OBS_DIM)
+    first, _ = _rollout(model, 5, 3, ends={(1, 2)})
+    second, _ = _rollout(model, 5, 3)
+    got = mirrored_state_after(model, second, mirrored_state_after(model, first, None))
+    obs, done = torch.cat([first.obs, second.obs]), torch.cat([first.done, second.done])
+    whole = model.replay(mirror_obs(obs), model.zero_hidden(3), done)[5]
+    for a, b in zip(got, whole):
+        torch.testing.assert_close(a, b)
+
+
+def test_an_lstm_policy_trains_with_every_loss_on_its_own_slots_only():
+    model = _lstm_model(features.OBS_DIM)
+    style = ActorCritic(hidden_size=16, num_layers=1)
+    buf, _ = _rollout(model, 6, 5, ends={(3, 1)})
+    start = {k: v.clone() for k, v in model.state_dict().items()}
+
+    def trained(**kwargs):
+        torch.manual_seed(1)
+        net = policy_from_state(start)
+        adv, ret = buf.compute_gae(torch.zeros(5), gamma=0.99, gae_lambda=0.95)
+        stats = ppo_update(net, torch.optim.SGD(net.parameters(), lr=0.01), buf, adv, ret, epochs=1,
+                           sample_mask=torch.tensor([True, True, False, True, False]), **kwargs)
+        assert all(np.isfinite(v) for v in stats.values()) and abs(stats["approx_kl"]) < 1e-3
+        return torch.cat([p.detach().flatten() for p in net.parameters()])
+
+    plain = trained()
+    for extra in ({"mirror_coef": 0.3}, {"style": style, "style_coef": 0.3}, {"explore_chance": 0.6}):
+        assert not torch.allclose(plain, trained(**extra)), extra
+    buf.obs[:, [2, 4]] += 5.0  # the opponents' slots
+    buf.logprob[:, [2, 4]] -= 5.0
+    torch.testing.assert_close(plain, trained())
 
 
 def test_lstm_forward_carries_and_returns_hidden():

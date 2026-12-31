@@ -44,7 +44,7 @@ import torch
 
 import features
 from env import CHECKPOINT_DIR, DEFAULT_SIM_BINARY, SelfPlayArenaEnv
-from evaluate import _sim_config_file, load_policy, policy_actions, resolve_checkpoint
+from evaluate import Player, _sim_config_file, load_policy, resolve_checkpoint
 from opponents import SCRIPTED_STYLES, STRAFE_HABITS, ScriptedOpponent, enemy0_offset
 
 TICKS_PER_SECOND = 20
@@ -238,16 +238,16 @@ def main() -> int:
 
     path = resolve_checkpoint(args.checkpoint, os.path.abspath(args.checkpoint_dir))
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
-    if ckpt.get("frame_stack", 1) != 1 or ckpt.get("arch", {}).get("lstm_hidden", 0):
-        raise SystemExit("probe_human.py only supports frame_stack=1 MLP checkpoints")
+    if ckpt.get("frame_stack", 1) != 1:
+        raise SystemExit("probe_human.py only supports frame_stack=1 checkpoints")
     config_path, owned = _sim_config_file(path, None, None)
     env = None
     try:
         env = SelfPlayArenaEnv(num_arenas=args.num_arenas, sim_binary=args.sim_binary, port=args.port,
                                sim_config_path=config_path, seed=args.seed)
-        model = load_policy(path, torch.device("cpu"), 1)
         team = env.num_slots // env.num_arenas // 2
         mine = (np.arange(env.num_slots) // team) % 2 == 0
+        player = Player(load_policy(path, torch.device("cpu"), 1), int(mine.sum()), args.sample)
         me, bot = Tracker(int(mine.sum())), Tracker(int((~mine).sum()))
         my_combos, bot_combos = ComboCounter(int(mine.sum())), ComboCounter(int((~mine).sum()))
         swings = SwingKinds(env.num_slots)
@@ -259,9 +259,10 @@ def main() -> int:
         obs = env.reset()
         for _ in range(args.ticks):
             actions = np.zeros((env.num_slots, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
-            actions[mine], _ = policy_actions(model, torch.as_tensor(obs[mine]), args.sample)
+            actions[mine] = player.actions(obs[mine])
             actions[~mine] = scripted.actions(obs[~mine])
             next_obs, _, dones, info = env.step(actions)
+            player.reset(dones[mine])
             me.update(obs[mine], actions[mine], dones[mine])
             bot.update(obs[~mine], actions[~mine], dones[~mine])
             dealt, taken = info["raw"][:, features.WIRE_DAMAGE_DEALT], info["raw"][:, features.WIRE_DAMAGE_TAKEN]
