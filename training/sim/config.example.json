@@ -163,6 +163,7 @@
     "loss": 100.0,
     "sweep_penalty": 0.0,
     "sprint_sweep_penalty": null,
+    "chase_sweep_bonus": 0.0,
     "weak_hit_penalty": null,
     "friendly_fire_penalty": 1.0,
     "approach_per_block": 0.0,

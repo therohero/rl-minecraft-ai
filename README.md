@@ -450,7 +450,8 @@ same), and `--reward-crit-bonus` for each full critical hit. `--reward-deflect-b
 deflection, the usual answer to somebody who crits all the time: a sprint hit within 0.6 s of
 being hit (30%), and another hit after it before the enemy hits back (the other 70%). `--reward-free-hit-bonus`
 pays for a charged hit with none taken within 8 ticks before or after it, so trading blows earns nothing.
-`--reward-sprint-sweep-penalty` and `--reward-weak-hit-penalty` price those two apart from other plain hits, and
+`--reward-sprint-sweep-penalty` and `--reward-weak-hit-penalty` price those two apart from other plain hits,
+`--reward-chase-sweep-bonus` pays for a sprint sweep on an enemy who backs off, and
 `--random-start-exchange 0.3` starts that share of the matches in the middle of a fight. The scripted opponents in
 the league fight in 17 styles (basic, comboing, critting, hit-selecting, punish-critting,
 standing idle, deflecting, flying out after each hit, lunging, double-critting, jump-resetting, baiting,

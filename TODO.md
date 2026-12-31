@@ -37,11 +37,13 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   an enemy's habits (like always jumping or strafing one way) and adapt within a fight. It starts as sword-v1.2
   with an LSTM added (`add_memory.py`; tested, plays the same at first). Stopped on 2026-12-31 after 260
   updates in favour of sword-v1.3: it played the same with its memory wiped. Try again from v1.3, for longer. Compare it with sword-v1.2 against the whole opponent archive, and with itself when its memory is wiped every tick: only that shows whether it uses it.
-- [ ] **Train sword-v1.3: hit without being hit back** (running, `feature/v1.3`). Most important is the share of free hits; it should
-  also beat every saved model and have no weak spot. It starts from v1.2-d_12400, which beats or ties every saved model but
-  jumps 52 times a minute. 5-11% of that one's hits are free against good models. Everything in the sword guide is wanted in it (the user's decision,
-  2026-12-31): "How to Actually Get Good at Minecraft PvP", Intel Edits, https://www.youtube.com/watch?v=G_-FqCxdnAE.
-  In training since 2026-12-31: `--reward-free-hit-bonus`, own prices for sprint sweeps and weak hits, looking away while
+- [ ] **Train sword-v1.3** (running, `feature/v1.3`): keep v1.2's 72% free hits against an opponent with human hands (`--human-opponents`),
+  beat every saved model, have no weak spot, and use everything in the sword guide (the user's decision, 2026-12-31):
+  "How to Actually Get Good at Minecraft PvP", Intel Edits, https://www.youtube.com/watch?v=G_-FqCxdnAE.
+  Both limits were measured with specialists trained for free hits alone: against v1.2-d, which hardly ever misses, 8-9% is all
+  there is (84% of both sides' swings come within a tick of each other), against its human-handed version 72%.
+  The first run (from v1.2-d_12400) won against nearly all models but got only 65% there, and never used a sprint sweep.
+  In training since 2026-12-31: `--reward-free-hit-bonus`, own prices for sprint sweeps and weak hits, `--reward-chase-sweep-bonus`, looking away while
   flying out, `--random-start-exchange`, and opponents that jump-reset, bait, wait, uppercut, hop, sweep and hit weakly.
   To check on the finished model, and to train on purpose if it doesn't use them:
   - [ ] **Win the way back in.** About 75% of the model's hits come right after the two were over 4.5 blocks apart, but

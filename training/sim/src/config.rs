@@ -601,6 +601,9 @@ pub struct RewardConfig {
     /// sprint hit. It pushes less, so an enemy who backs off stays in reach. `null` =
     /// `sweep_penalty`.
     pub sprint_sweep_penalty: Option<f32>,
+    /// Extra reward for a sprint sweep on an enemy who is moving away, which is what it
+    /// is for: it pushes less than a sprint hit, so they stay in reach (default 0 = off).
+    pub chase_sweep_bonus: f32,
     /// What a weak hit costs instead, one before the weapon recharged. `null` =
     /// `sweep_penalty`.
     pub weak_hit_penalty: Option<f32>,
@@ -677,6 +680,7 @@ impl Default for RewardConfig {
             loss: 100.0,
             sweep_penalty: 0.0,
             sprint_sweep_penalty: None,
+            chase_sweep_bonus: 0.0,
             weak_hit_penalty: None,
             friendly_fire_penalty: 1.0,
             approach_per_block: 0.0,

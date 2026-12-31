@@ -121,6 +121,7 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_loss": ("reward", "loss"),
     "reward_sweep_penalty": ("reward", "sweep_penalty"),
     "reward_sprint_sweep_penalty": ("reward", "sprint_sweep_penalty"),
+    "reward_chase_sweep_bonus": ("reward", "chase_sweep_bonus"),
     "reward_weak_hit_penalty": ("reward", "weak_hit_penalty"),
     "reward_free_hit_bonus": ("reward", "free_hit_bonus"),
     "random_start_exchange": (None, "random_start_exchange"),
@@ -618,6 +619,13 @@ def main():
         default=None,
         help="what a sprint sweep (charged hit with W still held after a sprint hit) costs instead of "
         "--reward-sweep-penalty (sim default: the same).",
+    )
+    sim.add_argument(
+        "--reward-chase-sweep-bonus",
+        type=float,
+        default=None,
+        help="(sim default 0 = off) extra reward for a sprint sweep on an enemy who is moving away: it pushes "
+        "less than a sprint hit, so they stay in reach.",
     )
     sim.add_argument(
         "--reward-weak-hit-penalty",

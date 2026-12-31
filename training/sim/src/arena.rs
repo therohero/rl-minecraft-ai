@@ -119,6 +119,8 @@ pub(crate) struct StepEvents {
     pub weak: bool,
     /// `swept` with W still held after a sprint hit.
     pub sprint_sweep: bool,
+    /// A `sprint_sweep` on somebody who is moving away.
+    pub chase_sweep: bool,
     pub won: bool,
     pub lost: bool,
     pub done: bool,
@@ -168,7 +170,7 @@ impl StepEvents {
         reward -= self.friendly_damage * r.friendly_fire_penalty;
         reward += self.shaping;
         reward += self.combo * r.combo_bonus + self.deflected * r.deflect_bonus + self.free_hit * r.free_hit_bonus;
-        reward += self.crit as u8 as f32 * r.crit_bonus;
+        reward += self.crit as u8 as f32 * r.crit_bonus + self.chase_sweep as u8 as f32 * r.chase_sweep_bonus;
         reward -= self.turn * r.turn_penalty
             + self.turn_jerk * r.turn_jerk_penalty
             + self.aim_error * r.aim_error_penalty
@@ -2168,6 +2170,25 @@ mod tests {
         assert_eq!([price(true, false, &r), price(false, true, &r), price(false, false, &r)], [0.5; 3]);
         (r.sprint_sweep_penalty, r.weak_hit_penalty) = (Some(0.0), Some(0.25));
         assert_eq!([price(true, false, &r), price(false, true, &r), price(false, false, &r)], [0.25, 0.0, 0.5]);
+    }
+
+    #[test]
+    fn a_chase_sweep_needs_an_enemy_who_backs_off() {
+        let hit = |away: f32, spent: bool| {
+            let mut a = duel(combat::MAX_HP, combat::MAX_HP);
+            a.players[1].vel.z = away * (a.players[1].pos.z - a.players[0].pos.z).signum();
+            a.players[0].time_since_last_attack = FULLY_CHARGED;
+            (a.players[0].sprinting, a.players[0].sprint_spent) = (true, spent);
+            let mut ev = [StepEvents::default(); 2];
+            a.click(0, &Action { move_z: 1.0, sprint: true, attack: true, ..Action::NOOP }, &mut ev);
+            ev[0].chase_sweep
+        };
+        assert!(hit(0.1, true));
+        assert!(!hit(-0.1, true), "running in");
+        assert!(!hit(0.0, true), "standing");
+        assert!(!hit(0.1, false), "a sprint hit");
+        let r = crate::config::RewardConfig { chase_sweep_bonus: 0.5, ..Default::default() };
+        assert_eq!(StepEvents { chase_sweep: true, ..Default::default() }.reward_with(&r), 0.5);
     }
 
     #[test]
