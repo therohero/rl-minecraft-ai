@@ -13,8 +13,7 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
 - [ ] **Scripted opponents that play the new kits.** They only swing the sword, so a from-scratch run has nobody
   to learn totems, potions or crystals from.
 - [ ] **Match length, arena size and network size for the big kits.** The defaults (90 s, radius 12, 2x256) fit sword.
-- [ ] **Confirm the axe and sword kits.** The wiki gives sword
-  Sharpness V and three Protection IV pieces, where ours has none and two. sword-v1.1 trains on ours.
+- [ ] **Confirm the axe kit.** The sword kit is right (the user confirmed it).
 - [ ] Durability (an elytra in the mace kit lasts 150 s) and bottles o' enchanting.
 
 ## Training (`training/`)
@@ -30,8 +29,9 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   (idle 100%, crit 99.8%, select 99.9%, punish 94.7%, combo 98.6%, basic 98.9%), beats sword-v1 96% of the time and
   turns around live in 10 of 10 tries. Open: does its jumping (27 a minute) look natural, and 2-3% of its hits
   are still neither sprint hits nor crits (the user wants none; sword-v1 had 40%).
-- [ ] **A policy that jumps and crits all the time still beats sword-v1.1** (exploiters 7 and 8 of the league win about
-  62%, at 85 jumps a minute). Another league round didn't change that. Beating it may need more jumping than the user wants.
+- [ ] **Train sword-v1.2** (running since 2026-12-31). Goals: beat every exploiter, also the two that jump and crit
+  all the time (sword-v1.1 wins 37% against them), punish at least 96%, and no plain or sweep hits (4.6% of
+  sword-v1.1's hits when counted at the swing, most of them while still rising in a jump).
 - [ ] **Measure sword-v1.1 at 50, 100 and 200 ms ping live.** The sim now has late
   attacks and knockback, pings up to 200 ms and lag spikes, but live it was only ever
   tested at about 0 ms.
