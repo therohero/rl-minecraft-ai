@@ -7,6 +7,7 @@ import torch
 
 import features
 from opponents import (
+    HumanHands,
     MatchOpponents,
     OpponentPool,
     SCRIPTED_STYLES,
@@ -366,3 +367,47 @@ def test_policies_with_and_without_a_memory_play_side_by_side():
     assert play() == [1, 2, 2]
     assert seen[0] == [0.0, 0.0] and 0.0 not in seen[1], "remembers the match"
     assert seen[2][0] != 0.0 and seen[2][1] == 0.0, "and forgets it when it is over"
+
+
+def _hands(rows, share=1.0):
+    hands = HumanHands(rows, share, np.random.default_rng(0))
+    for k in range(rows):
+        hands.draw(slice(k, k + 1), can_be_human=True)
+    return hands
+
+
+def test_human_hands_are_late_and_never_click_without_charge():
+    n = 200
+    hands, frame = _hands(n), _obs_with_enemy(0.0, 0.0, 2.5, n=n)
+    frame[:, 9] = 0.5
+    seen = []
+    for t in range(1, 6):
+        actions = np.zeros((n, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
+        actions[:, 1], actions[:, 5] = t, 1.0
+        hands.apply(frame, actions)
+        seen.append(actions[:, 1])
+        assert not actions[:, 5].any(), "waits for the charge"
+    assert set(5 - seen[-1]) == {1, 2}, "one or two ticks late"
+    frame[:, 9] = 1.0
+    hands.apply(frame, actions)
+    assert set(np.unique(actions[:, 5])) <= {0.0, 2.0} and actions[:, 5].any(), "and then clicks even at thin air"
+
+
+def test_human_hands_swing_early_but_not_at_nobody():
+    n = 400
+    for z, early in ((3.4, True), (4.5, False), (-2.0, False)):
+        frame = _obs_with_enemy(0.0, 0.0, z, n=n)
+        frame[:, 9] = 1.0
+        actions = np.zeros((n, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
+        _hands(n).apply(frame, actions)
+        assert actions[:, 5].any() == early
+
+
+def test_only_the_share_gets_human_hands_and_its_results_are_not_counted():
+    draws = [("scripted", "basic", None), ("scripted", "idle", None), ("none", None, None)] * 200
+    pool = _FixedPool(draws + draws)
+    opp = MatchOpponents(pool, np.random.default_rng(0), 1.0, num_arenas=600, team_size=1, to_actions=None, human_share=0.4)
+    human = opp._hands.human.copy()
+    assert 0.3 < human[::3].mean() < 0.5 and not human[1::3].any() and not human[2::3].any()
+    opp.finish(np.arange(600), np.ones(600, dtype=bool))
+    assert len(pool.reports) == (~human).sum()

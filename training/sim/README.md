@@ -30,7 +30,9 @@ to train a policy against:
   round-trip takes nothing, even though the laggy attacker's screen showed
   a clean hit - only the swing (and its attack-cooldown reset) happened.
   Attacking with nobody under the crosshair does nothing and keeps the
-  weapon charged, because neither live client clicks at thin air
+  weapon charged, because neither live client clicks at thin air. A person does:
+  an `attack` of 2 instead of 1 costs the charge then, as in vanilla (the
+  trainer's opponents with human hands use it)
 - vanilla's attack-charge damage scaling, critical hits (falling, not in
   water, not sprinting), sprint-hit knockback - **a landed sprint-hit
   uses up your sprint**: like on a real server, holding W keeps you fast but

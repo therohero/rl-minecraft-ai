@@ -86,6 +86,7 @@ fn every_kit_survives_random_play() {
                             pitch_delta: rng.gen_range(-0.2..0.2),
                             jump: rng.gen(),
                             attack: rng.gen(),
+                            click_air: false,
                             sprint: rng.gen(),
                             use_item: rng.gen(),
                             sneak: rng.gen_bool(0.1),

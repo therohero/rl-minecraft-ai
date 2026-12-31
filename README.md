@@ -383,6 +383,20 @@ field on the `/act` request/response, zeroed at each episode boundary (see
 `azalea-bot/README.md`'s "Recurrent (`--lstm`) checkpoints" section for the
 wire contract).
 
+### Opponents with human hands (`--human-opponents`)
+
+A trained policy only clicks when it is sure to hit: it misses about 1% of its
+charged swings. A person misses half of them, often by clicking just before the
+enemy is in reach, and then has no charge for 0.6 s. Against opponents that never
+miss, a policy never sees that opening and learns to trade hits instead.
+
+`--human-opponents 0.4` gives 40% of the opponents a person's hands
+(`HumanHands` in `opponents.py`): they act 1-2 ticks late, their aim drifts, and
+they swing too early. A click at thin air costs them the charge, as in vanilla
+(for policies it doesn't, because neither live client clicks there). The
+settings were matched to recorded fights. Matches against them don't count for
+the win rates that decide which pinned opponents come up most.
+
 ### Exploiter league
 
 A policy always has a hole that none of its practice opponents found, and a person
