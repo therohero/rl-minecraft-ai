@@ -179,8 +179,7 @@ impl StepEvents {
 }
 
 /// How common each range of pings (ms) is: `(share, from, to)`.
-const PING_BANDS: [(f32, f32, f32); 4] =
-    [(0.45, 20.0, 50.0), (0.30, 50.0, 125.0), (0.17, 5.0, 20.0), (0.08, 125.0, 200.0)];
+const PING_BANDS: [(f32, f32, f32); 3] = [(0.55, 20.0, 50.0), (0.25, 50.0, 90.0), (0.20, 5.0, 20.0)];
 
 /// A player's ping for one match, within the configured limits.
 fn roll_ping(rng: &mut StdRng) -> f32 {
@@ -2387,10 +2386,10 @@ mod tests {
     }
 
     #[test]
-    fn most_pings_are_20_to_50_and_few_are_above_125() {
+    fn most_pings_are_20_to_50_and_none_above_90() {
         let mut rng = StdRng::seed_from_u64(3);
         let pings: Vec<f32> = (0..10_000).map(|_| roll_ping(&mut rng)).collect();
-        assert!(pings.iter().all(|p| (5.0..=200.0).contains(p)));
+        assert!(pings.iter().all(|p| (5.0..=90.0).contains(p)));
         for (share, from, to) in PING_BANDS {
             let got = pings.iter().filter(|p| (from..to).contains(*p)).count() as f32 / 10_000.0;
             assert!((got - share).abs() < 0.02, "{from} to {to} ms: {got}");

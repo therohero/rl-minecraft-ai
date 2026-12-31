@@ -162,6 +162,28 @@ class Tracker:
         }
 
 
+PLAIN, SPRINT, CRIT = range(3)
+
+
+class SwingKinds:
+    """What kind of hit each player's last swing was. It is decided when the swing
+    starts; with ping the damage comes ticks later, when a sprint hit has already
+    ended the attacker's sprint."""
+
+    _CHARGE, _SPRINT_READY = 9, 29
+
+    def __init__(self, n: int) -> None:
+        self.kind = np.zeros(n, dtype=int)
+
+    def update(self, before: np.ndarray, after: np.ndarray, swept: np.ndarray) -> np.ndarray:
+        """`before` / `after`: observations around one step; `swept`: its plain-hit flags."""
+        was, now = before[:, self._CHARGE], after[:, self._CHARGE]
+        swung = (now < was) | ((now == was) & (now < 0.5))
+        kind = np.where(swept, PLAIN, np.where(before[:, self._SPRINT_READY] > 0.5, SPRINT, CRIT))
+        self.kind = np.where(swung, kind, self.kind)
+        return self.kind
+
+
 class ComboCounter:
     """Share of hits that continue a combo (landed since the last hit taken) and
     of hits with sprint knockback."""
@@ -228,6 +250,7 @@ def main() -> int:
         mine = (np.arange(env.num_slots) // team) % 2 == 0
         me, bot = Tracker(int(mine.sum())), Tracker(int((~mine).sum()))
         my_combos, bot_combos = ComboCounter(int(mine.sum())), ComboCounter(int((~mine).sum()))
+        swings = SwingKinds(env.num_slots)
         won = lost = drawn = 0
         styles = SCRIPTED_STYLES if args.style == "all" else (args.style,)
         style_of = np.arange(env.num_arenas) * team % len(styles)
@@ -242,9 +265,8 @@ def main() -> int:
             me.update(obs[mine], actions[mine], dones[mine])
             bot.update(obs[~mine], actions[~mine], dones[~mine])
             dealt, taken = info["raw"][:, features.WIRE_DAMAGE_DEALT], info["raw"][:, features.WIRE_DAMAGE_TAKEN]
-            # Neither a plain hit nor (falling only) a critical one.
-            plain_hit = info["raw"][:, features.WIRE_SWEPT] > 0.5
-            sprint_hit = ~plain_hit & (obs[:, 29] > 0.5)
+            kind = swings.update(obs, next_obs, info["raw"][:, features.WIRE_SWEPT] > 0.5)
+            sprint_hit, plain_hit = kind == SPRINT, kind == PLAIN
             for counter, rows in ((my_combos, mine), (bot_combos, ~mine)):
                 counter.update(dealt[rows], taken[rows], dones[rows], sprint_hit[rows], plain_hit[rows])
             first = np.arange(env.num_arenas) * 2 * team

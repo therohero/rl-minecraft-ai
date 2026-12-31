@@ -861,7 +861,7 @@ impl Default for SimConfig {
             slope_sample_distance: 1.0,
             min_ping_ms: 5.0,
             max_ping_ms: 200.0,
-            ping_jitter_ms: 15.0,
+            ping_jitter_ms: 5.0,
             lag_spikes_per_minute: 0.0,
             lag_spike_max_ms: 200.0,
             splash_potions: SplashPotionLoadout::default(),

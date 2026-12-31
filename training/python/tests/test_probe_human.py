@@ -4,7 +4,7 @@ import numpy as np
 
 import features
 from opponents import enemy0_offset
-from probe_human import ComboCounter, Tracker
+from probe_human import CRIT, PLAIN, SPRINT, ComboCounter, SwingKinds, Tracker
 
 
 def _run(yaw_per_tick, rel=(0.0, 2.0), attack=False, ticks=200):
@@ -101,6 +101,21 @@ def test_one_sided_strafing_and_w_taps():
     assert s["strafe_one_side_pct"] == 50
     assert math.isclose(s["w_taps_per_s"], 1.9)  # tick 0 has nothing to release
     assert _strafe(lambda i: 0.0)["straight_forward_pct"] == 100
+
+
+def test_a_hit_keeps_its_kind_until_the_late_damage_arrives():
+    def obs(charge, sprint_ready):
+        o = np.zeros((1, features.OBS_DIM), dtype=np.float32)
+        o[0, 9], o[0, 29] = charge, sprint_ready
+        return o
+
+    no, yes = np.array([False]), np.array([True])
+    for ready, swept, kind in ((1, no, SPRINT), (0, no, CRIT), (1, yes, PLAIN)):
+        s = SwingKinds(1)
+        assert s.update(obs(1.0, ready), obs(0.1, 0), swept)[0] == kind
+        # With ping the damage comes now, and the sprint is over.
+        assert s.update(obs(0.1, 0), obs(0.2, 0), no)[0] == kind
+        assert s.update(obs(1.0, 0), obs(1.0, 1), no)[0] == kind, "fully charged, no swing"
 
 
 def test_crits_are_told_from_sprint_hits_by_their_damage():

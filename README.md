@@ -410,7 +410,9 @@ enemy, so they telescope to a small bounded total per match and can't be
 farmed by oscillating), and `--reward-draw-penalty` charges an equal-HP
 timeout. Start small, e.g. `--reward-approach-per-block 0.05
 --reward-aim-bonus 0.05 --reward-draw-penalty 2`. `train_from_episodes.py`
-mirrors the two potentials (`--approach-per-block`, `--aim-bonus`).
+mirrors the two potentials (`--approach-per-block`, `--aim-bonus`). Turn the approach
+reward off once the policy finds its enemy: knocking somebody away also costs it, so it
+works against sprint hits and combos (at 0.1, ten times what the hit itself earned).
 
 To make fights less one-sided, `--reward-combo-bonus` pays extra for each
 further hit in a row landed without being hit back (and costs the victim the
