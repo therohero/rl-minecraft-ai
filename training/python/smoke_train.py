@@ -256,10 +256,10 @@ def check_pot(run: Runner) -> None:
     """The pot kit with --explore-potions, and probe_potions.py on its checkpoint."""
     ckpt = os.path.join(run.tmp, "pot_kit")
     run.say("pot kit run: --explore-potions")
-    out = run.train(ckpt, 3, fresh=True, extra=[
+    out = run.train(ckpt, 4, fresh=True, extra=[
         "--kit", "pot", "--natural-regen", "--explore-potions", "0.1",
         "--opponent-fraction", "0.5", "--scripted-opponent-prob", "1"])
-    _require(_last_update_in_log(out) == 3, "the pot run stopped early", out)
+    _require(_last_update_in_log(out) == 4, "the pot run stopped early", out)
     probe = run.command([
         sys.executable, os.path.join(HERE, "probe_potions.py"), "--checkpoint", os.path.join(ckpt, "latest.pt"),
         "--sim-binary", run.sim_binary, "--port", str(run.port), "--ticks", "300", "--num-arenas", "10", "--sample", "--json"],
