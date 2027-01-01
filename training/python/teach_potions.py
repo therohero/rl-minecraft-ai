@@ -8,6 +8,9 @@ opponents and learns what the teacher would do in every situation it gets into
 (DAgger), so it also learns to get back into the fight. It fights as before.
 
     python training/python/teach_potions.py sword.pt runs/x/latest.pt --sim-config pot.json
+
+With --effects-only it leaves the healing to the policy. Set the sim config's
+`random_start_effects` then, as few matches last until the effects run out.
 """
 
 import argparse
@@ -47,16 +50,19 @@ def without_potions(obs: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def teacher_actions(fighter: ActorCritic, obs: torch.Tensor, lesson: torch.Tensor) -> tuple:
-    """`(raw continuous actions, button chances, slot)` the copy should have."""
-    mean, _, buttons, *_ = fighter(without_potions(obs))
-    _, due, slot, use, pitch = lesson.unbind(-1)
-    mean, chance, due = mean.clamp(-MAX_RAW, MAX_RAW), torch.sigmoid(buttons), due > 0.5
+def teacher_actions(fighter: ActorCritic, obs: torch.Tensor, lesson: torch.Tensor, effects_only: bool = False) -> tuple:
+    """`(raw continuous actions, button chances, slot chances)` the copy should have."""
+    mean, _, buttons, slots, *_ = fighter(obs if effects_only else without_potions(obs))
+    due, aiming, slot, use, pitch = lesson.unbind(-1)
+    mean, chance, aiming = mean.clamp(-MAX_RAW, MAX_RAW), torch.sigmoid(buttons), aiming > 0.5
     limit = float(np.tanh(MAX_RAW))
-    mean[:, PITCH] = torch.where(due, torch.atanh(pitch.clamp(-limit, limit)), mean[:, PITCH])
-    chance[:, ATTACK] = torch.where(due, 0.0, chance[:, ATTACK])
-    chance[:, USE] = use
-    return mean, chance, slot.long()
+    mean[:, PITCH] = torch.where(aiming, torch.atanh(pitch.clamp(-limit, limit)), mean[:, PITCH])
+    chance[:, ATTACK] = torch.where(aiming, 0.0, chance[:, ATTACK])
+    # A fighter that can heal keeps its own way of doing it.
+    scripted = due > 0.5 if effects_only else torch.ones_like(aiming)
+    chance[:, USE] = torch.where(scripted, use, chance[:, USE])
+    wanted = F.one_hot(slot.long(), slots.shape[1]).to(slots.dtype)
+    return mean, chance, torch.where(scripted[:, None], wanted, torch.softmax(slots, -1))
 
 
 def copy_loss(out: tuple, mean: torch.Tensor, chance: torch.Tensor, slot: torch.Tensor) -> torch.Tensor:
@@ -72,7 +78,7 @@ def copy_loss(out: tuple, mean: torch.Tensor, chance: torch.Tensor, slot: torch.
 
 
 def teach(fighter: ActorCritic, env: SelfPlayArenaEnv, device: torch.device, rounds: int, ticks: int, steps: int,
-          batch: int, lr: float, memory: int = 12) -> ActorCritic:
+          batch: int, lr: float, effects_only: bool = False, memory: int = 12) -> ActorCritic:
     """Returns the copy. Every round plays `ticks` ticks and takes `steps` steps on the last `memory` rounds."""
     student = copy.deepcopy(fighter).train()
     student.continuous_log_std.requires_grad_(False)
@@ -88,14 +94,14 @@ def teach(fighter: ActorCritic, env: SelfPlayArenaEnv, device: torch.device, rou
         rows, lessons = [], []
         for _ in range(ticks):
             mine = torch.as_tensor(obs[0::2]).to(device)
-            lesson = torch.from_numpy(potion_lesson(obs[0::2])).to(device)
-            mean, chance, slot = teacher_actions(fighter, mine, lesson)
+            lesson = torch.from_numpy(potion_lesson(obs[0::2], not effects_only)).to(device)
+            mean, chance, slot = teacher_actions(fighter, mine, lesson, effects_only)
             with torch.no_grad():
                 own = student.act(mine)
             out = {
                 "squashed_cont": torch.where(teacher_plays[:, None], torch.tanh(mean), own["squashed_cont"]),
                 "binary_action": torch.where(teacher_plays[:, None], torch.bernoulli(chance), own["binary_action"]),
-                "slot_action": torch.where(teacher_plays, slot, own["slot_action"]),
+                "slot_action": torch.where(teacher_plays, torch.multinomial(slot, 1)[:, 0], own["slot_action"]),
             }
             rows.append(mine)
             lessons.append(lesson)
@@ -104,14 +110,14 @@ def teach(fighter: ActorCritic, env: SelfPlayArenaEnv, device: torch.device, rou
             obs, *_ = env.step(actions)
         seen = [*seen, (torch.cat(rows), torch.cat(lessons))][-memory:]
         all_obs, all_lessons = (torch.cat(x) for x in zip(*seen))
-        due = torch.nonzero(all_lessons[:, 1] > 0.5).flatten()
+        due = torch.nonzero(all_lessons[:, 0] > 0.5).flatten()
         total = 0.0
         for _ in range(steps):
             pick = torch.randint(len(all_obs), (batch,), device=device)
             if len(due):
                 k = int(batch * DUE_SHARE)
                 pick[:k] = due[torch.randint(len(due), (k,), device=device)]
-            loss = copy_loss(student(all_obs[pick]), *teacher_actions(fighter, all_obs[pick], all_lessons[pick]))
+            loss = copy_loss(student(all_obs[pick]), *teacher_actions(fighter, all_obs[pick], all_lessons[pick], effects_only))
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(student.parameters(), 1.0)
@@ -133,6 +139,8 @@ def main() -> None:
     ap.add_argument("new")
     ap.add_argument("--sim-config", required=True, help="JSON sim config with the kit to learn")
     ap.add_argument("--sim-binary", default=DEFAULT_SIM_BINARY)
+    ap.add_argument("--effects-only", action="store_true",
+                    help="for a policy that already heals: only teach it to renew strength, speed and regeneration")
     ap.add_argument("--num-arenas", type=int, default=256)
     ap.add_argument("--rounds", type=int, default=150)
     ap.add_argument("--ticks", type=int, default=32, help="played per round")
@@ -155,7 +163,7 @@ def main() -> None:
         env = SelfPlayArenaEnv(num_arenas=args.num_arenas, sim_binary=args.sim_binary, port=args.port, sim_config_path=config, seed=args.seed)
         device = torch.device(args.device)
         fighter = policy_from_state(ckpt["model_state_dict"]).to(device).eval()
-        student = teach(fighter, env, device, args.rounds, args.ticks, args.steps, args.batch, args.lr)
+        student = teach(fighter, env, device, args.rounds, args.ticks, args.steps, args.batch, args.lr, args.effects_only)
     finally:
         if env is not None:
             env.close()

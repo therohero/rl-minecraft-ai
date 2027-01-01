@@ -29,7 +29,7 @@ def test_the_copy_learns_to_look_down_throw_and_take_the_sword_again():
     fighter = ActorCritic(obs_dim=features.OBS_DIM, hidden_size=32, num_layers=1)
     obs = _situations()
     lesson = torch.from_numpy(potion_lesson(obs.numpy()))
-    assert lesson[:, 0].all() and lesson[:, 1].tolist() == [0, 1, 1, 0]
+    assert lesson[:, 0].tolist() == lesson[:, 1].tolist() == [0, 1, 1, 0]
 
     student = ActorCritic(obs_dim=features.OBS_DIM, hidden_size=32, num_layers=1)
     goal = teacher_actions(fighter, obs, lesson)
@@ -52,5 +52,22 @@ def test_without_potions_the_teacher_only_fights():
     obs[:, features.inventory_offset() : features.inventory_offset() + features.OBS_INVENTORY_FLOATS + features.HOTBAR_SLOTS] = 0.0
     lesson = torch.from_numpy(potion_lesson(obs.numpy()))
     mean, chance, slot = teacher_actions(fighter, obs, lesson)
-    assert not lesson[:, :2].any() and not slot.any() and not chance[:, 3].any()
+    assert not lesson[:, :2].any() and (slot.argmax(-1) == 0).all() and not chance[:, 3].any()
     assert torch.allclose(mean, fighter(without_potions(obs))[0].clamp(-2, 2))
+
+
+def test_a_policy_that_heals_keeps_its_own_way_and_only_learns_to_renew_effects():
+    fighter = ActorCritic(obs_dim=features.OBS_DIM, hidden_size=16, num_layers=1)
+    obs = _situations()
+    obs[:, [features.inventory_offset() + item - 1 for item in (15, 16, 33)]] = 3 / 16
+    effects = [features.effects_offset() + e for e in (0, 2, 4)]
+    obs[:, effects] = 0.5
+    obs[0, effects[1]] = 0.0  # strength ran out, and the enemy is far away
+    obs[0, features.others_offset() + 4] = 8.0
+    lesson = torch.from_numpy(potion_lesson(obs.numpy(), heal=False))
+    assert lesson[:, 0].tolist() == [1, 0, 0, 0], "being hurt is left to the policy"
+    _, chance, slot = teacher_actions(fighter, obs, lesson, effects_only=True)
+    _, _, buttons, slots, *_ = fighter(obs)
+    assert slot[0].argmax() == 2 and slot[0].max() == 1, "fetches it to the first empty slot"
+    assert torch.allclose(slot[1:], torch.softmax(slots, -1)[1:])
+    assert torch.allclose(chance[1:, 3], torch.sigmoid(buttons)[1:, 3])

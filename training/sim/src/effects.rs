@@ -145,6 +145,18 @@ impl StatusEffects {
         }
     }
 
+    /// Leave `share` (0..1) of the time each running effect has left, drawn anew for each.
+    pub fn shorten(&mut self, mut share: impl FnMut() -> f32) {
+        for slot in &mut self.slots {
+            if let Some(a) = slot {
+                a.ticks_left = (a.ticks_left as f32 * share()) as u32;
+                if a.ticks_left == 0 {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
     pub fn has(&self, effect: Effect) -> bool {
         self.slots[effect.index()].is_some()
     }
@@ -253,6 +265,17 @@ mod tests {
         e.apply(Effect::Speed, 0, 100 * SEC);
         e.apply(Effect::Speed, 1, SEC); // shorter but stronger
         assert_eq!(e.get(Effect::Speed).unwrap().0, 1);
+    }
+
+    #[test]
+    fn shortened_effects_keep_their_share_and_end_at_zero() {
+        let mut e = StatusEffects::default();
+        e.apply(Effect::Speed, 1, 100);
+        e.apply(Effect::Strength, 1, 100);
+        let mut shares = [0.25, 0.0].into_iter();
+        e.shorten(|| shares.next().unwrap());
+        assert_eq!(e.get(Effect::Speed), Some((1, 25)));
+        assert!(!e.has(Effect::Strength));
     }
 
     #[test]

@@ -451,6 +451,12 @@ impl Arena {
                 }
                 let yaw = yaw_towards(Vec3::new(pos.x, 0.0, pos.z), enemy_centroid);
                 self.players[idx].respawn(pos, yaw, &l);
+                // No draw when it is off, so that seeded runs stay the same.
+                let chance = cfg().random_start_effects;
+                if chance > 0.0 && self.rng.gen::<f32>() < chance {
+                    let rng = &mut self.rng;
+                    self.players[idx].effects.shorten(|| rng.gen());
+                }
                 if mid_fight {
                     match chasing {
                         Some(chaser) => put_in_chase(&mut self.players[idx], chaser == team, &mut self.rng),

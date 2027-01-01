@@ -91,17 +91,19 @@ POTION_HABITS = ("rush", "run", "save", "waste", "none")
 _HEAL_BELOW = np.array([0.45, 0.6, 0.25, 0.8, 0.0], dtype=np.float32)  # share of full health
 
 
-def _throw_potions(obs: np.ndarray, habit: np.ndarray, rows: np.ndarray) -> None:
+def _throw_potions(obs: np.ndarray, habit: np.ndarray, rows: np.ndarray, heal: bool = True) -> np.ndarray:
     """Lets action `rows` of players with splash potions use them, in place.
 
     A potion breaks where it lands, so the thrower looks down first. The one in the off-hand
     goes first, with the sword still in hand. Selecting one on the hotbar and throwing it
     takes one tick and leaves an empty slot; others get there by hotkey, and the slot
-    action 0 of every other tick takes the sword again."""
+    action 0 of every other tick takes the sword again.
+
+    Without `heal` it only renews the effects. Returns in which rows a potion is due."""
     have = {item: obs[:, features.inventory_offset() + item - 1] > 0 for item in features.SPLASH_EFFECTS}
     user = (habit != POTION_HABITS.index("none")) & np.any(list(have.values()), axis=0)
     if not user.any():
-        return
+        return user
     e = enemy0_offset()
     present, rel_x, rel_z = obs[:, e] > 0.5, obs[:, e + 2], obs[:, e + 4]
     far = ~present | (np.hypot(rel_x, rel_z) > 4.0)
@@ -109,7 +111,7 @@ def _throw_potions(obs: np.ndarray, habit: np.ndarray, rows: np.ndarray) -> None
     selected = np.rint(obs[:, features.SELF_SLOT] * (features.HOTBAR_SLOTS - 1)).astype(int)
     held = hotbar[np.arange(len(obs)), selected]
 
-    low = user & (obs[:, 0] < _HEAL_BELOW[habit])
+    low = user & heal & (obs[:, 0] < _HEAL_BELOW[habit])
     want = np.where(low & have[features.SPLASH_HEALING], features.SPLASH_HEALING, 0)
     for item, effect in features.SPLASH_EFFECTS.items():
         if effect is not None:
@@ -128,7 +130,7 @@ def _throw_potions(obs: np.ndarray, habit: np.ndarray, rows: np.ndarray) -> None
     cap = min(ScriptedOpponent._MAX_TURN, float(features.active_constants().max_look_delta))
     rows[:, 3] = np.where(aiming, np.clip(1.35 - pitch, -cap, cap), rows[:, 3])
     rows[:, 5] = np.where(aiming, 0.0, rows[:, 5])
-    rows[:, 7] = np.where(throw, 1.0, rows[:, 7])
+    rows[:, 7] = np.where(aiming, throw, rows[:, 7])
     rows[:, 9] = np.where(throw & ~off_hand, on_bar.argmax(1), rows[:, 9])
 
     # A potion that is needed now but still in the inventory goes to an empty slot, or
@@ -136,7 +138,7 @@ def _throw_potions(obs: np.ndarray, habit: np.ndarray, rows: np.ndarray) -> None
     empty = hotbar == 0
     bring = (want > 0) & ~aiming
     spare = features.healing_count(obs) > (hotbar == features.SPLASH_HEALING).sum(1) + (features.off_hand_item(obs) == features.SPLASH_HEALING)
-    refill = user & (want == 0) & far & empty.any(1) & spare
+    refill = user & heal & (want == 0) & far & empty.any(1) & spare
     slot = np.where(empty.any(1), empty.argmax(1), features.HOTBAR_SLOTS - 1)
     ready = (held == 0) | (selected == slot)
     hotkey = features.HOTBAR_SLOTS + np.where(bring, want, features.SPLASH_HEALING)
@@ -146,20 +148,19 @@ def _throw_potions(obs: np.ndarray, habit: np.ndarray, rows: np.ndarray) -> None
     rows[:, 2] = np.where(flee, np.clip(np.arctan2(rel_x, -rel_z), -cap, cap), rows[:, 2])
     rows[:, 1], rows[:, 6] = np.where(flee, 1.0, rows[:, 1]), np.where(flee, 1.0, rows[:, 6])
     rows[:, 5] = np.where(flee, 0.0, rows[:, 5])
+    return want > 0
 
 
-def potion_lesson(obs: np.ndarray) -> np.ndarray:
+def potion_lesson(obs: np.ndarray, heal: bool = True) -> np.ndarray:
     """What the "rush" habit would do with its potions in each row of policy inputs, for
-    `teach_potions.py`: `[rows, 5]` with whether there is anything to
-    teach (it has potions), whether one is due now, the slot action, the use button,
-    and the pitch action (-1 to 1)."""
+    `teach_potions.py`: `[rows, 5]` with whether a potion is due (being fetched or
+    thrown), whether it is time to look down for it, the slot action, the use button,
+    and the pitch action (-1 to 1). Without `heal`: only for strength, speed and regeneration."""
     rows = np.zeros((len(obs), features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
-    rows[:, 5] = 1.0  # let go of only while a potion is due
-    _throw_potions(obs, np.full(len(obs), POTION_HABITS.index("rush")), rows)
-    at = features.inventory_offset() - 1
-    taught = (obs[:, [at + item for item in features.SPLASH_EFFECTS]] > 0).any(1)
+    rows[:, 5] = 1.0  # let go of only while looking down for a throw
+    due = _throw_potions(obs, np.full(len(obs), POTION_HABITS.index("rush")), rows, heal)
     pitch = rows[:, 3] / float(features.active_constants().max_look_delta)
-    return np.stack([taught, rows[:, 5] == 0, rows[:, 9], rows[:, 7], pitch], axis=1).astype(np.float32)
+    return np.stack([due, rows[:, 5] == 0, rows[:, 9], rows[:, 7], pitch], axis=1).astype(np.float32)
 
 
 class ScriptedOpponent:

@@ -811,6 +811,10 @@ pub struct SimConfig {
     /// apart, each player running in, flying back from a hit, falling from a jump or
     /// standing, with any attack charge and some health gone.
     pub random_start_exchange: f32,
+    /// Chance (0..1) per player that the effects its kit starts with (pot) have a
+    /// random part of their time left, each its own. Most matches end before effects
+    /// run out, so otherwise a policy forgets how to renew them.
+    pub random_start_effects: f32,
     /// How much forward input counts as "pressing W" for sprint eligibility.
     pub sprint_forward_threshold: f32,
     /// How far ahead (blocks) terrain slope is sampled for the observation.
@@ -880,6 +884,7 @@ impl Default for SimConfig {
             random_turns_per_minute: 0.0,
             random_start_blocked: 0.0,
             random_start_exchange: 0.0,
+            random_start_effects: 0.0,
             sprint_forward_threshold: 0.5,
             slope_sample_distance: 1.0,
             min_ping_ms: 5.0,
