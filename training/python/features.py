@@ -96,6 +96,7 @@ def _n_cols() -> int:
 
 # Splash potions worth having (item id -> the effect they give, None = instant healing).
 SPLASH_HEALING = 12
+SWORD = 1
 SPLASH_EFFECTS = {SPLASH_HEALING: None, 16: 2, 15: 0, 33: 4}  # strength, speed, regeneration
 SELF_SLOT = 24  # policy-input column of the selected hotbar slot
 OFF_HAND = 30  # and of the item in the off-hand

@@ -151,15 +151,29 @@ def _throw_potions(obs: np.ndarray, habit: np.ndarray, rows: np.ndarray, heal: b
     return want > 0
 
 
+def sword_back(obs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """`(slot action, whether it is needed)` to get a sword back to the first slot that a
+    potion hotkey or the swap-hands key took off the hotbar."""
+    sword = features.SWORD
+    lost = (obs[:, features.inventory_offset() + sword - 1] > 0) & ~(features.hotbar_items(obs) == sword).any(1)
+    fetch = np.where(features.off_hand_item(obs) == sword, features.HOTBAR_ACTION_DIM - 1, features.HOTBAR_SLOTS + sword)
+    return np.where(obs[:, features.SELF_SLOT] > 0, 0, fetch), lost
+
+
 def potion_lesson(obs: np.ndarray, heal: bool = True) -> np.ndarray:
     """What the "rush" habit would do with its potions in each row of policy inputs, for
     `teach_potions.py`: `[rows, 5]` with whether a potion is due (being fetched or
     thrown), whether it is time to look down for it, the slot action, the use button,
-    and the pitch action (-1 to 1). Without `heal`: only for strength, speed and regeneration."""
+    and the pitch action (-1 to 1). Without `heal`: only for strength, speed and regeneration.
+
+    A sword that is no longer on the hotbar comes back first, which also counts as due."""
     rows = np.zeros((len(obs), features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
     rows[:, 5] = 1.0  # let go of only while looking down for a throw
     due = _throw_potions(obs, np.full(len(obs), POTION_HABITS.index("rush")), rows, heal)
     pitch = rows[:, 3] / float(features.active_constants().max_look_delta)
+    slot, lost = sword_back(obs)
+    due, rows[:, 5] = due | lost, np.where(lost, 1.0, rows[:, 5])
+    rows[:, 7], rows[:, 9] = np.where(lost, 0.0, rows[:, 7]), np.where(lost, slot, rows[:, 9])
     return np.stack([due, rows[:, 5] == 0, rows[:, 9], rows[:, 7], pitch], axis=1).astype(np.float32)
 
 

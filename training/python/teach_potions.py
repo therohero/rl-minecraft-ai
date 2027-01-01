@@ -26,7 +26,7 @@ import features
 from env import DEFAULT_SIM_BINARY, SelfPlayArenaEnv
 from evaluate import _sim_config_file, build_actions
 from logging_setup import get_logger
-from opponents import POTION_HABITS, SCRIPTED_STYLES, STRAFE_HABITS, ScriptedOpponent, potion_lesson
+from opponents import POTION_HABITS, SCRIPTED_STYLES, STRAFE_HABITS, ScriptedOpponent, potion_lesson, sword_back
 from ppo_agent import ActorCritic, policy_from_state
 
 log = get_logger(__name__)
@@ -35,6 +35,8 @@ PITCH, ATTACK, USE = 3, 1, 3  # the continuous action, and the buttons
 MAX_RAW = 2.0  # tanh is flat beyond this, so a difference there means nothing
 AIM_WEIGHT = 4.0  # a small error in a turn costs hits
 DUE_SHARE = 0.25  # of every batch: ticks with a potion due, which are rare
+SLIP_CHANCE = 1 / 600  # per tick, so about once per 30 seconds
+FETCH_CHANCE = 1 / 30  # that fetching the sword back works, see `slip`
 
 
 def without_potions(obs: torch.Tensor) -> torch.Tensor:
@@ -65,6 +67,20 @@ def teacher_actions(fighter: ActorCritic, obs: torch.Tensor, lesson: torch.Tenso
     return mean, chance, torch.where(scripted[:, None], wanted, torch.softmax(slots, -1))
 
 
+def slip(obs: np.ndarray, actions: np.ndarray, rng: np.random.Generator) -> None:
+    """Now and then presses the hotkey of a potion or of the empty hand, or swap hands, with
+    the sword still in hand, in place. That takes the sword off the hotbar, as a policy does
+    by mistake once in a while, and the teacher never does, so the copy would not know how to
+    get it back. Most tries to fetch it then fail, so that it also learns to do it when the
+    sword has been gone for a while."""
+    chance = rng.random(len(obs))
+    key, lost = sword_back(obs)
+    actions[lost & (actions[:, 9] == key) & (chance > FETCH_CHANCE), 9] = 0
+    hit = (chance < SLIP_CHANCE) & (obs[:, features.SELF_SLOT] == 0) & (features.hotbar_items(obs)[:, 0] == features.SWORD)
+    keys = [features.HOTBAR_SLOTS + item for item in (0, *features.SPLASH_EFFECTS)] + [features.HOTBAR_ACTION_DIM - 1]
+    actions[hit, 9] = rng.choice(keys, hit.sum())
+
+
 def copy_loss(out: tuple, mean: torch.Tensor, chance: torch.Tensor, slot: torch.Tensor) -> torch.Tensor:
     own_mean, _, buttons, slots, *_ = out
     # Past MAX_RAW on the same side as the teacher is as good as on it.
@@ -85,6 +101,7 @@ def teach(fighter: ActorCritic, env: SelfPlayArenaEnv, device: torch.device, rou
     opt = torch.optim.Adam([p for p in student.parameters() if p.requires_grad], lr=lr)
     foe = ScriptedOpponent(SCRIPTED_STYLES, STRAFE_HABITS, POTION_HABITS)
     n = env.num_arenas
+    rng = np.random.default_rng(0)
     obs, seen = env.reset(), []
     for r in range(rounds):
         for group in opt.param_groups:
@@ -107,6 +124,7 @@ def teach(fighter: ActorCritic, env: SelfPlayArenaEnv, device: torch.device, rou
             lessons.append(lesson)
             actions = np.zeros((2 * n, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
             actions[0::2], actions[1::2] = build_actions(out, n), foe.actions(obs[1::2])
+            slip(obs[0::2], actions[0::2], rng)
             obs, *_ = env.step(actions)
         seen = [*seen, (torch.cat(rows), torch.cat(lessons))][-memory:]
         all_obs, all_lessons = (torch.cat(x) for x in zip(*seen))

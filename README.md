@@ -482,6 +482,9 @@ Most matches end before the 90 seconds of starting effects do, so a policy forge
 without it, when they start partly used up), but too slowly for the reward to show it. So teach it last, after the
 training, with `teach_potions.py --effects-only`.
 
+While teaching, the sword is now and then taken off the hotbar on purpose (`slip`). A policy does that by mistake when it
+presses a potion's hotkey with the sword still selected, and without this it fights on with an empty hand.
+
 `training/python/probe_potions.py` shows whether a checkpoint uses them: wins
 against each of the five, potions per minute, its health when it throws and how much each one heals.
 
