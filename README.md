@@ -464,6 +464,13 @@ the training log shows the win rate against each.
 of the ticks. Both usually cost a little and are only sometimes needed (a block in the way,
 a crit), so without it the policy stops doing them before it learns when they help.
 
+**Potions** (`--kit pot` and other kits that carry them). The scripted opponents use them in five ways, one
+per arena: healing in the middle of the fight, running away to heal, healing only when nearly dead, healing too
+early, or not at all. All but the last also renew strength, speed and regeneration. A policy that comes from the
+sword kit never right-clicks, so start it with `--explore-potions 0.1`: where a potion would help, it keeps
+taking it in hand and pressing use in at least 10% of the ticks each. `training/python/probe_potions.py` shows whether a checkpoint uses them: wins
+against each of the five, potions per minute, its health when it throws and how much each one heals.
+
 Seven more flags, also off by default, push toward human-looking behaviour:
 `--reward-turn-penalty` (per radian the crosshair moves, so spinning costs),
 `--reward-turn-jerk-penalty` (per radian the turn rate changes, so shaking

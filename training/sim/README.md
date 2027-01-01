@@ -65,7 +65,7 @@ to train a policy against:
   | `sword` | plain diamond sword, diamond armour with 2x Protection IV and 2x III, no shield |
   | `axe` | sword, axe, bow, crossbow, 6 arrows, shield, nothing enchanted |
   | `uhc` | Sharpness III sword, Efficiency III axe and pickaxe, Power I bow, Piercing I crossbow, 10 arrows, shield, 8 golden apples, 2 golden heads, 128 planks, 8 cobwebs, 4 water, 2 lava, Protection III diamond; no natural regeneration |
-  | `pot` | Sharpness V diamond sword, Protection IV diamond, 25 healing II, 3 strength II, 3 speed II, 3 regeneration (1:30), 5 steak |
+  | `pot` | Sharpness V diamond sword, Protection IV diamond, 25 healing II, 3 strength II, 3 speed II, 3 regeneration (1:30), 5 steak; a match starts with all three effects running for 1:30 |
   | `nethop` | netherite, one Knockback I sword, 18 healing, 6 strength, 6 speed, 3 totems, 64 golden apples in the off-hand |
   | `smp` | netherite, Fire Aspect II swords with and without Knockback I, axe, shield, 128 golden apples, 32 pearls, 12 strength, 12 speed, 3 fire resistance, 1 totem, Swift Sneak III |
   | `mace` | netherite, sword, axe, Density V + Wind Burst I mace, Breach IV mace, shield, elytra, 128 golden apples, 48 pearls, 128 wind charges, 11 strength, 10 speed, 2 totems |

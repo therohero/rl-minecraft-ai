@@ -196,6 +196,8 @@ pub struct Loadout {
     pub crossbow_preloaded: bool,
     pub gear: Gear,
     pub armor: Armor,
+    /// Splash potions whose effect a player has from the start, at full length.
+    pub start_effects: &'static [Item],
 }
 
 /// The enchantment levels and tier of a kit's weapons and tools.
@@ -266,6 +268,7 @@ impl Loadout {
             gear: Gear::default(),
             // 2x Protection IV + 2x Protection III.
             armor: diamond(2.0 * 4.0 + 2.0 * 3.0),
+            start_effects: &[],
         }
     }
 
@@ -372,6 +375,8 @@ pub fn loadout(kit: Kit) -> Loadout {
             l.gear = Gear { sharpness: 5, ..Gear::default() };
             l.armor = diamond(4.0 * 4.0);
             l.armor.fall_epf = FEATHER_FALLING_4;
+            // A match starts with all three running, without using up a potion.
+            l.start_effects = &[Item::SplashStrength, Item::SplashSpeed, Item::SplashRegeneration];
         }
         Kit::Nethop => {
             l.netherite_gear();

@@ -10,11 +10,26 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
 
 - [ ] **Live clients: use the new items.** Neither `azalea_bot` nor the mod presses F, takes off a chestplate
   for an elytra, glides, places crystals or anchors, or charges a spear (`self_spear_charge` stays 0) yet.
-- [ ] **Scripted opponents that play the new kits.** They only swing the sword, so a from-scratch run has nobody
-  to learn totems, potions or crystals from.
+- [ ] **Scripted opponents that play the new kits.** They use splash potions (`POTION_HABITS`), but not totems, food, pearls or
+  crystals, so a run has nobody to learn those from.
+- [ ] **pot-v1.** Start from sword-v1.3 without memory (`--explore-potions`) until it heals and renews its effects reliably. Then add an
+  LSTM (`add_memory.py`), because pot has playstyles to notice, and train it and the plain model equally long against opponents that
+  rush, run, save or waste their potions. Let both fight, and wipe the memory to see whether it is used. Release the better one.
 - [ ] **Match length, arena size and network size for the big kits.** The defaults (90 s, radius 12, 2x256) fit sword.
 - [ ] **Confirm the axe kit.** The sword kit is right (the user confirmed it).
 - [ ] Durability (an elytra in the mace kit lasts 150 s) and bottles o' enchanting.
+
+## Live bot and anticheat
+
+Measured 2027-01-01 on local servers with the default settings of GrimAC 2.3.76 and Intave 15 (`local/ac-server`): bot against bot, 20 to
+150 ms, two minutes per pair. GrimAC takes back 19-28% of sword-v1.3's hits as too far (typically 3.1 to 3.2 blocks), 44-66% of v1.1's and
+v1.2's. Intave bans for it, often within 30 seconds. With `AZALEA_GUARD_REACH_MARGIN=0.35` GrimAC takes back 5-10%, and Intave bans less often.
+
+- [ ] **Aim at the enemy where vanilla would show it.** A vanilla client moves other players to a new position over 3 ticks; azalea puts them
+  there at once, and the bot picks its hits from that. Probably the cause of the reach flags, not proven yet. Check the 26.4.1 code, then do
+  the same in `azalea_bot` and repeat the test without a margin.
+- [ ] **Find out why GrimAC's Simulation check still flags the bot** now and then, at every ping.
+- [ ] **The same anticheat test for the mod**, which hits through the real client.
 
 ## Training (`training/`)
 
@@ -61,9 +76,9 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   - [ ] **Turning around in mid-air during a fly-out** is free now, but at 0.2 rad per tick a half turn takes 16 ticks, longer than
     most fly-outs. More needs a higher `max_look_delta`, so a model trained anew. `probe_human.py` must not count it as a spin.
   - [ ] **Ping:** the more ping both have, the longer trades last, so run up from farther away. Compare the model by ping.
-- [ ] **Measure the newest sword model at 20, 50 and 90 ms ping live.** The sim has late
-  attacks and knockback and pings of 5 to 90 ms, but live a model was only ever
-  tested at about 0 ms.
+- [ ] **High ping is a weakness.** Measured 2027-01-01 with sword-v1.3 and both fighters at the same ping: against exploiters 7, 8 and 9
+  it wins 61-79% at 5 and 20 ms, 47-61% at 50, about 43% at 90 and 19-27% at 150 and 200. The older models drop as much. Against human hands it
+  won every match at every ping. Training mostly has 20 to 50 ms and nothing above 90: try more matches at 90 to 200.
 - [ ] **Train against a copy of the user's playstyle.** `clone_player.py` makes the copy from
   the test server's recordings, `--style-checkpoint` lets it practise. Needs more recorded
   fights in varied styles (5 minutes so far), then a league run with it as a pinned opponent.

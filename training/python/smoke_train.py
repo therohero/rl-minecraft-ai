@@ -252,6 +252,22 @@ def check_potions(run: Runner) -> None:
     run.say("      ok: a potion + enchant loadout trains and evaluates without error")
 
 
+def check_pot(run: Runner) -> None:
+    """The pot kit with --explore-potions, and probe_potions.py on its checkpoint."""
+    ckpt = os.path.join(run.tmp, "pot_kit")
+    run.say("pot kit run: --explore-potions")
+    out = run.train(ckpt, 3, fresh=True, extra=[
+        "--kit", "pot", "--natural-regen", "--explore-potions", "0.1",
+        "--opponent-fraction", "0.5", "--scripted-opponent-prob", "1"])
+    _require(_last_update_in_log(out) == 3, "the pot run stopped early", out)
+    probe = run.command([
+        sys.executable, os.path.join(HERE, "probe_potions.py"), "--checkpoint", os.path.join(ckpt, "latest.pt"),
+        "--sim-binary", run.sim_binary, "--port", str(run.port), "--ticks", "300", "--num-arenas", "10", "--sample", "--json"],
+        "probe_potions.py")
+    _require('"heals_per_min"' in probe and '"strength": 100.0' in probe, "no potion numbers, or no start effects", probe)
+    run.say("      ok: trains with potions, and the probe reports them")
+
+
 def check_kits(run: Runner) -> None:
     """The mace and crystal kits."""
     for kit in ("mace", "vanilla"):
@@ -410,7 +426,7 @@ def check_pipeline(run: Runner) -> None:
 
 
 # The longest first, so that no long one is left to run alone at the end.
-CHECKS = [check_shaping, check_lstm, check_core, check_frame_stack, check_pipeline, check_kits, check_potions, check_curriculum, check_lstm_frame_stack]
+CHECKS = [check_shaping, check_lstm, check_core, check_frame_stack, check_pipeline, check_kits, check_potions, check_pot, check_curriculum, check_lstm_frame_stack]
 
 
 def main() -> int:

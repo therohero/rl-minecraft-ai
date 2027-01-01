@@ -451,6 +451,43 @@ def explore_loss(model: ActorCritic, obs: torch.Tensor, chance: float, out: tupl
     return everywhere + climb
 
 
+_USE = 3  # button
+
+
+def _useful_slots(obs: torch.Tensor) -> torch.Tensor:
+    """`[rows, slot actions]`: the ones that take a splash potion the player needs now,
+    or bring the next healing potion to the hotbar once none is left there."""
+    bar = features.hotbar_items(obs)
+    hurt = (obs[:, 0] < 0.6) & (features.healing_count(obs) > 0.5)
+    healing = bar == features.SPLASH_HEALING
+    slots = healing & hurt[:, None]
+    for item, effect in features.SPLASH_EFFECTS.items():
+        if effect is not None:
+            slots |= (bar == item) & (obs[:, features.effects_offset() + effect] <= 0)[:, None]
+    refill = hurt & ~healing.any(1)
+    selected = (obs[:, features.SELF_SLOT] * (features.HOTBAR_SLOTS - 1)).round().long()
+    empty_hand = bar.gather(1, selected[:, None])[:, 0] == 0
+    useful = torch.zeros(len(obs), HOTBAR_ACTION_DIM, dtype=torch.bool, device=obs.device)
+    useful[:, : features.HOTBAR_SLOTS] = slots | ((bar == 0) & (refill & ~empty_hand)[:, None])
+    useful[:, features.HOTBAR_SLOTS + features.SPLASH_HEALING] = refill & empty_hand
+    return useful
+
+
+def explore_potions_loss(model: ActorCritic, obs: torch.Tensor, chance: float, out: tuple | None = None) -> torch.Tensor:
+    """Keeps trying the potions: where one would help, its slot and the use button are
+    each picked in at least `chance` of the ticks. A policy that comes from a kit without
+    items has unlearned both, and only the two together do anything. Zero once the
+    chances are high enough, and in kits without potions."""
+    useful = _useful_slots(obs)
+    rows = useful.any(1)
+    if not rows.any():
+        return obs.new_zeros(())
+    _, _, buttons, slots, *_ = out or model(obs)
+    picked = F.log_softmax(slots[rows], -1).masked_fill(~useful[rows], -torch.inf).logsumexp(-1)
+    limit = math.log(chance / (1.0 - chance))
+    return (F.relu(math.log(chance) - picked).pow(2) + F.relu(limit - buttons[rows, _USE]).pow(2)).mean()
+
+
 # Far above what the reward pulls at an action with a chance of 1%.
 _EXPLORE_COEF = 0.02
 
@@ -473,13 +510,14 @@ def ppo_update(
     style: ActorCritic | None = None,
     style_coef: float = 0.0,
     explore_chance: float = 0.0,
+    explore_potions: float = 0.0,
 ):
     """`mirror_coef`: weight of `mirror_loss`.
     `mirror_hidden`: LSTM policy only, its state at the start of the rollout had it
     seen everything mirrored (`None` = zeros), see `mirrored_state_after`.
     `style`, `style_coef`: the policy to stay close to (without memory) and the
     weight of `style_loss`.
-    `explore_chance`: see `explore_loss`, 0 = off.
+    `explore_chance`: see `explore_loss`, 0 = off. `explore_potions`: see `explore_potions_loss`.
 
     `sample_mask`: optional bool `[num_slots]` - when given, only slots
     marked `True` (the learner-controlled ones) contribute to the update.
@@ -561,6 +599,8 @@ def ppo_update(
                 loss = loss + style_coef * style_loss(model, style, mb_obs, out)
             if explore_chance:
                 loss = loss + _EXPLORE_COEF * explore_loss(model, mb_obs, explore_chance, out)
+            if explore_potions:
+                loss = loss + _EXPLORE_COEF * explore_potions_loss(model, mb_obs, explore_potions, out)
 
             optimizer.zero_grad()
             loss.backward()

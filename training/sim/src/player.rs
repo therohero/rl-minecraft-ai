@@ -360,6 +360,9 @@ impl Player {
         self.pending_place = None;
         self.pending_throw = None;
         self.effects.clear();
+        for (effect, amplifier) in l.start_effects.iter().filter_map(|&item| Effect::from_splash_item(item)) {
+            self.effects.apply(effect, amplifier, (effect.splash_seconds() / DT) as u32);
+        }
         self.history.clear();
         // Kit-derived state.
         self.hotbar = l.hotbar;
