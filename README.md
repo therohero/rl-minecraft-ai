@@ -417,8 +417,8 @@ A person fights in ways no scripted bot or exploiter does. Their playstyle can b
 turned into a training opponent:
 
 1. **Record.** `training/fight-recorder/build.sh <server folder>` builds a small plugin for
-   a Paper 26.4.1 server. It writes both players' position, view, keys, health and
-   every hit, 20 times a second, to `plugins/FightRecorder/<time>.csv`.
+   a Paper 26.4.1 server. It writes both players' position, view, keys, health,
+   every hit, thrown potion and bit of healing, 20 times a second, to `plugins/FightRecorder/<time>.csv`.
 2. **Copy.** `clone_player.py --player <name> --out copy.pt <csv files>` trains a policy that
    presses the same keys and turns the same way. Half an hour of varied fights is a good
    start; with a few minutes it gets lost in situations the person never was in.

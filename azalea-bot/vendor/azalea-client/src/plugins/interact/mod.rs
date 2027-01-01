@@ -1,6 +1,6 @@
 pub mod pick;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, str::FromStr};
 
 use azalea_block::BlockState;
 use azalea_core::{
@@ -28,7 +28,10 @@ use azalea_protocol::packets::game::{
     ServerboundInteract, ServerboundPunch, ServerboundUseItem, s_interact::InteractionHand,
     s_use_item_on::ServerboundUseItemOn,
 };
-use azalea_registry::item::{ItemComponentsExt, ItemStack, ItemStackData, components};
+use azalea_registry::{
+    builtin::{BlockKind, ItemKind},
+    item::{ItemComponentsExt, ItemStack, ItemStackData, components},
+};
 use azalea_world::World;
 use bevy_app::{App, Plugin, Update};
 use bevy_ecs::prelude::*;
@@ -37,7 +40,7 @@ use tracing::warn;
 use super::mining::Mining;
 use crate::{
     attack::handle_attack_event,
-    client_inventory::InventorySystems,
+    client_inventory::{InventorySystems, ensure_has_sent_carried_item},
     interact::pick::{HitResultComponent, update_hit_result_component},
     local_player::PermissionLevel,
     movement::MoveEventsSystems,
@@ -67,7 +70,11 @@ impl Plugin for InteractPlugin {
             )
             .add_systems(
                 GameTick,
-                handle_start_use_item_queued.before(PhysicsSystems),
+                // rl-minecraft-ai patch: after the slot change, as in vanilla, or an item
+                // picked on the same tick isn't the one that gets used.
+                handle_start_use_item_queued
+                    .after(ensure_has_sent_carried_item)
+                    .before(PhysicsSystems),
             )
             .add_observer(handle_entity_interact)
             .add_observer(handle_swing_arm_trigger);
@@ -216,11 +223,19 @@ pub fn handle_start_use_item_queued(
         &mut BlockStatePredictionHandler,
         &HitResultComponent,
         &LookDirection,
+        &Inventory,
         Option<&Mining>,
     )>,
 ) {
-    for (entity, start_use_item, mut prediction_handler, hit_result, look_direction, mining) in
-        query
+    for (
+        entity,
+        start_use_item,
+        mut prediction_handler,
+        hit_result,
+        look_direction,
+        inventory,
+        mining,
+    ) in query
     {
         commands.entity(entity).remove::<StartUseItemQueued>();
 
@@ -275,19 +290,67 @@ pub fn handle_start_use_item_queued(
                             seq,
                         },
                     ));
+                    // rl-minecraft-ai patch: an item that does nothing with the
+                    // block is then used by itself (`Minecraft.startUseItem`).
+                    // Without this a potion aimed at the ground is never thrown.
+                    if start_use_item.hand == InteractionHand::MainHand
+                        && inventory
+                            .held_item()
+                            .as_present()
+                            .is_some_and(|held| is_used_by_itself(held.kind))
+                    {
+                        commands.trigger(SendGamePacketEvent::new(
+                            entity,
+                            ServerboundUseItem {
+                                hand: start_use_item.hand,
+                                seq: prediction_handler.start_predicting(),
+                                x_rot: look_direction.x_rot(),
+                                y_rot: look_direction.y_rot(),
+                            },
+                        ));
+                    }
                     // TODO: depending on the result of useItemOn, this might
                     // also need to send a SwingArmEvent.
                     // basically, this TODO is for simulating block
                     // interactions/placements on the client-side.
                 }
             }
-            HitResult::Entity(r) => {
-                commands.trigger(EntityInteractEvent {
-                    client: entity,
-                    target: r.entity,
-                    location: Some(r.location),
-                });
+            HitResult::Entity(_) => {
+                // rl-minecraft-ai patch: upstream interacts with the entity here, with the
+                // hit location in world coordinates where vanilla sends it relative to the
+                // entity, which GrimAC flags (InvalidInteractCursor). Right-clicking a
+                // player does nothing, so only send what vanilla follows up with.
+                commands.trigger(SendGamePacketEvent::new(
+                    entity,
+                    ServerboundUseItem {
+                        hand: start_use_item.hand,
+                        seq: prediction_handler.start_predicting(),
+                        x_rot: look_direction.x_rot(),
+                        y_rot: look_direction.y_rot(),
+                    },
+                ));
             }
+        }
+    }
+}
+
+/// rl-minecraft-ai patch: whether right-clicking a block with this item goes on
+/// to use the item itself. Everything but blocks, which get placed.
+fn is_used_by_itself(item: ItemKind) -> bool {
+    BlockKind::from_str(&item.to_string()).is_err()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_potion_is_thrown_at_a_block_and_a_block_is_only_placed() {
+        for item in [ItemKind::SplashPotion, ItemKind::EnderPearl, ItemKind::GoldenApple, ItemKind::Bow, ItemKind::WaterBucket] {
+            assert!(is_used_by_itself(item), "{item}");
+        }
+        for item in [ItemKind::OakPlanks, ItemKind::Cobweb] {
+            assert!(!is_used_by_itself(item), "{item}");
         }
     }
 }
