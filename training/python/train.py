@@ -762,13 +762,6 @@ def main():
         "can learn when they help although they usually don't, e.g. 0.01 (default 0 = off).",
     )
     parser.add_argument(
-        "--explore-potions",
-        type=float,
-        default=0.0,
-        help="where a splash potion would help, keep the chance to take it in hand, and to press use, each at "
-        "least this high per tick, e.g. 0.1 (default 0 = off). For a policy that comes from a kit without potions.",
-    )
-    parser.add_argument(
         "--mirror-coef",
         type=float,
         default=0.0,
@@ -1462,7 +1455,6 @@ def main():
                     mirror_coef=args.mirror_coef,
                     mirror_hidden=mirror_hidden,
                     explore_chance=args.explore_chance,
-                    explore_potions=args.explore_potions,
                     style=style,
                     style_coef=args.style_coef,
                 )

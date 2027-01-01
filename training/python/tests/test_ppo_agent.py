@@ -8,13 +8,11 @@ import features
 from features import BINARY_ACTION_DIM, CONTINUOUS_ACTION_DIM, HOTBAR_ACTION_DIM
 from opponents import enemy0_offset
 from ppo_agent import (
-    _useful_slots,
     ActorCritic,
     PolicyStack,
     RolloutBuffer,
     _below_a_step,
     explore_loss,
-    explore_potions_loss,
     mirror_loss,
     mirror_obs,
     mirrored_state_after,
@@ -422,36 +420,3 @@ def test_losses_give_the_same_gradients_with_a_shared_forward_pass():
     alone, shared = gradients(None), gradients(model(obs))
     assert len(alone) == len(shared) > 0
     assert all(torch.allclose(a, b, atol=1e-7) for a, b in zip(alone, shared))
-
-
-def test_explore_potions_tries_the_potion_that_helps_and_only_then():
-    torch.manual_seed(0)
-    model = ActorCritic(obs_dim=features.OBS_DIM, hidden_size=16, num_layers=1)
-    with torch.no_grad():
-        for head in (model.binary_logits, model.slot_logits):
-            head.weight.zero_()
-            head.bias[:] = -9.0
-        model.slot_logits.bias[0] = 9.0  # always the sword
-    bar = features.inventory_offset() + features.OBS_INVENTORY_FLOATS
-    obs = torch.zeros(8, features.OBS_DIM)
-    obs[:, 0] = 1.0
-    obs[:, [bar, bar + 1]] = torch.tensor([1 / 16, 12 / 16])
-    obs[:, features.inventory_offset() + features.SPLASH_HEALING - 1] = 1.0
-    assert explore_potions_loss(model, obs, 0.1) == 0.0, "nothing to heal"
-
-    hurt = obs.clone()
-    hurt[:, 0] = 0.3
-    opt = torch.optim.SGD([model.binary_logits.bias, model.slot_logits.bias], lr=0.1)
-    for _ in range(600):
-        opt.zero_grad()
-        explore_potions_loss(model, hurt, 0.1).backward()
-        opt.step()
-    _, _, buttons, slots, *_ = model(hurt)
-    assert torch.softmax(slots, -1)[0, 1] > 0.08 and torch.sigmoid(buttons)[0, 3] > 0.08
-    assert torch.sigmoid(buttons)[0, 1] < 0.001, "only the use button"
-
-    hurt[:, bar + 1] = 0.0  # none left on the hotbar: to the empty slot, then the hotkey
-    hotkey = features.HOTBAR_SLOTS + features.SPLASH_HEALING
-    assert _useful_slots(hurt)[0].nonzero().flatten().tolist() == list(range(1, 9))
-    hurt[:, features.SELF_SLOT] = 1 / 8
-    assert _useful_slots(hurt)[0].nonzero().flatten().tolist() == [hotkey]

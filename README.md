@@ -467,8 +467,17 @@ a crit), so without it the policy stops doing them before it learns when they he
 **Potions** (`--kit pot` and other kits that carry them). The scripted opponents use them in five ways, one
 per arena: healing in the middle of the fight, running away to heal, healing only when nearly dead, healing too
 early, or not at all. All but the last also renew strength, speed and regeneration. A policy that comes from the
-sword kit never right-clicks, so start it with `--explore-potions 0.1`: where a potion would help, it keeps
-taking it in hand and pressing use in at least 10% of the ticks each. `training/python/probe_potions.py` shows whether a checkpoint uses them: wins
+sword kit never right-clicks, so teach it first:
+
+```bash
+python training/python/teach_potions.py sword.pt runs/pot/latest.pt --sim-config pot.json
+```
+
+It copies the policy into one that fights the same and handles potions like the scripted player (look down, throw, take
+the sword again), which takes a few minutes. Then train it with `--kit pot`. Letting the reward alone find this out didn't
+work: the policy threw its potions straight ahead and then fought with an empty hand.
+
+`training/python/probe_potions.py` shows whether a checkpoint uses them: wins
 against each of the five, potions per minute, its health when it throws and how much each one heals.
 
 Seven more flags, also off by default, push toward human-looking behaviour:

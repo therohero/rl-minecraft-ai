@@ -140,6 +140,20 @@ def _throw_potions(obs: np.ndarray, habit: np.ndarray, rows: np.ndarray) -> None
     rows[:, 5] = np.where(flee, 0.0, rows[:, 5])
 
 
+def potion_lesson(obs: np.ndarray) -> np.ndarray:
+    """What the "rush" habit would do with its potions in each row of policy inputs, for
+    `teach_potions.py`: `[rows, 5]` with whether there is anything to
+    teach (it has potions), whether one is due now, the slot action, the use button,
+    and the pitch action (-1 to 1)."""
+    rows = np.zeros((len(obs), features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
+    rows[:, 5] = 1.0  # let go of only while a potion is due
+    _throw_potions(obs, np.full(len(obs), POTION_HABITS.index("rush")), rows)
+    at = features.inventory_offset() - 1
+    taught = (obs[:, [at + item for item in features.SPLASH_EFFECTS]] > 0).any(1)
+    pitch = rows[:, 3] / float(features.active_constants().max_look_delta)
+    return np.stack([taught, rows[:, 5] == 0, rows[:, 9], rows[:, 7], pitch], axis=1).astype(np.float32)
+
+
 class ScriptedOpponent:
     """Face the nearest enemy, close the gap, strafe, and swing when it is in
     reach with the attack recharged. Deliberately mediocre and *fixed* - a

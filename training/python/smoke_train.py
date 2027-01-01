@@ -253,12 +253,20 @@ def check_potions(run: Runner) -> None:
 
 
 def check_pot(run: Runner) -> None:
-    """The pot kit with --explore-potions, and probe_potions.py on its checkpoint."""
-    ckpt = os.path.join(run.tmp, "pot_kit")
-    run.say("pot kit run: --explore-potions")
-    out = run.train(ckpt, 4, fresh=True, extra=[
-        "--kit", "pot", "--natural-regen", "--explore-potions", "0.1",
-        "--opponent-fraction", "0.5", "--scripted-opponent-prob", "1"])
+    """teach_potions.py on a sword policy, the pot kit from there, and probe_potions.py on the result."""
+    sword, ckpt = os.path.join(run.tmp, "pot_sword"), os.path.join(run.tmp, "pot_kit")
+    run.train(sword, 2, fresh=True)
+    config = os.path.join(run.tmp, "pot_kit.json")
+    with open(config, "w") as f:
+        f.write('{"kit":"pot","natural_regen":true}')
+    os.makedirs(ckpt)
+    run.say("teach_potions.py, then a pot kit run from its policy")
+    run.command([
+        sys.executable, os.path.join(HERE, "teach_potions.py"), os.path.join(sword, "latest.pt"), os.path.join(ckpt, "latest.pt"),
+        "--sim-config", config, "--sim-binary", run.sim_binary, "--port", str(run.port), "--device", "cpu",
+        "--num-arenas", "16", "--rounds", "3", "--ticks", "8", "--steps", "2", "--batch", "64"], "teach_potions.py")
+    out = run.train(ckpt, 4, fresh=False, extra=[
+        "--kit", "pot", "--natural-regen", "--opponent-fraction", "0.5", "--scripted-opponent-prob", "1"])
     _require(_last_update_in_log(out) == 4, "the pot run stopped early", out)
     probe = run.command([
         sys.executable, os.path.join(HERE, "probe_potions.py"), "--checkpoint", os.path.join(ckpt, "latest.pt"),

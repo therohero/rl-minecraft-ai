@@ -12,7 +12,7 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   for an elytra, glides, places crystals or anchors, or charges a spear (`self_spear_charge` stays 0) yet.
 - [ ] **Scripted opponents that play the new kits.** They use splash potions (`POTION_HABITS`), but not totems, food, pearls or
   crystals, so a run has nobody to learn those from.
-- [ ] **pot-v1.** Start from sword-v1.3 without memory (`--explore-potions`) until it heals and renews its effects reliably. Then add an
+- [ ] **pot-v1.** Start from sword-v1.3 without memory (`teach_potions.py`) until it heals and renews its effects reliably. Then add an
   LSTM (`add_memory.py`), because pot has playstyles to notice, and train it and the plain model equally long against opponents that
   rush, run, save or waste their potions. Let both fight, and wipe the memory to see whether it is used. Release the better one.
 - [ ] **Match length, arena size and network size for the big kits.** The defaults (90 s, radius 12, 2x256) fit sword.
