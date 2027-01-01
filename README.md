@@ -477,8 +477,10 @@ It copies the policy into one that fights the same and handles potions like the 
 the sword again), which takes a few minutes. Then train it with `--kit pot`. Letting the reward alone find this out didn't
 work: the policy threw its potions straight ahead and then fought with an empty hand.
 
-Most matches end before the 90 seconds of starting effects do, so a policy forgets to renew them. Train with
-`--random-start-effects 0.7`, and teach a policy that lost the habit again with `teach_potions.py --effects-only`.
+Most matches end before the 90 seconds of starting effects do, so a policy forgets to renew them, also with
+`--random-start-effects 0.7`, which only slows that down. Renewing them does win fights (66% against the same policy
+without it, when they start partly used up), but too slowly for the reward to show it. So teach it last, after the
+training, with `teach_potions.py --effects-only`.
 
 `training/python/probe_potions.py` shows whether a checkpoint uses them: wins
 against each of the five, potions per minute, its health when it throws and how much each one heals.

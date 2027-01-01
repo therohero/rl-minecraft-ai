@@ -12,9 +12,12 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   for an elytra, glides, places crystals or anchors, or charges a spear (`self_spear_charge` stays 0) yet.
 - [ ] **Scripted opponents that play the new kits.** They use splash potions (`POTION_HABITS`), but not totems, food, pearls or
   crystals, so a run has nobody to learn those from.
-- [ ] **pot-v1.** Start from sword-v1.3 without memory (`teach_potions.py`) until it heals and renews its effects reliably. Then add an
-  LSTM (`add_memory.py`), because pot has playstyles to notice, and train it and the plain model equally long against opponents that
-  rush, run, save or waste their potions. Let both fight, and wipe the memory to see whether it is used. Release the better one.
+- [ ] **pot-v1.** pot5 (trained from sword-v1.3 with the user's kit) passes `probe_human.py` and beats every scripted style; renewing its
+  effects is taught afterwards (`teach_potions.py --effects-only`). Left: the user's verdict from live fights, then an LSTM
+  (`add_memory.py`), because pot has playstyles to notice: train it and the plain model equally long against opponents that
+  rush, run, save or waste their potions, let both fight, and wipe the memory to see whether it is used. Release the better one.
+- [ ] **Keep renewing effects during training.** Every run unlearns it (speed and regeneration to nearly zero throws within 1,200
+  updates). Ideas: keep a weak `teach_potions` loss on the ticks with a potion due, or a longer reward horizon (`--gamma`).
 - [ ] **Match length, arena size and network size for the big kits.** The defaults (90 s, radius 12, 2x256) fit sword.
 - [ ] **Confirm the axe kit.** The sword kit is right (the user confirmed it).
 - [ ] Durability (an elytra in the mace kit lasts 150 s) and bottles o' enchanting.
