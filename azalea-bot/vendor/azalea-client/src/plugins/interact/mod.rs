@@ -20,6 +20,7 @@ use azalea_entity::{
     indexing::EntityIdIndex,
     inventory::Inventory,
 };
+use azalea_inventory::Menu;
 use azalea_physics::{
     PhysicsSystems, client_movement::ClientMovementState,
     collision_impl::entity_collisions::update_last_bounding_box,
@@ -293,12 +294,11 @@ pub fn handle_start_use_item_queued(
                     // rl-minecraft-ai patch: an item that does nothing with the
                     // block is then used by itself (`Minecraft.startUseItem`).
                     // Without this a potion aimed at the ground is never thrown.
-                    if start_use_item.hand == InteractionHand::MainHand
-                        && inventory
-                            .held_item()
-                            .as_present()
-                            .is_some_and(|held| is_used_by_itself(held.kind))
-                    {
+                    let used = match (start_use_item.hand, &*inventory.inventory_menu) {
+                        (InteractionHand::OffHand, Menu::Player(menu)) => &menu.offhand,
+                        _ => inventory.held_item(),
+                    };
+                    if used.as_present().is_some_and(|item| is_used_by_itself(item.kind)) {
                         commands.trigger(SendGamePacketEvent::new(
                             entity,
                             ServerboundUseItem {

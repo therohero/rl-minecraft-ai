@@ -111,6 +111,8 @@ use tokio::sync::watch;
 
 use azalea::core::direction::Direction;
 use azalea::protocol::packets::game::s_player_action::Action as PlayerAction;
+use azalea::interact::StartUseItemEvent;
+use azalea::protocol::packets::game::s_interact::InteractionHand;
 use azalea::protocol::packets::game::ServerboundPlayerAction;
 use azalea::BlockPos;
 use azalea::block::BlockState;
@@ -1329,6 +1331,18 @@ impl Item {
         self as usize
     }
 
+    /// Whether right-clicking does something with it. Mirrors the sim's `item_to_use`.
+    fn has_use(self) -> bool {
+        !matches!(
+            self,
+            Item::Empty | Item::Sword | Item::KnockbackSword | Item::Axe | Item::Pickaxe | Item::Mace | Item::BreachMace | Item::Totem
+        )
+    }
+
+    fn is_splash_potion(self) -> bool {
+        (Item::SplashHealing.id()..=Item::SplashFireResistance.id()).contains(&self.id()) || self == Item::SplashRegeneration
+    }
+
     fn is_food(self) -> bool {
         matches!(self, Item::GoldenApple | Item::GoldenHead | Item::Steak)
     }
@@ -1772,6 +1786,15 @@ fn trace_tick(bot: &Client, tick: u64, safe: &SafeAction) {
     );
 }
 
+/// Right-click. As in vanilla, the off-hand gets its turn when the item in the main
+/// hand does nothing: a potion there is thrown with the sword in hand.
+fn use_item(bot: &Client) {
+    let (.., held) = read_inventory(bot);
+    let off_hand = !Item::from_id(held).has_use() && read_worn(bot).offhand.has_use();
+    let hand = if off_hand { InteractionHand::OffHand } else { InteractionHand::MainHand };
+    bot.ecs.write().write_message(StartUseItemEvent { entity: bot.entity, hand, force_block: None });
+}
+
 /// Execute a fully-sanitized [`SafeAction`] through Azalea's client API.
 /// Every decision (look integration, sprint legality, which entity to hit,
 /// attack/use mutual exclusion) was already made in `guard::Guard::sanitize`
@@ -1822,7 +1845,7 @@ fn apply_action(bot: &Client, state: &State, safe: &SafeAction, tick: u64) {
             // Raise the shield / draw the bow / eat / place / throw a
             // splash potion - azalea resolves what "use" means from the
             // held item and the block/entity under the crosshair.
-            bot.start_use_item();
+            use_item(bot);
         }
     }
 }
@@ -1850,6 +1873,9 @@ pub(crate) fn nearest_player_entities(bot: &Client, state: &State) -> Vec<Entity
 /// strobe the screen open and closed (an obvious anticheat flag). Selecting
 /// a slot the item is *already* on is unlimited - it's just a number key.
 const HOTKEY_MIN_GAP_TICKS: u64 = 10;
+
+/// The last held-slot action swaps both hands (F), `kit.rs::SWAP_HANDS_ACTION`.
+const SWAP_HANDS: usize = ITEMS.len();
 
 /// Apply the policy's held-slot action, mirroring
 /// `sim/src/kit.rs::HOTBAR_ACTION_DIM`: `0..HOTBAR_SLOTS` selects (presses)
@@ -1884,13 +1910,32 @@ fn apply_held_slot(bot: &Client, state: &State, held_slot: i64, tick: u64) {
     }
 
     let item_id = (held_slot - HOTBAR_SLOTS as i64) as usize;
+    if item_id == SWAP_HANDS {
+        bot.write_packet(ServerboundPlayerAction {
+            action: PlayerAction::SwapItemWithOffhand,
+            pos: BlockPos::new(0, 0, 0),
+            direction: Direction::Down,
+            seq: 0,
+        });
+        state.trk.lock().unwrap().note_hotbar_swap(state.consts.swap_lockout_ticks());
+        return;
+    }
     let want = Item::from_id(item_id);
     if want == Item::Empty {
         return; // "empty hand" has no clean live equivalent - skip
     }
 
+    // Potions don't stack: as in the sim, the next one comes out of the inventory
+    // as long as there is one, and fills the selected slot.
+    let stored = want.is_splash_potion()
+        && bot
+            .query_self::<&azalea::entity::inventory::Inventory, _>(|inv| stored_in_inventory(&inv.inventory_menu, want).is_some())
+            .unwrap_or(false);
+
     // Already holdable with a plain number key?
-    if let Some(slot) = bot.query_self::<&azalea::entity::inventory::Inventory, _>(|inv| {
+    if stored {
+        // Goes on to the swap below.
+    } else if let Some(slot) = bot.query_self::<&azalea::entity::inventory::Inventory, _>(|inv| {
         let menu = &inv.inventory_menu;
         let hotbar = menu.hotbar_slots_range();
         (0..HOTBAR_SLOTS).find(|&i| {
@@ -1916,10 +1961,12 @@ fn apply_held_slot(bot: &Client, state: &State, held_slot: i64, tick: u64) {
     let source_slot = bot.query_self::<&azalea::entity::inventory::Inventory, _>(|inv| {
         let menu = &inv.inventory_menu;
         let selected_menu_slot = *menu.hotbar_slots_range().start() + selected_now as usize;
-        menu.slots()
-            .iter()
-            .position(|s| s.as_present().map(|d| Item::from_stack(d.kind, d)) == Some(want))
-            .filter(|&s| s != selected_menu_slot)
+        stored_in_inventory(menu, want).or_else(|| {
+            menu.slots()
+                .iter()
+                .position(|s| s.as_present().map(|d| Item::from_stack(d.kind, d)) == Some(want))
+                .filter(|&s| s != selected_menu_slot)
+        })
     });
     let Ok(Some(source_slot)) = source_slot else { return };
 
@@ -1935,6 +1982,14 @@ fn apply_held_slot(bot: &Client, state: &State, held_slot: i64, tick: u64) {
     // that still costs the modern input-order lock-out.
     let ticks = state.consts.swap_lockout_ticks();
     state.trk.lock().unwrap().note_hotbar_swap(ticks);
+}
+
+/// The first slot of the inventory, without hotbar, armour and off-hand, that holds `want`.
+fn stored_in_inventory(menu: &azalea::inventory::Menu, want: Item) -> Option<usize> {
+    let hotbar = *menu.hotbar_slots_range().start();
+    (hotbar - 27..hotbar).find(|&i| {
+        menu.slot(i).and_then(|s| s.as_present()).map(|d| Item::from_stack(d.kind, d)) == Some(want)
+    })
 }
 
 /// Azalea's movement API is 8-directional (+ none), not a continuous
@@ -2031,6 +2086,14 @@ mod tests {
         // (0.42 - 0.08) * 0.98, the sim the 0.42 it moved.
         assert_eq!(sim_vertical_velocity(-0.0784, true), 0.0);
         assert!((sim_vertical_velocity((0.42 - 0.08) * 0.98, false) - 0.42).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_what_does_something_is_used_before_the_off_hand() {
+        assert!(!Item::Sword.has_use() && !Item::Empty.has_use());
+        assert!(Item::SplashHealing.has_use() && Item::Shield.has_use() && Item::GoldenApple.has_use());
+        assert!(Item::SplashHealing.is_splash_potion() && Item::SplashRegeneration.is_splash_potion());
+        assert!(!Item::GoldenHead.is_splash_potion() && !Item::Mace.is_splash_potion());
     }
 
     #[test]

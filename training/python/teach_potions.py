@@ -2,9 +2,10 @@
 that has them.
 
 The teacher is the policy itself with the scripted player's potion handling on top
-(look down, throw, take the sword again). The copy plays real matches against the
-scripted opponents and learns what the teacher would do in every situation it gets
-into (DAgger), so it also learns to get back into the fight. It fights as before.
+(look down, throw, take the sword again). Its fighting half doesn't see the potions,
+which would only confuse it. The copy plays real matches against the scripted
+opponents and learns what the teacher would do in every situation it gets into
+(DAgger), so it also learns to get back into the fight. It fights as before.
 
     python training/python/teach_potions.py sword.pt runs/x/latest.pt --sim-config pot.json
 """
@@ -33,10 +34,22 @@ AIM_WEIGHT = 4.0  # a small error in a turn costs hits
 DUE_SHARE = 0.25  # of every batch: ticks with a potion due, which are rare
 
 
+def without_potions(obs: torch.Tensor) -> torch.Tensor:
+    """The same situation with nothing but the first hotbar slot. A fighter that never had
+    potions is thrown off by seeing them: it won 50-64% with them in view and 89-96%
+    without against the scripted players who rush, run or save."""
+    at, bar = features.inventory_offset(), features.inventory_offset() + features.OBS_INVENTORY_FLOATS
+    obs = obs.clone()
+    obs[:, [at + item - 1 for item in features.SPLASH_EFFECTS]] = 0.0
+    obs[:, bar + 1 : bar + features.HOTBAR_SLOTS] = 0.0
+    obs[:, features.OFF_HAND] = 0.0
+    return obs
+
+
 @torch.no_grad()
 def teacher_actions(fighter: ActorCritic, obs: torch.Tensor, lesson: torch.Tensor) -> tuple:
     """`(raw continuous actions, button chances, slot)` the copy should have."""
-    mean, _, buttons, *_ = fighter(obs)
+    mean, _, buttons, *_ = fighter(without_potions(obs))
     _, due, slot, use, pitch = lesson.unbind(-1)
     mean, chance, due = mean.clamp(-MAX_RAW, MAX_RAW), torch.sigmoid(buttons), due > 0.5
     limit = float(np.tanh(MAX_RAW))

@@ -527,6 +527,11 @@ Throwing one needs no new action: a splash potion completes on the same
 a shield / drawing a bow, so `use_item` with a splash potion selected
 already throws it.
 
+When the item in the main hand does nothing (a sword), `use_item` uses the
+off-hand, so a potion there is thrown with the sword in hand. A potion hotkey
+takes the next one out of the inventory into the selected slot, as long as
+there is one there, and the last slot action swaps both hands (F).
+
 ### Live mining (`uhc` kit)
 
 Holding a pickaxe or axe, an `attack` action now mines a placed block under

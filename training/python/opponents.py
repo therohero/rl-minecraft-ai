@@ -94,9 +94,10 @@ _HEAL_BELOW = np.array([0.45, 0.6, 0.25, 0.8, 0.0], dtype=np.float32)  # share o
 def _throw_potions(obs: np.ndarray, habit: np.ndarray, rows: np.ndarray) -> None:
     """Lets action `rows` of players with splash potions use them, in place.
 
-    A potion breaks where it lands, so the thrower looks down first. Selecting it and
-    throwing it takes one tick and leaves an empty slot; the next one gets there by
-    hotkey, and the slot action 0 of every other tick takes the sword again."""
+    A potion breaks where it lands, so the thrower looks down first. The one in the off-hand
+    goes first, with the sword still in hand. Selecting one on the hotbar and throwing it
+    takes one tick and leaves an empty slot; others get there by hotkey, and the slot
+    action 0 of every other tick takes the sword again."""
     have = {item: obs[:, features.inventory_offset() + item - 1] > 0 for item in features.SPLASH_EFFECTS}
     user = (habit != POTION_HABITS.index("none")) & np.any(list(have.values()), axis=0)
     if not user.any():
@@ -105,7 +106,8 @@ def _throw_potions(obs: np.ndarray, habit: np.ndarray, rows: np.ndarray) -> None
     present, rel_x, rel_z = obs[:, e] > 0.5, obs[:, e + 2], obs[:, e + 4]
     far = ~present | (np.hypot(rel_x, rel_z) > 4.0)
     hotbar = features.hotbar_items(obs)
-    held = hotbar[np.arange(len(obs)), np.rint(obs[:, features.SELF_SLOT] * (features.HOTBAR_SLOTS - 1)).astype(int)]
+    selected = np.rint(obs[:, features.SELF_SLOT] * (features.HOTBAR_SLOTS - 1)).astype(int)
+    held = hotbar[np.arange(len(obs)), selected]
 
     low = user & (obs[:, 0] < _HEAL_BELOW[habit])
     want = np.where(low & have[features.SPLASH_HEALING], features.SPLASH_HEALING, 0)
@@ -118,21 +120,27 @@ def _throw_potions(obs: np.ndarray, habit: np.ndarray, rows: np.ndarray) -> None
     p = features.projectiles_offset()
     falling = (obs[:, p] > 0.5) & (np.linalg.norm(obs[:, p + 1 : p + 4], axis=1) < 3.0)
     on_bar = (hotbar == want[:, None]) & (want > 0)[:, None]
-    empty = hotbar == 0
+    # Right-clicking with the sword throws what the off-hand holds.
+    off_hand = (want > 0) & (features.off_hand_item(obs) == want)
     pitch = np.arctan2(obs[:, ScriptedOpponent._PITCH_SIN], obs[:, ScriptedOpponent._PITCH_COS])
-    aiming = on_bar.any(1)
+    aiming = off_hand | on_bar.any(1)
     throw = aiming & (pitch > 1.0) & ~falling
     cap = min(ScriptedOpponent._MAX_TURN, float(features.active_constants().max_look_delta))
     rows[:, 3] = np.where(aiming, np.clip(1.35 - pitch, -cap, cap), rows[:, 3])
     rows[:, 5] = np.where(aiming, 0.0, rows[:, 5])
     rows[:, 7] = np.where(throw, 1.0, rows[:, 7])
-    rows[:, 9] = np.where(throw, on_bar.argmax(1), rows[:, 9])
+    rows[:, 9] = np.where(throw & ~off_hand, on_bar.argmax(1), rows[:, 9])
 
-    # Refill an empty slot, in a fight only when the potion is needed now.
-    refill = user & have[features.SPLASH_HEALING] & empty.any(1) & ~aiming & ((want > 0) | far)
-    refill &= (hotbar == features.SPLASH_HEALING).sum(1) < features.healing_count(obs)
-    hotkey = features.HOTBAR_SLOTS + features.SPLASH_HEALING
-    rows[:, 9] = np.where(refill, np.where(held == 0, hotkey, empty.argmax(1)), rows[:, 9])
+    # A potion that is needed now but still in the inventory goes to an empty slot, or
+    # to the last one. Out of reach, empty slots are refilled with healing.
+    empty = hotbar == 0
+    bring = (want > 0) & ~aiming
+    spare = features.healing_count(obs) > (hotbar == features.SPLASH_HEALING).sum(1) + (features.off_hand_item(obs) == features.SPLASH_HEALING)
+    refill = user & (want == 0) & far & empty.any(1) & spare
+    slot = np.where(empty.any(1), empty.argmax(1), features.HOTBAR_SLOTS - 1)
+    ready = (held == 0) | (selected == slot)
+    hotkey = features.HOTBAR_SLOTS + np.where(bring, want, features.SPLASH_HEALING)
+    rows[:, 9] = np.where(bring | refill, np.where(ready, hotkey, slot), rows[:, 9])
 
     flee = low & have[features.SPLASH_HEALING] & (habit == POTION_HABITS.index("run")) & present
     rows[:, 2] = np.where(flee, np.clip(np.arctan2(rel_x, -rel_z), -cap, cap), rows[:, 2])

@@ -6,7 +6,7 @@ import torch
 import features
 from opponents import potion_lesson
 from ppo_agent import ActorCritic
-from teach_potions import copy_loss, teacher_actions
+from teach_potions import copy_loss, teacher_actions, without_potions
 
 
 def _situations():
@@ -42,7 +42,7 @@ def test_the_copy_learns_to_look_down_throw_and_take_the_sword_again():
     assert slots.argmax(-1).tolist() == [0, 0, 1, 0]
     assert (buttons[:, 3] > 0).tolist() == [False, False, True, False]
     assert torch.tanh(mean[1, 3]) > 0.8, "looks down"
-    fights = fighter(obs)[0]
+    fights = fighter(without_potions(obs))[0]
     assert torch.allclose(mean[[0, 3]], fights[[0, 3]], atol=0.1), "fights like before"
 
 
@@ -53,4 +53,4 @@ def test_without_potions_the_teacher_only_fights():
     lesson = torch.from_numpy(potion_lesson(obs.numpy()))
     mean, chance, slot = teacher_actions(fighter, obs, lesson)
     assert not lesson[:, :2].any() and not slot.any() and not chance[:, 3].any()
-    assert torch.allclose(mean, fighter(obs)[0].clamp(-2, 2))
+    assert torch.allclose(mean, fighter(without_potions(obs))[0].clamp(-2, 2))

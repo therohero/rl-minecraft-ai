@@ -292,8 +292,8 @@ impl Loadout {
 }
 
 /// What a kit's players start with. uhc, nethop, smp, mace and spear are the kits MCTiers
-/// posts on its Discord servers, vanilla (crystal) is from a screenshot of the kit and pot
-/// from a player's description; sword and axe come from the Minecraft Wiki.
+/// posts on its Discord servers, vanilla (crystal) and pot are from
+/// screenshots of the kit; sword and axe come from the Minecraft Wiki.
 /// Left out: durability, bottles o' enchanting and the shulker box with spare potions.
 pub fn loadout(kit: Kit) -> Loadout {
     let mut l = Loadout::empty();
@@ -355,23 +355,16 @@ pub fn loadout(kit: Kit) -> Loadout {
         Kit::Pot => {
             l.give(&[
                 (Item::Sword, 1),
-                (Item::SplashHealing, 25),
+                (Item::SplashHealing, 26),
                 (Item::SplashStrength, 3),
                 (Item::SplashSpeed, 3),
                 (Item::SplashRegeneration, 3),
                 (Item::Steak, 5),
             ]);
-            l.lay_out(&[
-                Item::Sword,
-                Item::SplashHealing,
-                Item::SplashStrength,
-                Item::SplashSpeed,
-                Item::SplashRegeneration,
-                Item::Steak,
-                Item::SplashHealing,
-                Item::SplashHealing,
-                Item::SplashHealing,
-            ]);
+            // The other potions and the steak are in the inventory, a hotkey away.
+            l.hotbar = [Item::SplashHealing; HOTBAR_SLOTS];
+            l.hotbar[0] = Item::Sword;
+            l.offhand = Item::SplashHealing;
             l.gear = Gear { sharpness: 5, ..Gear::default() };
             l.armor = diamond(4.0 * 4.0);
             l.armor.fall_epf = FEATHER_FALLING_4;

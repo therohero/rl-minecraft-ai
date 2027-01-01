@@ -499,6 +499,19 @@ fn a_thrown_potion_empties_its_slot() {
 }
 
 #[test]
+fn a_potion_in_the_off_hand_is_thrown_with_the_sword_in_hand() {
+    let mut a = fight(Kit::Pot, 9.0);
+    let heal = Item::SplashHealing;
+    let p = &a.players[0];
+    assert_eq!((p.held, p.offhand, p.counts[heal.index()]), (Item::Sword, heal, 26));
+    a.players[0].pitch = DOWN;
+    click_use(&mut a);
+    let p = &a.players[0];
+    assert_eq!((p.held, p.offhand, p.counts[heal.index()]), (Item::Sword, Item::Empty, 25));
+    assert_eq!(p.hotbar.iter().filter(|&&i| i == heal).count(), 8);
+}
+
+#[test]
 fn only_the_knockback_sword_has_knockback() {
     let gear = loadout(Kit::Smp).gear;
     let knockback = |item| combat::weapon_for(item, item, &gear).knockback;

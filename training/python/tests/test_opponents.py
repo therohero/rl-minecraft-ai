@@ -466,12 +466,12 @@ def test_only_the_share_gets_human_hands_and_its_results_are_not_counted():
     assert len(pool.reports) == (~human).sum()
 
 
-def _with_potions(hp, distance, pitch=0.0, n=1, buffs=True):
+def _with_potions(hp, distance, pitch=0.0, n=1, buffs=True, off_hand=0):
     """Somebody with the pot kit, `hp` of 1 left, and an enemy `distance` ahead."""
     obs = _obs_with_enemy(0.0, 0.0, distance, n=n)
-    obs[:, 0], obs[:, 6], obs[:, 7] = hp, np.sin(pitch), np.cos(pitch)
+    obs[:, 0], obs[:, 6], obs[:, 7], obs[:, 30] = hp, np.sin(pitch), np.cos(pitch), off_hand / 16
     bar = features.inventory_offset() + features.OBS_INVENTORY_FLOATS
-    for slot, item in enumerate((1, 12, 16, 15, 33, 28, 12, 12, 12)):
+    for slot, item in enumerate((1, 12, 12, 12, 12, 12, 12, 12, 12)):
         obs[:, bar + slot] = item / 16
     for item in features.SPLASH_EFFECTS:
         obs[:, features.inventory_offset() + item - 1] = 1.0 if item == features.SPLASH_HEALING else 3 / 16
@@ -491,21 +491,37 @@ def test_each_potion_habit_heals_at_its_own_moment():
     assert row[9] == 1 and row[5] == 0, "the healing slot, and no swing with a potion in hand"
 
 
+def test_the_off_hand_potion_goes_first_with_the_sword_in_hand():
+    row = ScriptedOpponent(("combo",)).actions(_with_potions(0.4, 2.5, 1.3, off_hand=12))[0]
+    assert row[7] == 1 and row[9] == 0 and row[5] == 0
+
+
 def test_a_healer_looks_down_first_and_the_runner_turns_away():
     rows = ScriptedOpponent(("combo",), potions=("rush", "run")).actions(_with_potions(0.4, 2.5, n=2))
     assert (rows[:, 3] > 0).all() and not rows[:, 7].any() and not rows[:, 9].any(), "keeps the sword while looking down"
     assert abs(rows[1, 2]) > 0.1 and rows[1, 1] == 1 and rows[1, 6] == 1
 
 
-def test_an_empty_slot_is_refilled_and_buffs_are_renewed_out_of_reach():
+def test_an_empty_slot_is_refilled_out_of_reach():
     bar = features.inventory_offset() + features.OBS_INVENTORY_FLOATS
     obs = _with_potions(1.0, 8.0)
-    obs[:, bar + 1] = 0.0
     bot = ScriptedOpponent(("combo",))
-    assert bot.actions(obs)[0, 9] == 1, "takes the empty slot"
-    obs[:, features.SELF_SLOT] = 1 / 8
+    assert bot.actions(obs)[0, 9] == 0
+    obs[:, bar + 3] = 0.0
+    assert bot.actions(obs)[0, 9] == 3, "takes the empty slot"
+    obs[:, features.SELF_SLOT] = 3 / 8
     assert bot.actions(obs)[0, 9] == features.HOTBAR_SLOTS + features.SPLASH_HEALING
-    assert bot.actions(_with_potions(1.0, 8.0, 1.3, buffs=False))[0, [7, 9]].tolist() == [1, 2], "strength first"
+
+
+def test_buffs_are_fetched_from_the_inventory_and_renewed_out_of_reach():
+    bar = features.inventory_offset() + features.OBS_INVENTORY_FLOATS
+    bot = ScriptedOpponent(("combo",))
+    obs = _with_potions(1.0, 8.0, 1.3, buffs=False)
+    assert bot.actions(obs)[0, [7, 9]].tolist() == [0, 8], "no slot is empty: the last one"
+    obs[:, features.SELF_SLOT] = 1.0
+    assert bot.actions(obs)[0, 9] == features.HOTBAR_SLOTS + 16, "strength first"
+    obs[:, bar + 8] = 16 / 16
+    assert bot.actions(obs)[0, [7, 9]].tolist() == [1, 8]
     assert not bot.actions(_with_potions(1.0, 2.5, 1.3, buffs=False))[0, [7, 9]].any(), "but not next to the enemy"
 
 

@@ -98,6 +98,7 @@ def _n_cols() -> int:
 SPLASH_HEALING = 12
 SPLASH_EFFECTS = {SPLASH_HEALING: None, 16: 2, 15: 0, 33: 4}  # strength, speed, regeneration
 SELF_SLOT = 24  # policy-input column of the selected hotbar slot
+OFF_HAND = 30  # and of the item in the off-hand
 
 
 def effects_offset() -> int:
@@ -115,6 +116,11 @@ def hotbar_items(obs):
     (numpy or torch)."""
     at = inventory_offset() + OBS_INVENTORY_FLOATS
     return (obs[:, at : at + HOTBAR_SLOTS] * _ITEM_NORM).round()
+
+
+def off_hand_item(obs):
+    """The item id in the off-hand."""
+    return (obs[:, OFF_HAND] * _ITEM_NORM).round()
 
 
 def healing_count(obs):
