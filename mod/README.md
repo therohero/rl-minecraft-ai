@@ -386,7 +386,7 @@ Everything else is read straight off live client state, including
 (the real interaction manager's block-break flag) and `self_effects` (the
 player's live `StatusEffect` amplifiers) - no packet tracking needed here,
 unlike `azalea_bot`'s headless `tracker.rs`. `KitItem` maps a live splash
-potion to one of the 5 potion ids by its primary effect; the policy can't
+potion to one of the potion ids by its primary effect; the policy can't
 actually throw one yet (see `TODO.md`).
 
 This mod runs an actual vanilla client, so a lot of what `azalea_bot`'s

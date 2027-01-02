@@ -600,6 +600,16 @@ impl Player {
         [self.held, self.offhand].into_iter().find(|&i| works(i)).unwrap_or(Item::Empty)
     }
 
+    /// Keep `left(have)` of each of the `items` in the inventory, as if the others were used.
+    /// For items that are not on the hotbar.
+    pub(crate) fn spend_potions(&mut self, items: &[Item], mut left: impl FnMut(u32) -> u32) {
+        for &item in items {
+            debug_assert!(!self.hotbar.contains(&item), "{item:?} would stay on the hotbar");
+            let count = &mut self.counts[item.index()];
+            *count = left(*count).min(*count);
+        }
+    }
+
     /// One less of `item`, out of the hand that used it; an emptied off-hand or hotbar
     /// slot is cleared.
     pub(crate) fn consume(&mut self, item: Item) {

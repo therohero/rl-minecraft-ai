@@ -12,14 +12,10 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   for an elytra, glides, places crystals or anchors, or charges a spear (`self_spear_charge` stays 0) yet.
 - [ ] **Scripted opponents that play the new kits.** They use splash potions (`POTION_HABITS`), but not totems, food, pearls or
   crystals, so a run has nobody to learn those from.
-- [ ] **A pot model with a memory.** `pot-v1` is released without one. Pot has playstyles to notice, so add an LSTM
-  (`add_memory.py`): train it and the plain model equally long against opponents that rush, run, save or waste their
-  potions, let both fight, and wipe the memory to see whether it is used. Release it only if it beats `pot-v1`.
-- [ ] **Healing of `pot-v1` against a strong person.** In its live fights it hardly ever had to heal.
-- [ ] **No effect potions left at all.** With all nine gone (about six minutes into a fight) the pot model sometimes holds a potion
-  for up to 3 s. `teach_potions.SpentPotions` rarely shows that case: make it more common.
-- [ ] **Keep renewing effects during training.** Every run unlearns it (speed and regeneration to nearly zero throws within 1,200
-  updates). Ideas: keep a weak `teach_potions` loss on the ticks with a potion due, or a longer reward horizon (`--gamma`).
+- [ ] **A pot model with a memory**, to release as `pot-v1.1-lstm`. In training since 2027-01-02 from `pot-v1.1`, with
+  `--keep-effects-checkpoint` so that it doesn't unlearn renewing its effects. Then train a plain model equally long, let both
+  fight, and wipe the memory to see whether it is used.
+- [ ] **Healing of the pot model against a strong person.** In its live fights it hardly ever had to heal.
 - [ ] **Match length, arena size and network size for the big kits.** The defaults (90 s, radius 12, 2x256) fit sword.
 - [ ] **Confirm the axe kit.** The sword kit is right (the user confirmed it).
 - [ ] Durability (an elytra in the mace kit lasts 150 s) and bottles o' enchanting.
@@ -190,3 +186,9 @@ v1.2's. Intave bans for it, often within 30 seconds. With `AZALEA_GUARD_REACH_MA
   boundary (verified by inspection: every boundary funnels through
   `FightController.resetEpisodeOutcome`, which calls
   `InferenceClient.resetLstmState`).
+
+## Code quality
+
+- [ ] **Names for the action columns in Python.** `rows[:, 9]` for the slot and the like, about 34 lines; a mix-up gives no error.
+- [ ] **Style checks in CI:** `cargo clippy`, `cargo fmt --check` and a Python linter.
+- [ ] **Move `build_observation` out of azalea_bot's `main.rs`** (2,166 lines), and remove the unused `GROUND_Y` in the sim's `physics.rs`.
