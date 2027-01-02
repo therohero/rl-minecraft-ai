@@ -14,6 +14,8 @@
 # Set $env:MODEL_DIR to play another exported model (a folder with policy.pt
 # and spec.json) instead of azalea-bot/model/.
 #
+# Set $env:BOT_BINARY to run an already built azalea_bot.exe instead of building it with cargo.
+#
 # This is the native-Windows equivalent of run_bot.sh - keep the two in
 # sync if you change one. It:
 #   1. reuses an inference server that's already listening on port 8800, or else
@@ -77,7 +79,10 @@ $PythonDir = Join-Path $ScriptDir "training\python"
 $BridgeDir = Join-Path $ScriptDir "azalea-bot"
 $InferencePort = 8800
 
-if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+if ($env:BOT_BINARY) {
+    if (-not (Test-Path $env:BOT_BINARY -PathType Leaf)) { Die "BOT_BINARY is not a program: $env:BOT_BINARY" }
+    $env:BOT_BINARY = (Resolve-Path $env:BOT_BINARY).Path
+} elseif (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     Die "cargo not found - install Rust: https://rustup.rs"
 }
 
@@ -229,7 +234,11 @@ proxy:
 Write-Log "connecting the bot to $ServerAddr as '$Username' (auth: $BotAuth)..."
 Push-Location $BotDir
 try {
-    cargo run --release -- $ServerAddr $Username $InferenceUrl --auth $BotAuth
+    if ($env:BOT_BINARY) {
+        & $env:BOT_BINARY $ServerAddr $Username $InferenceUrl --auth $BotAuth
+    } else {
+        cargo run --release -- $ServerAddr $Username $InferenceUrl --auth $BotAuth
+    }
 } finally {
     Pop-Location
     if ($ViaProxyProc -and -not $ViaProxyProc.HasExited) {

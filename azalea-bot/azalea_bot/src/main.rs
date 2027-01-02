@@ -2049,6 +2049,29 @@ mod tests {
         assert!(can_be_fought(None));
     }
 
+    /// The patch in `vendor/azalea-client`: the server starts the charge again on a swap.
+    #[test]
+    fn taking_another_item_starts_the_attack_charge_again() {
+        use azalea::attack::{increment_ticks_since_last_attack, LastMainHand, TicksSinceLastAttack};
+        use azalea::ecs::{system::RunSystemOnce, world::World};
+        use azalea::entity::inventory::Inventory;
+
+        let mut inventory = Inventory::default();
+        let first = *inventory.inventory_menu.hotbar_slots_range().start();
+        *inventory.inventory_menu.slot_mut(first).unwrap() = ItemKind::DiamondSword.into();
+        *inventory.inventory_menu.slot_mut(first + 1).unwrap() = ItemKind::SplashPotion.into();
+        let mut world = World::new();
+        let bot = world.spawn((TicksSinceLastAttack(20), LastMainHand::default(), inventory)).id();
+        let mut ticks_with = |slot: u8| {
+            world.get_mut::<Inventory>(bot).unwrap().selected_hotbar_slot = slot;
+            world.run_system_once(increment_ticks_since_last_attack).unwrap();
+            world.get::<TicksSinceLastAttack>(bot).unwrap().0
+        };
+        assert_eq!([ticks_with(0), ticks_with(0)], [21, 22]);
+        assert_eq!([ticks_with(1), ticks_with(1)], [0, 1]);
+        assert_eq!([ticks_with(0), ticks_with(0)], [0, 1]);
+    }
+
     #[test]
     fn idling_levels_the_view_and_presses_nothing() {
         let a = idle_action(-1.2);

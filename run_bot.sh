@@ -10,6 +10,8 @@
 #   MODEL_DIR    folder of an exported model to play (policy.pt + spec.json).
 #                Default: azalea-bot/model/, kept up to date with
 #                training/checkpoints/latest.pt.
+#   BOT_BINARY   an already built azalea_bot to run, e.g. one compiled on another
+#                machine. Default: build it here with cargo.
 #   MC_VERSION   server's Minecraft version - when set (or given as the 5th
 #                arg) the bot connects through a local ViaProxy that
 #                translates between it and the version `azalea` speaks. Needs
@@ -96,7 +98,11 @@ ensure_viaproxy_microsoft_account() {
 }
 
 # Check dependencies
-command -v cargo  >/dev/null 2>&1 || die "cargo not found - install Rust: https://rustup.rs"
+if [ -n "${BOT_BINARY:-}" ]; then
+    [ -x "$BOT_BINARY" ] || die "BOT_BINARY is not a program: $BOT_BINARY"
+    BOT_BINARY="$(realpath "$BOT_BINARY")"
+fi
+[ -n "${BOT_BINARY:-}" ] || command -v cargo >/dev/null 2>&1 || die "cargo not found - install Rust: https://rustup.rs"
 command -v python3 >/dev/null 2>&1 || die "python3 not found - install Python 3.10+"
 
 # Prefer the repo-local virtualenv `run.sh` builds (its torch is the one the
@@ -227,4 +233,6 @@ fi
 # 4. Connect the bot
 ok "Connecting the bot to $SERVER_ADDR as '$USERNAME' (auth: $BOT_AUTH)..."
 cd "$BOT_DIR"
-cargo run --release -- "$SERVER_ADDR" "$USERNAME" "$INFERENCE_URL" --auth "$BOT_AUTH"
+RUN=(cargo run --release --)
+[ -z "${BOT_BINARY:-}" ] || RUN=("$BOT_BINARY")
+"${RUN[@]}" "$SERVER_ADDR" "$USERNAME" "$INFERENCE_URL" --auth "$BOT_AUTH"

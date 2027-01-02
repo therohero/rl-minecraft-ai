@@ -85,6 +85,8 @@ else.)
 # defaults: localhost 25565 TrainedBot http://127.0.0.1:8800/act
 ```
 
+To run a bot that was compiled elsewhere, set `BOT_BINARY` to the program; cargo isn't needed then.
+
 To play another exported model, set `MODEL_DIR` to its folder; nothing is
 exported then: `MODEL_DIR=../my-model ./run_bot.sh` (PowerShell:
 `$env:MODEL_DIR = "..\my-model"` first). A server already on port 8800 keeps
@@ -202,7 +204,7 @@ in training.
 
 **Vendored azalea patch:** `vendor/azalea-physics` is upstream `azalea-physics` (MIT, the commit pinned in `azalea_bot/Cargo.toml`) plus vanilla's cobweb slowdown in `collision::move_colliding` (upstream leaves `stuckSpeedMultiplier` as a TODO, so the client moved and took knockback at full speed inside a web while the server slowed it - GrimAC Simulation / AntiKB). It is wired in with the `[patch]` section in `azalea_bot/Cargo.toml`; drop it once upstream has this.
 
-**Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` (MIT, same commit) with five movement fixes and three for right-clicking, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit. It also slows the attacker one tick too late, and ignores the speed the server sends after a sprint hit (a player only walks until the next W-tap); GrimAC's Simulation check flagged both on every sprint hit. And it doesn't walk slower while an item is in use. Right-clicking a block only sent "use on block", so a potion aimed at the ground was never thrown; now the item itself is used too, as in vanilla, and only after the change to its slot is sent. Right-clicking a player sends only the use of the item (the interact packet had a wrong hit location, GrimAC's InvalidInteractCursor).
+**Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` (MIT, same commit) with five movement fixes, one for the attack charge and three for right-clicking, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit. It also slows the attacker one tick too late, and ignores the speed the server sends after a sprint hit (a player only walks until the next W-tap); GrimAC's Simulation check flagged both on every sprint hit. And it doesn't walk slower while an item is in use. Another item in the main hand now starts the attack charge again, as on the server; upstream kept it, so the bot saw a full charge after taking its sword back and hit for 0.1 HP. Right-clicking a block only sent "use on block", so a potion aimed at the ground was never thrown; now the item itself is used too, as in vanilla, and only after the change to its slot is sent. Right-clicking a player sends only the use of the item (the interact packet had a wrong hit location, GrimAC's InvalidInteractCursor).
 
 ### Client-side legality guard (`azalea_bot/src/guard.rs`)
 

@@ -16,6 +16,8 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   effects is taught afterwards (`teach_potions.py --effects-only`). Left: the user's verdict from live fights, then an LSTM
   (`add_memory.py`), because pot has playstyles to notice: train it and the plain model equally long against opponents that
   rush, run, save or waste their potions, let both fight, and wipe the memory to see whether it is used. Release the better one.
+- [ ] **No effect potions left at all.** With all nine gone (about six minutes into a fight) the pot model sometimes holds a potion
+  for up to 3 s. `teach_potions.SpentPotions` rarely shows that case: make it more common.
 - [ ] **Keep renewing effects during training.** Every run unlearns it (speed and regeneration to nearly zero throws within 1,200
   updates). Ideas: keep a weak `teach_potions` loss on the ticks with a potion due, or a longer reward horizon (`--gamma`).
 - [ ] **Match length, arena size and network size for the big kits.** The defaults (90 s, radius 12, 2x256) fit sword.

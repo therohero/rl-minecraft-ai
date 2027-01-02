@@ -6,7 +6,7 @@ import torch
 import features
 from opponents import potion_lesson
 from ppo_agent import ActorCritic
-from teach_potions import copy_loss, slip, teacher_actions, without_potions
+from teach_potions import HOTKEY_GAP, ONE, HotkeyLimit, SpentPotions, copy_loss, due_by_step, slip, teacher_actions, with_effects, without_potions
 
 
 def _situations():
@@ -61,7 +61,7 @@ def test_a_policy_that_heals_keeps_its_own_way_and_only_learns_to_renew_effects(
     obs = _situations()
     obs[:, [features.inventory_offset() + item - 1 for item in (15, 16, 33)]] = 3 / 16
     effects = [features.effects_offset() + e for e in (0, 2, 4)]
-    obs[:, effects] = 0.5
+    obs[:, effects] = torch.tensor([0.5, 0.5, 0.25])
     obs[0, effects[1]] = 0.0  # strength ran out, and the enemy is far away
     obs[0, features.others_offset() + 4] = 8.0
     lesson = torch.from_numpy(potion_lesson(obs.numpy(), heal=False))
@@ -102,3 +102,44 @@ def test_most_tries_to_fetch_a_lost_sword_fail_while_teaching():
     actions[:, 9] = fetch = features.HOTBAR_SLOTS + features.SWORD
     slip(obs, actions, np.random.default_rng(1))
     assert 100 < (actions[:, 9] == fetch).sum() < 320
+
+
+def test_a_second_hotkey_has_to_wait_like_live():
+    obs = np.zeros((2, features.obs_dim()), dtype=np.float32)
+    obs[:, features.SELF_SLOT] = 1.0
+    limit, done = HotkeyLimit(2), []
+    for _ in range(HOTKEY_GAP + 1):
+        actions = np.zeros((2, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
+        actions[0, 9], actions[1, 9] = features.HOTBAR_SLOTS + 16, 3
+        limit.apply(obs, actions)
+        done.append(actions[0, 9])
+        assert actions[1, 9] == 3, "number keys are free"
+    assert done == [features.HOTBAR_SLOTS + 16] + [8] * (HOTKEY_GAP - 1) + [features.HOTBAR_SLOTS + 16]
+
+
+def test_every_step_of_a_lesson_is_practised_equally():
+    lessons = torch.zeros(6, 5)
+    lessons[1:, 0] = 1.0
+    lessons[1:, 2] = torch.tensor([0.0, 3.0, 8.0, 24.0, 24.0])
+    assert [g.tolist() for g in due_by_step(lessons)] == [[1], [2, 3], [4, 5]]
+    assert due_by_step(torch.zeros(2, 5)) == []
+
+
+def test_spent_potions_are_gone_for_the_whole_match():
+    at = [features.inventory_offset() + item - 1 for item in (16, 15, 33)]
+    obs = np.zeros((400, features.OBS_DIM), dtype=np.float32)
+    obs[:, at] = 3 * ONE
+    obs[:, features.inventory_offset() + features.OBS_INVENTORY_FLOATS + 8] = ONE * 16  # strength in the last slot
+    spent = SpentPotions(len(obs), np.random.default_rng(0))
+    left = np.rint(spent.hide(obs)[:, at] / ONE).astype(int)
+    assert set(left[:, 1]) == {0, 1, 2, 3} and set(left[:, 0]) == {1, 2, 3}, "what is on the hotbar stays"
+    assert 0.4 < (left == 3).all(1).mean() < 0.7
+    spent.restart(np.zeros(len(obs), dtype=bool))
+    assert (np.rint(spent.hide(obs)[:, at] / ONE) == left).all() and (obs[:, at] == 3 * ONE).all()
+
+
+def test_the_fighter_always_sees_its_effects_running():
+    obs = _situations()
+    seen = with_effects(obs)
+    assert seen[:, [features.effects_offset() + e for e in (2, 0, 4)]].tolist() == [[0.5, 0.5, 0.25]] * 4
+    assert (obs[:, features.effects_offset() + 2] == 0).all()
