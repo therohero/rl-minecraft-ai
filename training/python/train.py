@@ -125,6 +125,7 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_weak_hit_penalty": ("reward", "weak_hit_penalty"),
     "reward_free_hit_bonus": ("reward", "free_hit_bonus"),
     "random_start_exchange": (None, "random_start_exchange"),
+    "random_start_effects": (None, "random_start_effects"),
     "reward_friendly_fire_penalty": ("reward", "friendly_fire_penalty"),
     "reward_approach_per_block": ("reward", "approach_per_block"),
     "reward_aim_bonus": ("reward", "aim_bonus"),
@@ -646,6 +647,13 @@ def main():
         default=None,
         help="chance (0..1) that a match starts in the middle of a fight: close together, running in, flying "
         "back or falling, with any attack charge (sim default 0).",
+    )
+    sim.add_argument(
+        "--random-start-effects",
+        type=float,
+        default=None,
+        help="chance (0..1) per player that the effects its kit starts with (pot) have a random part of their "
+        "time left, so that it learns to renew them (sim default 0).",
     )
     sim.add_argument(
         "--reward-friendly-fire-penalty",

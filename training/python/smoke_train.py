@@ -252,6 +252,31 @@ def check_potions(run: Runner) -> None:
     run.say("      ok: a potion + enchant loadout trains and evaluates without error")
 
 
+def check_pot(run: Runner) -> None:
+    """teach_potions.py on a sword policy, the pot kit from there, and probe_potions.py on the result."""
+    sword, ckpt = os.path.join(run.tmp, "pot_sword"), os.path.join(run.tmp, "pot_kit")
+    run.train(sword, 2, fresh=True)
+    config = os.path.join(run.tmp, "pot_kit.json")
+    with open(config, "w") as f:
+        f.write('{"kit":"pot","natural_regen":true}')
+    os.makedirs(ckpt)
+    run.say("teach_potions.py, then a pot kit run from its policy")
+    run.command([
+        sys.executable, os.path.join(HERE, "teach_potions.py"), os.path.join(sword, "latest.pt"), os.path.join(ckpt, "latest.pt"),
+        "--sim-config", config, "--sim-binary", run.sim_binary, "--port", str(run.port), "--device", "cpu",
+        "--num-arenas", "16", "--rounds", "3", "--ticks", "8", "--steps", "2", "--batch", "64"], "teach_potions.py")
+    out = run.train(ckpt, 4, fresh=False, extra=[
+        "--kit", "pot", "--natural-regen", "--random-start-effects", "0.7", "--opponent-fraction", "0.5", "--scripted-opponent-prob", "1"])
+    _require(_last_update_in_log(out) == 4, "the pot run stopped early", out)
+    _require('"random_start_effects":0.7' in out, "the sim did not receive --random-start-effects", out)
+    probe = run.command([
+        sys.executable, os.path.join(HERE, "probe_potions.py"), "--checkpoint", os.path.join(ckpt, "latest.pt"),
+        "--sim-binary", run.sim_binary, "--port", str(run.port), "--ticks", "300", "--num-arenas", "10", "--sample", "--json"],
+        "probe_potions.py")
+    _require('"heals_per_min"' in probe and '"strength": 100.0' in probe, "no potion numbers, or no start effects", probe)
+    run.say("      ok: trains with potions, and the probe reports them")
+
+
 def check_kits(run: Runner) -> None:
     """The mace and crystal kits."""
     for kit in ("mace", "vanilla"):
@@ -410,7 +435,7 @@ def check_pipeline(run: Runner) -> None:
 
 
 # The longest first, so that no long one is left to run alone at the end.
-CHECKS = [check_shaping, check_lstm, check_core, check_frame_stack, check_pipeline, check_kits, check_potions, check_curriculum, check_lstm_frame_stack]
+CHECKS = [check_shaping, check_lstm, check_core, check_frame_stack, check_pipeline, check_kits, check_potions, check_pot, check_curriculum, check_lstm_frame_stack]
 
 
 def main() -> int:

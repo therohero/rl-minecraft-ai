@@ -94,6 +94,46 @@ def _n_cols() -> int:
     return _ACTIVE.block_view_size * _ACTIVE.block_view_size
 
 
+# Splash potions worth having (item id -> the effect they give, None = instant healing).
+SPLASH_HEALING = 12
+SWORD = 1
+SPLASH_EFFECTS = {SPLASH_HEALING: None, 16: 2, 15: 0, 33: 4}  # strength, speed, regeneration
+SELF_SLOT = 24  # policy-input column of the selected hotbar slot
+OFF_HAND = 30  # and of the item in the off-hand
+
+
+def effects_offset() -> int:
+    """Policy-input column of the first status effect."""
+    return OBS_SELF_SCALARS + 2
+
+
+def inventory_offset() -> int:
+    """Policy-input column of item 1's count (item 0 is the empty hand)."""
+    return OBS_SELF_FLOATS + 2
+
+
+def hotbar_items(obs):
+    """The item id in every hotbar slot, `[rows, HOTBAR_SLOTS]`, from policy inputs
+    (numpy or torch)."""
+    at = inventory_offset() + OBS_INVENTORY_FLOATS
+    return (obs[:, at : at + HOTBAR_SLOTS] * _ITEM_NORM).round()
+
+
+def off_hand_item(obs):
+    """The item id in the off-hand."""
+    return (obs[:, OFF_HAND] * _ITEM_NORM).round()
+
+
+def healing_count(obs):
+    """Healing potions left, as far as the policy sees it (up to 16)."""
+    return obs[:, inventory_offset() + SPLASH_HEALING - 1] * _COUNT_NORM
+
+
+def projectiles_offset() -> int:
+    """Policy-input column of the nearest projectile."""
+    return others_offset() + _n_other() * OBS_OTHER_FLOATS
+
+
 def others_offset() -> int:
     """Policy-input column where the other players' blocks start, nearest enemy
     first: after the own block (yaw and pitch as sin/cos, +2), the inventory, the

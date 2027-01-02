@@ -80,13 +80,158 @@ SCRIPTED_STYLES = ("basic", "combo", "crit", "select", "punish", "idle", "deflec
 #   track - the opposite key, which keeps it in front of the enemy
 STRAFE_HABITS = ("own", "right", "left", "same", "track")
 
+# What a `ScriptedOpponent` does with its splash potions, in kits that have them:
+#   rush  - heals at its feet when low, without leaving the fight
+#   run   - turns around and runs while it is low, and heals on the way
+#   save  - heals only when nearly dead
+#   waste - heals after a few hits already, so it runs out early
+#   none  - never uses one
+# All but "none" also renew strength, speed and regeneration, and refill their hotbar.
+POTION_HABITS = ("rush", "run", "save", "waste", "none")
+_HEAL_BELOW = np.array([0.45, 0.6, 0.25, 0.8, 0.0], dtype=np.float32)  # share of full health
+
+
+def _throw_potions(obs: np.ndarray, habit: np.ndarray, rows: np.ndarray, heal: bool = True) -> np.ndarray:
+    """Lets action `rows` of players with splash potions use them, in place.
+
+    A potion breaks where it lands, so the thrower looks down first. The one in the off-hand
+    goes first, with the sword still in hand. Selecting one on the hotbar and throwing it
+    takes one tick and leaves an empty slot; others get there by hotkey, and the slot
+    action 0 of every other tick takes the sword again.
+
+    Strength, speed and regeneration are up to `_renew_effects`, and without `heal` nothing
+    else happens. Returns in which rows a potion is due."""
+    have = {item: obs[:, features.inventory_offset() + item - 1] > 0 for item in features.SPLASH_EFFECTS}
+    user = (habit != POTION_HABITS.index("none")) & np.any(list(have.values()), axis=0)
+    if not user.any():
+        return user
+    e = enemy0_offset()
+    present, rel_x, rel_z = obs[:, e] > 0.5, obs[:, e + 2], obs[:, e + 4]
+    far = ~present | (np.hypot(rel_x, rel_z) > 4.0)
+    hotbar = features.hotbar_items(obs)
+    selected = np.rint(obs[:, features.SELF_SLOT] * (features.HOTBAR_SLOTS - 1)).astype(int)
+    held = hotbar[np.arange(len(obs)), selected]
+
+    low = user & heal & (obs[:, 0] < _HEAL_BELOW[habit])
+    want = np.where(low & have[features.SPLASH_HEALING], features.SPLASH_HEALING, 0)
+
+    # One at a time: the last one may still be falling.
+    p = features.projectiles_offset()
+    falling = (obs[:, p] > 0.5) & (np.linalg.norm(obs[:, p + 1 : p + 4], axis=1) < 3.0)
+    on_bar = (hotbar == want[:, None]) & (want > 0)[:, None]
+    # Right-clicking with the sword throws what the off-hand holds.
+    off_hand = (want > 0) & (features.off_hand_item(obs) == want)
+    pitch = np.arctan2(obs[:, ScriptedOpponent._PITCH_SIN], obs[:, ScriptedOpponent._PITCH_COS])
+    aiming = off_hand | on_bar.any(1)
+    throw = aiming & (pitch > 1.0) & ~falling
+    cap = min(ScriptedOpponent._MAX_TURN, float(features.active_constants().max_look_delta))
+    rows[:, 3] = np.where(aiming, np.clip(1.35 - pitch, -cap, cap), rows[:, 3])
+    rows[:, 5] = np.where(aiming, 0.0, rows[:, 5])
+    rows[:, 7] = np.where(aiming, throw, rows[:, 7])
+    rows[:, 9] = np.where(throw & ~off_hand, on_bar.argmax(1), rows[:, 9])
+
+    # A potion that is needed now but still in the inventory goes to an empty slot, or
+    # to the last one. Out of reach, empty slots are refilled with healing.
+    empty = hotbar == 0
+    bring = (want > 0) & ~aiming
+    spare = features.healing_count(obs) > (hotbar == features.SPLASH_HEALING).sum(1) + (features.off_hand_item(obs) == features.SPLASH_HEALING)
+    refill = user & heal & (want == 0) & far & empty.any(1) & spare
+    slot = np.where(empty.any(1), empty.argmax(1), features.HOTBAR_SLOTS - 1)
+    ready = (held == 0) | (selected == slot)
+    hotkey = features.HOTBAR_SLOTS + np.where(bring, want, features.SPLASH_HEALING)
+    rows[:, 9] = np.where(bring | refill, np.where(ready, hotkey, slot), rows[:, 9])
+
+    flee = low & have[features.SPLASH_HEALING] & (habit == POTION_HABITS.index("run")) & present
+    rows[:, 2] = np.where(flee, np.clip(np.arctan2(rel_x, -rel_z), -cap, cap), rows[:, 2])
+    rows[:, 1], rows[:, 6] = np.where(flee, 1.0, rows[:, 1]), np.where(flee, 1.0, rows[:, 6])
+    rows[:, 5] = np.where(flee, 0.0, rows[:, 5])
+    hurt = have[features.SPLASH_HEALING] & (obs[:, 0] < _HEAL_BELOW[habit])
+    return (want > 0) | _renew_effects(obs, user, hurt, rows)
+
+
+_DOWN = 0.8  # pitch beyond which the thrower counts as looking down
+_READY = 0.4  # pitch while fetching: on the way down, but clearly not there yet
+
+
+def _renew_effects(obs: np.ndarray, user: np.ndarray, hurt: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """Lets action `rows` renew the effects that ran out, all in one go: take a slot other than
+    the sword's, hotkey a potion into it, look down, throw, hotkey the next one, and only then
+    take the sword again. Players that are `hurt` heal first. Returns in which rows it does.
+
+    A policy without a memory copies this, so every step follows from what it sees: the item
+    in hand, the view and the potions left. Your own falling potion isn't visible. So the
+    most plentiful potion goes first, which is never the one just thrown, and with as few
+    left of it as of the others (those that ran out don't count), the round is over."""
+    items = [item for item, effect in features.SPLASH_EFFECTS.items() if effect is not None]
+    left = obs[:, [features.inventory_offset() + item - 1 for item in items]]
+    missing = obs[:, [features.effects_offset() + features.SPLASH_EFFECTS[item] for item in items]] <= 0
+    usable = missing & (left > 0)
+    # Strength before speed before regeneration when there are equally many.
+    best = np.argmax(np.where(usable, left - 1e-4 * np.arange(len(items)), -1.0), axis=1)
+    want = np.where(user & usable.any(1), np.array(items)[best], 0)
+
+    every = np.arange(len(obs))
+    hotbar = features.hotbar_items(obs)
+    selected = np.rint(obs[:, features.SELF_SLOT] * (features.HOTBAR_SLOTS - 1)).astype(int)
+    held = hotbar[every, selected]
+    pitch = np.arctan2(obs[:, ScriptedOpponent._PITCH_SIN], obs[:, ScriptedOpponent._PITCH_COS])
+    down, with_sword = pitch > _DOWN, selected == 0
+    in_hand = (want > 0) & (held == want)
+    due = in_hand | ((want > 0) & ~hurt)
+    # Looking down without a potion: one was just thrown. Go on with the next, or take the
+    # sword and look up again, by which time the last one has landed.
+    fewest = np.where(left > 0, left, np.inf).min(1)
+    more = ~with_sword & (left[every, best] > fewest + 1e-4)
+    finished = down & ~in_hand & ~more
+
+    on_bar = hotbar == want[:, None]
+    empty = hotbar == 0
+    empty[:, 0] = False  # the sword's slot
+    slot = np.where(empty.any(1), empty.argmax(1), features.HOTBAR_SLOTS - 1)
+    ready = ~with_sword & ((held == 0) | (selected == slot))
+    fetch = np.where(on_bar.any(1), on_bar.argmax(1), np.where(ready, features.HOTBAR_SLOTS + want, slot))
+    cap = min(ScriptedOpponent._MAX_TURN, float(features.active_constants().max_look_delta))
+    # Not all the way down before the potion is there, or it would look like one was thrown.
+    target = np.where(in_hand | (down & more), 1.35, _READY)
+    rows[:, 3] = np.where(due, np.clip(target - pitch, -cap, cap), rows[:, 3])
+    rows[:, 5] = np.where(due, 0.0, rows[:, 5])
+    rows[:, 7] = np.where(due, in_hand & (pitch > 1.0), rows[:, 7])
+    rows[:, 9] = np.where(due, np.where(in_hand, selected, np.where(finished, 0, fetch)), rows[:, 9])
+    return due
+
+
+def sword_back(obs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """`(slot action, whether it is needed)` to get a sword back to the first slot that a
+    potion hotkey or the swap-hands key took off the hotbar."""
+    sword = features.SWORD
+    lost = (obs[:, features.inventory_offset() + sword - 1] > 0) & ~(features.hotbar_items(obs) == sword).any(1)
+    fetch = np.where(features.off_hand_item(obs) == sword, features.HOTBAR_ACTION_DIM - 1, features.HOTBAR_SLOTS + sword)
+    return np.where(obs[:, features.SELF_SLOT] > 0, 0, fetch), lost
+
+
+def potion_lesson(obs: np.ndarray, heal: bool = True) -> np.ndarray:
+    """What the "rush" habit would do with its potions in each row of policy inputs, for
+    `teach_potions.py`: `[rows, 5]` with whether a potion is due (being fetched or
+    thrown), whether it is time to look down for it, the slot action, the use button,
+    and the pitch action (-1 to 1). Without `heal`: only for strength, speed and regeneration.
+
+    A sword that is no longer on the hotbar comes back first, which also counts as due."""
+    rows = np.zeros((len(obs), features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
+    rows[:, 5] = 1.0  # let go of only while looking down for a throw
+    due = _throw_potions(obs, np.full(len(obs), POTION_HABITS.index("rush")), rows, heal)
+    pitch = rows[:, 3] / float(features.active_constants().max_look_delta)
+    slot, lost = sword_back(obs)
+    due, rows[:, 5] = due | lost, np.where(lost, 1.0, rows[:, 5])
+    rows[:, 7], rows[:, 9] = np.where(lost, 0.0, rows[:, 7]), np.where(lost, slot, rows[:, 9])
+    return np.stack([due, rows[:, 5] == 0, rows[:, 9], rows[:, 7], pitch], axis=1).astype(np.float32)
+
 
 class ScriptedOpponent:
     """Face the nearest enemy, close the gap, strafe, and swing when it is in
     reach with the attack recharged. Deliberately mediocre and *fixed* - a
     yardstick, not a target. Stateless except for a step counter that drives
     the strafe oscillation. `styles` are dealt out over the rows in turn, `habits`
-    over the rounds of styles, so every combination comes up.
+    over the rounds of styles, so every combination comes up. `potions` go by row.
     """
 
     # Processed-obs indices that do not move with the team-observation config
@@ -97,8 +242,10 @@ class ScriptedOpponent:
     # aimbot yardstick.
     _MAX_TURN = 0.6
 
-    def __init__(self, styles: tuple = ("basic",), habits: tuple = ("own",)) -> None:
+    def __init__(self, styles: tuple = ("basic",), habits: tuple = ("own",),
+                 potions: tuple = ("rush",)) -> None:
         self._t = 0
+        self._potions = np.array([POTION_HABITS.index(p) for p in potions])
         self._styles = [SCRIPTED_STYLES.index(s) for s in styles]
         self._habits = [STRAFE_HABITS.index(h) for h in habits]
 
@@ -251,7 +398,8 @@ class ScriptedOpponent:
         rows[:, 4] = jump
         rows[:, 5] = attack
         rows[:, 6] = sprint
-        # use_item (7), sneak (8), held_slot (9) stay 0 - keep the default weapon.
+        # use_item (7), sneak (8), held_slot (9) stay 0 (the default weapon) but for potions.
+        _throw_potions(obs, self._potions[np.arange(n) % len(self._potions)], rows)
         rows[style == SCRIPTED_STYLES.index("idle")] = 0.0
         return rows
 
@@ -342,7 +490,7 @@ class OpponentPool:
             name = os.path.basename(path)[: -len(".pt")]
             self._pinned[name] = torch.load(path, map_location="cpu", weights_only=False)["model_state_dict"]
             self.pinned_loss[name] = 0.5
-        self.scripted = ScriptedOpponent(SCRIPTED_STYLES, STRAFE_HABITS)
+        self.scripted = ScriptedOpponent(SCRIPTED_STYLES, STRAFE_HABITS, POTION_HABITS)
         self.scripted_loss = dict.fromkeys(SCRIPTED_STYLES, 0.5)  # share of matches not won against each style
 
     def __len__(self) -> int:

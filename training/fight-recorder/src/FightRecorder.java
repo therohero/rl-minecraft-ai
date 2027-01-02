@@ -6,8 +6,10 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import org.bukkit.*;
+import org.bukkit.attribute.Attribute;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.ThrownPotion;
 import org.bukkit.event.*;
 import org.bukkit.event.entity.*;
 import org.bukkit.event.player.*;
@@ -23,6 +25,7 @@ public final class FightRecorder extends JavaPlugin implements Listener {
         # T,tick,name,x,y,z,yaw,pitch,on_ground,health,absorption,sprinting,keys,gamemode,item,attack_charge,ping,effects,food
         # A,tick,attacker,target,distance,attack_charge,sprinting,falling   (attack arrived; it may still do nothing)
         # H,tick,attacker,victim,damage,critical,cause                      (damage was dealt)
+        # P,tick,thrower,potion  (splash potion thrown)    R,tick,name,health,cause  (health given back)
         # S,tick,name  (arm swing)    D,tick,victim,killer    G,tick,name,armour and hands    M,tick,name,message
         """;
     private PrintWriter out;
@@ -110,6 +113,17 @@ public final class FightRecorder extends JavaPlugin implements Listener {
         boolean hit = e instanceof EntityDamageByEntityEvent;
         write("H", hit ? ((EntityDamageByEntityEvent) e).getDamager().getName() : "-", victim.getName(), num(e.getFinalDamage()),
             bit(hit && ((EntityDamageByEntityEvent) e).isCritical()), e.getCause());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) public void onThrow(ProjectileLaunchEvent e) {
+        if (e.getEntity() instanceof ThrownPotion t && t.getShooter() instanceof Player p)
+            write("P", p.getName(), t.getPotionMeta().getBasePotionType());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) public void onHeal(EntityRegainHealthEvent e) {
+        if (!(e.getEntity() instanceof Player p)) return;
+        double missing = p.getAttribute(Attribute.MAX_HEALTH).getValue() - p.getHealth();
+        write("R", p.getName(), num(Math.min(e.getAmount(), missing)), e.getRegainReason());
     }
 
     @EventHandler(priority = EventPriority.MONITOR) public void onSwing(PlayerAnimationEvent e) { write("S", e.getPlayer().getName()); }

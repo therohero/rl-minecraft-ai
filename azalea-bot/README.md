@@ -85,6 +85,8 @@ else.)
 # defaults: localhost 25565 TrainedBot http://127.0.0.1:8800/act
 ```
 
+To run a bot that was compiled elsewhere, set `BOT_BINARY` to the program; cargo isn't needed then.
+
 To play another exported model, set `MODEL_DIR` to its folder; nothing is
 exported then: `MODEL_DIR=../my-model ./run_bot.sh` (PowerShell:
 `$env:MODEL_DIR = "..\my-model"` first). A server already on port 8800 keeps
@@ -202,7 +204,7 @@ in training.
 
 **Vendored azalea patch:** `vendor/azalea-physics` is upstream `azalea-physics` (MIT, the commit pinned in `azalea_bot/Cargo.toml`) plus vanilla's cobweb slowdown in `collision::move_colliding` (upstream leaves `stuckSpeedMultiplier` as a TODO, so the client moved and took knockback at full speed inside a web while the server slowed it - GrimAC Simulation / AntiKB). It is wired in with the `[patch]` section in `azalea_bot/Cargo.toml`; drop it once upstream has this.
 
-**Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` (MIT, same commit) with five movement fixes, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit. It also slows the attacker one tick too late, and ignores the speed the server sends after a sprint hit (a player only walks until the next W-tap); GrimAC's Simulation check flagged both on every sprint hit. And it doesn't walk slower while an item is in use.
+**Vendored azalea-client:** `vendor/azalea-client` is upstream `azalea-client` (MIT, same commit) with five movement fixes, one for the attack charge and three for right-clicking, marked `rl-minecraft-ai patch`. Upstream never sprints on a diagonal (it wants a forward input above 0.8, a diagonal has 0.71), and it restarts the sprint by itself after every hit, where vanilla needs a W-tap before the next sprint hit. It also slows the attacker one tick too late, and ignores the speed the server sends after a sprint hit (a player only walks until the next W-tap); GrimAC's Simulation check flagged both on every sprint hit. And it doesn't walk slower while an item is in use. Another item in the main hand now starts the attack charge again, as on the server; upstream kept it, so the bot saw a full charge after taking its sword back and hit for 0.1 HP. Right-clicking a block only sent "use on block", so a potion aimed at the ground was never thrown; now the item itself is used too, as in vanilla, and only after the change to its slot is sent. Right-clicking a player sends only the use of the item (the interact packet had a wrong hit location, GrimAC's InvalidInteractCursor).
 
 ### Client-side legality guard (`azalea_bot/src/guard.rs`)
 
@@ -226,7 +228,7 @@ it to stay inside legit-client bounds:
 | movement while using an item | walks at vanilla's 0.2x speed and never sprints while the server has an item in use, and stands still on the tick that starts a *held* use (bow, crossbow, golden apple/head - instant items like splash potions, blocks and an empty hand do not slow you) | - |
 | rotation on item use | holds the previous rotation on any tick that starts an item use. 1.21+ `UseItem` packets embed yaw/pitch and GrimAC's BadPacketsJ requires them to match the rotation the server last received; azalea writes the use packet before the new rotation reaches the server | - |
 | entity right-click | when the crosshair is on another entity, a `use_item` sends a bare `UseItem` packet instead of azalea's entity-interact (which puts the hit location in world coordinates where vanilla sends it entity-relative - GrimAC InvalidInteractCursor) | - |
-| reach margin | off by default, so attacks fire from vanilla's full 3.0 like a real player's. The client's view of a moving target lags the server's by a tick or two, so exactly-3.0 here can be 3.3 there: if GrimAC flags Reach, set `AZALEA_GUARD_REACH_MARGIN=0.35` | reach 3.0, margin 0 |
+| reach margin | off by default, so attacks fire from vanilla's full 3.0 like a real player's. The client's view of a moving target lags the server's by a tick or two, so exactly-3.0 here can be 3.3 there: if GrimAC flags Reach, set `AZALEA_GUARD_REACH_MARGIN=0.35`. Measured with sword-v1.3 at 20 to 150 ms: GrimAC took back 19-28% of its hits without a margin and 5-10% with it; Intave bans the bot without one and less often with it | reach 3.0, margin 0 |
 | diagonal walking | allowed by default, because policies are trained with it: without diagonals a trained model went from winning every sim match to 64 % and circled its enemy. `AZALEA_GUARD_ALLOW_DIAGONAL=0` collapses `ForwardLeft`/`BackwardRight`/... to the axis the policy pushed harder. GrimAC's Simulation check used to flag diagonals, because azalea 0.15 walked the other way for left and right than it told the server; with the current azalea two bots fought for 50 s with diagonals and no Simulation flag | diagonals on |
 | use-item repeat | a `UseItem` is sent at most every 4 ticks (vanilla's held-right-click repeat) and never while the server already has the item in use; a policy asking every tick otherwise sends one per tick (GrimAC `Post`) | 4 ticks |
 | bow release | sends one `ReleaseUseItem` when the policy stops holding a drawn bow (azalea only ever *starts* using; without it the bow stays "in use" server-side and the arrow never fires) | - |
@@ -526,6 +528,11 @@ Throwing one needs no new action: a splash potion completes on the same
 "use item" packet `bot.start_use_item()` already sends for eating / raising
 a shield / drawing a bow, so `use_item` with a splash potion selected
 already throws it.
+
+When the item in the main hand does nothing (a sword), `use_item` uses the
+off-hand, so a potion there is thrown with the sword in hand. A potion hotkey
+takes the next one out of the inventory into the selected slot, as long as
+there is one there, and the last slot action swaps both hands (F).
 
 ### Live mining (`uhc` kit)
 

@@ -1,9 +1,11 @@
 use azalea_core::{game_type::GameMode, tick::GameTick};
 use azalea_entity::{
-    Attributes, Physics, indexing::EntityIdIndex, metadata::Sprinting, update_bounding_box,
+    Attributes, Physics, indexing::EntityIdIndex, inventory::Inventory, metadata::Sprinting,
+    update_bounding_box,
 };
 use azalea_physics::PhysicsSystems;
 use azalea_protocol::packets::game::ServerboundAttack;
+use azalea_registry::builtin::ItemKind;
 use bevy_app::{App, Plugin, Update};
 use bevy_ecs::prelude::*;
 use derive_more::{Deref, DerefMut};
@@ -135,13 +137,28 @@ pub fn handle_attack_event(mut events: MessageReader<AttackEvent>, mut commands:
 pub struct AttackBundle {
     pub ticks_since_last_attack: TicksSinceLastAttack,
     pub attack_strength_scale: AttackStrengthScale,
+    pub last_main_hand: LastMainHand,
 }
 
 #[derive(Clone, Component, Default, Deref, DerefMut)]
 pub struct TicksSinceLastAttack(pub u32);
-pub fn increment_ticks_since_last_attack(mut query: Query<&mut TicksSinceLastAttack>) {
-    for mut ticks_since_last_attack in query.iter_mut() {
+
+/// rl-minecraft-ai patch: what the main hand held last tick.
+#[derive(Clone, Component, Default)]
+pub struct LastMainHand(Option<ItemKind>);
+
+/// rl-minecraft-ai patch: another item in the main hand also starts the charge
+/// again, as in vanilla's `Player.tick`. Upstream leaves it, so the bot saw a
+/// full charge after taking its sword back and hit for almost nothing.
+pub fn increment_ticks_since_last_attack(
+    mut query: Query<(&mut TicksSinceLastAttack, &mut LastMainHand, &Inventory)>,
+) {
+    for (mut ticks_since_last_attack, mut last_main_hand, inventory) in query.iter_mut() {
         **ticks_since_last_attack += 1;
+        let held = inventory.held_item().kind();
+        if last_main_hand.0.replace(held).is_some_and(|last| last != held) {
+            **ticks_since_last_attack = 0;
+        }
     }
 }
 

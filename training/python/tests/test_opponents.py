@@ -10,6 +10,7 @@ from opponents import (
     HumanHands,
     MatchOpponents,
     OpponentPool,
+    POTION_HABITS,
     SCRIPTED_STYLES,
     STRAFE_HABITS,
     ScriptedOpponent,
@@ -463,3 +464,96 @@ def test_only_the_share_gets_human_hands_and_its_results_are_not_counted():
     assert 0.3 < human[::3].mean() < 0.5 and not human[1::3].any() and not human[2::3].any()
     opp.finish(np.arange(600), np.ones(600, dtype=bool))
     assert len(pool.reports) == (~human).sum()
+
+
+def _with_potions(hp, distance, pitch=0.0, n=1, buffs=True, off_hand=0):
+    """Somebody with the pot kit, `hp` of 1 left, and an enemy `distance` ahead."""
+    obs = _obs_with_enemy(0.0, 0.0, distance, n=n)
+    obs[:, 0], obs[:, 6], obs[:, 7], obs[:, 30] = hp, np.sin(pitch), np.cos(pitch), off_hand / 16
+    bar = features.inventory_offset() + features.OBS_INVENTORY_FLOATS
+    for slot, item in enumerate((1, 12, 12, 12, 12, 12, 12, 12, 12)):
+        obs[:, bar + slot] = item / 16
+    for item in features.SPLASH_EFFECTS:
+        obs[:, features.inventory_offset() + item - 1] = 1.0 if item == features.SPLASH_HEALING else 3 / 16
+    if buffs:
+        obs[:, [features.effects_offset() + e for e in features.SPLASH_EFFECTS.values() if e is not None]] = 0.5
+    return obs
+
+
+def test_each_potion_habit_heals_at_its_own_moment():
+    bot = lambda hp: ScriptedOpponent(("combo",), potions=POTION_HABITS).actions(_with_potions(hp, 2.5, 1.3, n=5))
+    throws = lambda hp: dict(zip(POTION_HABITS, bot(hp)[:, 7] > 0.5))
+    assert not any(throws(1.0).values())
+    assert throws(0.7) == dict(rush=False, run=False, save=False, waste=True, none=False)
+    assert throws(0.4) == dict(rush=True, run=True, save=False, waste=True, none=False)
+    assert throws(0.1) == dict(rush=True, run=True, save=True, waste=True, none=False)
+    row = bot(0.4)[0]
+    assert row[9] == 1 and row[5] == 0, "the healing slot, and no swing with a potion in hand"
+
+
+def test_the_off_hand_potion_goes_first_with_the_sword_in_hand():
+    row = ScriptedOpponent(("combo",)).actions(_with_potions(0.4, 2.5, 1.3, off_hand=12))[0]
+    assert row[7] == 1 and row[9] == 0 and row[5] == 0
+
+
+def test_a_healer_looks_down_first_and_the_runner_turns_away():
+    rows = ScriptedOpponent(("combo",), potions=("rush", "run")).actions(_with_potions(0.4, 2.5, n=2))
+    assert (rows[:, 3] > 0).all() and not rows[:, 7].any() and not rows[:, 9].any(), "keeps the sword while looking down"
+    assert abs(rows[1, 2]) > 0.1 and rows[1, 1] == 1 and rows[1, 6] == 1
+
+
+def test_an_empty_slot_is_refilled_out_of_reach():
+    bar = features.inventory_offset() + features.OBS_INVENTORY_FLOATS
+    obs = _with_potions(1.0, 8.0)
+    bot = ScriptedOpponent(("combo",))
+    assert bot.actions(obs)[0, 9] == 0
+    obs[:, bar + 3] = 0.0
+    assert bot.actions(obs)[0, 9] == 3, "takes the empty slot"
+    obs[:, features.SELF_SLOT] = 3 / 8
+    assert bot.actions(obs)[0, 9] == features.HOTBAR_SLOTS + features.SPLASH_HEALING
+
+
+def test_without_potions_nothing_changes():
+    obs = _obs_with_enemy(0.3, 0.0, 2.5, n=5)
+    obs[:, 0] = 0.1
+    rows = [ScriptedOpponent(("combo",), potions=(h,)).actions(obs) for h in POTION_HABITS]
+    assert all((r == rows[-1]).all() for r in rows)
+
+
+def _renewing(pitch=0.0, slot=0, held=None, left=(3, 3, 3), distance=2.0, hp=1.0, missing=(16, 15, 33)):
+    """One row from `_renew_effects`, with `held` in the selected slot."""
+    bar = features.inventory_offset() + features.OBS_INVENTORY_FLOATS
+    obs = _with_potions(hp, distance, pitch)
+    obs[:, features.SELF_SLOT] = slot / 8
+    if held is not None:
+        obs[:, bar + slot] = held / 16
+    for item, count in zip((16, 15, 33), left):
+        obs[:, features.inventory_offset() + item - 1] = count / 16
+    for item in missing:
+        obs[:, features.effects_offset() + features.SPLASH_EFFECTS[item]] = 0.0
+    return ScriptedOpponent(("combo",)).actions(obs)[0]
+
+
+def test_all_effects_are_renewed_in_one_go_next_to_the_enemy():
+    key = features.HOTBAR_SLOTS
+    assert _renewing()[[5, 7, 9]].tolist() == [0, 0, 8], "a slot without the sword first"
+    assert _renewing(slot=8)[9] == key + 16, "then strength into it"
+    row = _renewing(slot=8, held=16)
+    assert row[3] > 0 and row[[5, 7, 9]].tolist() == [0, 0, 8], "holds it while looking down, without swinging"
+    assert _renewing(1.3, 8, 16)[[7, 9]].tolist() == [1, 8]
+    # Strength is on its way down, which isn't visible, but there is one less of it.
+    assert _renewing(1.3, 8, 0, (2, 3, 3))[[7, 9]].tolist() == [0, key + 15]
+    assert _renewing(1.3, 8, 0, (2, 2, 3))[[7, 9]].tolist() == [0, key + 33]
+    assert _renewing(1.3, 8, 0, (2, 2, 2))[[7, 9]].tolist() == [0, 0], "no second round while the last one falls"
+    assert _renewing(1.3, 8, 0, (1, 0, 1))[[7, 9]].tolist() == [0, 0], "nor when another kind ran out"
+    assert _renewing(slot=8, held=0, left=(0, 0, 0))[9] == 0, "none left: back to the sword"
+
+
+def test_waiting_for_a_blocked_hotkey_keeps_asking_for_the_same_potion():
+    rows = [_renewing(pitch, 8, 0, (2, 3, 3), distance) for pitch in (0.9, 1.3) for distance in (1.0, 3.9, 4.1, 9.0)]
+    assert {r[9] for r in rows} == {features.HOTBAR_SLOTS + 15} and not any(r[5] for r in rows)
+
+
+def test_healing_goes_before_renewing_unless_the_potion_is_in_hand():
+    assert _renewing(hp=0.3)[9] != 8
+    assert _renewing(1.3, 8, 16, hp=0.3)[[7, 9]].tolist() == [1, 8]

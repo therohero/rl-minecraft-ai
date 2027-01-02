@@ -499,6 +499,19 @@ fn a_thrown_potion_empties_its_slot() {
 }
 
 #[test]
+fn a_potion_in_the_off_hand_is_thrown_with_the_sword_in_hand() {
+    let mut a = fight(Kit::Pot, 9.0);
+    let heal = Item::SplashHealing;
+    let p = &a.players[0];
+    assert_eq!((p.held, p.offhand, p.counts[heal.index()]), (Item::Sword, heal, 26));
+    a.players[0].pitch = DOWN;
+    click_use(&mut a);
+    let p = &a.players[0];
+    assert_eq!((p.held, p.offhand, p.counts[heal.index()]), (Item::Sword, Item::Empty, 25));
+    assert_eq!(p.hotbar.iter().filter(|&&i| i == heal).count(), 8);
+}
+
+#[test]
 fn only_the_knockback_sword_has_knockback() {
     let gear = loadout(Kit::Smp).gear;
     let knockback = |item| combat::weapon_for(item, item, &gear).knockback;
@@ -539,4 +552,22 @@ fn a_splash_of_regeneration_heals_over_a_minute_and_a_half() {
     }
     // Regeneration I gives 1 health every 50 ticks.
     assert!((10.0..=11.0).contains(&a.players[0].hp), "{}", a.players[0].hp);
+}
+
+#[test]
+fn a_pot_match_starts_with_the_effects_running_for_90_seconds() {
+    let mut a = fight(Kit::Pot, 20.0);
+    let all = |a: &Arena| [Effect::Strength, Effect::Speed, Effect::Regeneration].map(|e| a.players[0].effects.has(e));
+    assert_eq!(all(&a), [true; 3]);
+    assert_eq!(a.players[0].counts[Item::SplashStrength.index()], 3, "without using up a potion");
+    let keep = keep(&a, 0);
+    for _ in 0..89 * 20 {
+        a.step(&[keep, keep]);
+    }
+    assert_eq!(all(&a), [true; 3]);
+    for _ in 0..2 * 20 {
+        a.step(&[keep, keep]);
+    }
+    assert_eq!(all(&a), [false; 3], "90 s later they are gone");
+    assert!(!fight(Kit::Sword, 9.0).players[0].effects.has(Effect::Speed));
 }
