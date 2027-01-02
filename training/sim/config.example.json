@@ -24,6 +24,7 @@
   "random_start_blocked": 0.0,
   "random_start_exchange": 0.0,
   "random_start_effects": 0.0,
+  "random_start_spent": 0.0,
   "sprint_forward_threshold": 0.5,
   "slope_sample_distance": 1.0,
   "min_ping_ms": 5.0,

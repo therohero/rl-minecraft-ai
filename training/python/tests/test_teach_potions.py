@@ -134,8 +134,20 @@ def test_spent_potions_are_gone_for_the_whole_match():
     left = np.rint(spent.hide(obs)[:, at] / ONE).astype(int)
     assert set(left[:, 1]) == {0, 1, 2, 3} and set(left[:, 0]) == {1, 2, 3}, "what is on the hotbar stays"
     assert 0.4 < (left == 3).all(1).mean() < 0.7
+    assert 0.15 < (left[:, 1:] == 0).all(1).mean() < 0.3, "all of them gone is common enough to learn"
     spent.restart(np.zeros(len(obs), dtype=bool))
     assert (np.rint(spent.hide(obs)[:, at] / ONE) == left).all() and (obs[:, at] == 3 * ONE).all()
+
+
+def test_a_hotkey_for_a_spent_potion_does_nothing():
+    strength, healing = features.HOTBAR_SLOTS + 16, features.HOTBAR_SLOTS + features.SPLASH_HEALING
+    seen = np.zeros((3, features.OBS_DIM), dtype=np.float32)
+    seen[:, features.SELF_SLOT] = 4 / 8
+    seen[1, features.inventory_offset() + 16 - 1] = ONE
+    actions = np.zeros((3, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
+    actions[:, 9] = [strength, strength, healing]
+    SpentPotions(3, np.random.default_rng(0)).withhold(seen, actions)
+    assert actions[:, 9].tolist() == [4, strength, healing], "the selected slot, when there is none"
 
 
 def test_the_fighter_always_sees_its_effects_running():

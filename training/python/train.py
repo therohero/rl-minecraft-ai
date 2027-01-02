@@ -126,6 +126,7 @@ _SIM_CONFIG_OVERRIDES = {
     "reward_free_hit_bonus": ("reward", "free_hit_bonus"),
     "random_start_exchange": (None, "random_start_exchange"),
     "random_start_effects": (None, "random_start_effects"),
+    "random_start_spent": (None, "random_start_spent"),
     "reward_friendly_fire_penalty": ("reward", "friendly_fire_penalty"),
     "reward_approach_per_block": ("reward", "approach_per_block"),
     "reward_aim_bonus": ("reward", "aim_bonus"),
@@ -656,6 +657,13 @@ def main():
         "time left, so that it learns to renew them (sim default 0).",
     )
     sim.add_argument(
+        "--random-start-spent",
+        type=float,
+        default=None,
+        help="chance (0..1) per player that some or all of its potions for those effects are used up already, as "
+        "late in a long match, so that it learns to fight on without them (sim default 0).",
+    )
+    sim.add_argument(
         "--reward-friendly-fire-penalty",
         type=float,
         default=None,
@@ -783,6 +791,13 @@ def main():
         "e.g. a copy of a person made by clone_player.py (one without --lstm). --style-coef sets how strictly.",
     )
     parser.add_argument("--style-coef", type=float, default=0.3, help="weight of --style-checkpoint (default 0.3)")
+    parser.add_argument(
+        "--keep-effects-checkpoint",
+        default=None,
+        help="keep renewing strength, speed and regeneration like this checkpoint (one without --lstm, from "
+        "teach_potions.py --effects-only), which training otherwise unlearns. --keep-effects-coef sets how strictly.",
+    )
+    parser.add_argument("--keep-effects-coef", type=float, default=0.1, help="weight of --keep-effects-checkpoint (default 0.1)")
     parser.add_argument(
         "--ent-coef",
         "--entropy-coef-start",
@@ -1130,13 +1145,19 @@ def main():
         else:
             log.info("no checkpoint found at %s - starting fresh", latest_path)
 
-        style = None
-        if args.style_checkpoint:
-            style_ckpt = torch.load(args.style_checkpoint, map_location=device, weights_only=False)
-            features.require_current_obs(style_ckpt, "--style-checkpoint")
-            style = policy_from_state(style_ckpt["model_state_dict"]).to(device).eval()
-            if style.recurrent:
-                raise SystemExit("--style-checkpoint has to be a policy without an LSTM")
+        def frozen(path: str | None, flag: str) -> ActorCritic | None:
+            """The policy of `flag` to learn from, which has to do without a memory."""
+            if not path:
+                return None
+            other = torch.load(path, map_location=device, weights_only=False)
+            features.require_current_obs(other, flag)
+            policy = policy_from_state(other["model_state_dict"]).to(device).eval()
+            if policy.recurrent:
+                raise SystemExit(f"{flag} has to be a policy without an LSTM")
+            return policy
+
+        style = frozen(args.style_checkpoint, "--style-checkpoint")
+        effects_teacher = frozen(args.keep_effects_checkpoint, "--keep-effects-checkpoint")
 
         # Rollout collection (model.act on one tiny batch per env step) runs
         # on its own CPU copy of the policy, kept in sync with the real
@@ -1465,6 +1486,8 @@ def main():
                     explore_chance=args.explore_chance,
                     style=style,
                     style_coef=args.style_coef,
+                    effects_teacher=effects_teacher,
+                    effects_coef=args.keep_effects_coef,
                 )
                 if model.recurrent and args.mirror_coef:
                     mirror_hidden = mirrored_state_after(model, device_buffer, mirror_hidden)

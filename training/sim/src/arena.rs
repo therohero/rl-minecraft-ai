@@ -242,6 +242,9 @@ fn put_mid_fight(p: &mut Player, rng: &mut StdRng) {
     p.hp = rng.gen_range(0.4..=1.0) * combat::MAX_HP;
 }
 
+/// Share of the players with used-up effect potions (`random_start_spent`) that have none left at all.
+const ALL_SPENT_SHARE: f32 = 0.5;
+
 /// Share of the mid-fight starts that are a chase, see [`put_in_chase`].
 const CHASE_START_SHARE: f32 = 0.35;
 
@@ -456,6 +459,13 @@ impl Arena {
                 if chance > 0.0 && self.rng.gen::<f32>() < chance {
                     let rng = &mut self.rng;
                     self.players[idx].effects.shorten(|| rng.gen());
+                }
+                let chance = cfg().random_start_spent;
+                if chance > 0.0 && self.rng.gen::<f32>() < chance {
+                    let all = self.rng.gen::<f32>() < ALL_SPENT_SHARE;
+                    let rng = &mut self.rng;
+                    let left = |have| if all { 0 } else { rng.gen_range(0..=have) };
+                    self.players[idx].spend_potions(l.start_effects, left);
                 }
                 if mid_fight {
                     match chasing {

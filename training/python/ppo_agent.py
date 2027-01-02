@@ -418,7 +418,36 @@ def style_loss(model: ActorCritic, style: ActorCritic, obs: torch.Tensor, out: t
 
 
 # Buttons in the action's order: jump, attack, sprint, use, sneak.
-_JUMP, _SPRINT = 0, 2
+_JUMP, _ATTACK, _SPRINT, _USE = 0, 1, 2, 3
+_PITCH = 3  # the continuous action
+
+
+def keep_effects_loss(teacher: ActorCritic, obs: torch.Tensor, out: tuple) -> torch.Tensor:
+    """How differently from the frozen policy `teacher` the policy acts while one of its
+    strength, speed and regeneration has run out. Renewing them pays off long after the
+    throw, so the reward alone lets a policy forget it (see `teach_potions.py`).
+
+    The slot is compared in all those ticks, looking down, throwing and holding fire only
+    while there is a potion to throw or something other than the sword in hand. Everything
+    else is left to the reward. Averaged over those ticks, as they are rare; zero once equal."""
+    timed = {item: effect for item, effect in features.SPLASH_EFFECTS.items() if effect is not None}
+    gone = obs[:, [features.effects_offset() + e for e in timed.values()]] <= 0
+    left = obs[:, [features.inventory_offset() + item - 1 for item in timed]] > 0
+    missing = gone.any(1)
+    busy = missing & ((gone & left).any(1) | (obs[:, features.SELF_SLOT] > 0))
+
+    def over(rows: torch.Tensor, loss: torch.Tensor) -> torch.Tensor:
+        return (loss * rows).sum() / rows.sum().clamp(min=0.005 * len(obs))
+
+    mean, _, buttons, slots, *_ = out
+    with torch.no_grad():
+        t_mean, _, t_buttons, t_slots, *_ = teacher(obs)
+        chance, wanted = torch.sigmoid(t_buttons[:, [_ATTACK, _USE]]), torch.log_softmax(t_slots, -1)
+        unsure = F.binary_cross_entropy_with_logits(t_buttons[:, [_ATTACK, _USE]], chance, reduction="none")
+    slot = F.kl_div(torch.log_softmax(slots, -1), wanted, reduction="none", log_target=True).sum(-1)
+    press = (F.binary_cross_entropy_with_logits(buttons[:, [_ATTACK, _USE]], chance, reduction="none") - unsure).sum(-1)
+    pitch = (torch.tanh(mean[:, _PITCH]) - torch.tanh(t_mean[:, _PITCH])).pow(2)
+    return over(missing, slot) + over(busy, press + 4.0 * pitch)
 
 
 # How often a player that stands still in front of a step should at least try to jump.
@@ -473,6 +502,8 @@ def ppo_update(
     style: ActorCritic | None = None,
     style_coef: float = 0.0,
     explore_chance: float = 0.0,
+    effects_teacher: ActorCritic | None = None,
+    effects_coef: float = 0.0,
 ):
     """`mirror_coef`: weight of `mirror_loss`.
     `mirror_hidden`: LSTM policy only, its state at the start of the rollout had it
@@ -480,6 +511,8 @@ def ppo_update(
     `style`, `style_coef`: the policy to stay close to (without memory) and the
     weight of `style_loss`.
     `explore_chance`: see `explore_loss`, 0 = off.
+    `effects_teacher`, `effects_coef`: the policy (without memory) and the weight of
+    `keep_effects_loss`.
 
     `sample_mask`: optional bool `[num_slots]` - when given, only slots
     marked `True` (the learner-controlled ones) contribute to the update.
@@ -559,6 +592,8 @@ def ppo_update(
                 loss = loss + mirror_coef * mirror_loss(model, mb_obs, out, mirrored)
             if style is not None:
                 loss = loss + style_coef * style_loss(model, style, mb_obs, out)
+            if effects_teacher is not None:
+                loss = loss + effects_coef * keep_effects_loss(effects_teacher, mb_obs, out)
             if explore_chance:
                 loss = loss + _EXPLORE_COEF * explore_loss(model, mb_obs, explore_chance, out)
 

@@ -19,6 +19,7 @@ from ppo_agent import (
     policy_from_state,
     ppo_update,
     sample_actions,
+    keep_effects_loss,
     style_loss,
 )
 
@@ -181,11 +182,34 @@ def test_an_lstm_policy_trains_with_every_loss_on_its_own_slots_only():
         return torch.cat([p.detach().flatten() for p in net.parameters()])
 
     plain = trained()
-    for extra in ({"mirror_coef": 0.3}, {"style": style, "style_coef": 0.3}, {"explore_chance": 0.6}):
+    for extra in ({"mirror_coef": 0.3}, {"style": style, "style_coef": 0.3}, {"explore_chance": 0.6},
+                  {"effects_teacher": style, "effects_coef": 0.3}):
         assert not torch.allclose(plain, trained(**extra)), extra
     buf.obs[:, [2, 4]] += 5.0  # the opponents' slots
     buf.logprob[:, [2, 4]] -= 5.0
     torch.testing.assert_close(plain, trained())
+
+
+def test_the_effects_teacher_only_counts_where_an_effect_ran_out():
+    model, teacher = (ActorCritic(hidden_size=16, num_layers=1) for _ in range(2))
+    running, left = (slice(f(), f() + n) for f, n in ((features.effects_offset, features.EFFECT_COUNT),
+                                                      (features.inventory_offset, features.OBS_INVENTORY_FLOATS)))
+    obs = torch.rand(400, features.OBS_DIM)
+    obs[:, running], obs[:, left], obs[:, features.SELF_SLOT] = 0.5, 0.1, 0.0
+    assert keep_effects_loss(teacher, obs, model(obs)).item() == 0.0, "all running"
+
+    obs[:, running] = 0.0
+    assert abs(keep_effects_loss(teacher, obs, teacher(obs)).item()) < 1e-6, "acts the same"
+    whole = keep_effects_loss(teacher, obs, model(obs))
+    whole.backward()
+    assert model.continuous_mean.weight.grad[3].abs().sum() > 0 and model.slot_logits.weight.grad.abs().sum() > 0
+    assert model.continuous_mean.weight.grad[:3].abs().sum() == 0, "walking and turning are free"
+
+    model.zero_grad()
+    obs[:, left] = 0.0
+    keep_effects_loss(teacher, obs, model(obs)).backward()
+    assert model.slot_logits.weight.grad.abs().sum() > 0
+    assert model.binary_logits.weight.grad.abs().sum() == 0, "no potion and the sword in hand: fights its own way"
 
 
 def test_lstm_forward_carries_and_returns_hidden():

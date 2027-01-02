@@ -571,3 +571,14 @@ fn a_pot_match_starts_with_the_effects_running_for_90_seconds() {
     assert_eq!(all(&a), [false; 3], "90 s later they are gone");
     assert!(!fight(Kit::Sword, 9.0).players[0].effects.has(Effect::Speed));
 }
+
+#[test]
+fn used_up_effect_potions_leave_the_healing_and_their_hotkey_does_nothing() {
+    let mut a = fight(Kit::Pot, 9.0);
+    a.players[0].spend_potions(&[Item::SplashStrength, Item::SplashSpeed], |have| have - 3);
+    let left = |a: &Arena, item: Item| a.players[0].counts[item.index()];
+    assert_eq!([left(&a, Item::SplashStrength), left(&a, Item::SplashSpeed), left(&a, Item::SplashRegeneration)], [0, 0, 3]);
+    assert_eq!(left(&a, Item::SplashHealing), 26);
+    step0(&mut a, Action { slot: HOTBAR_SLOTS + Item::SplashStrength.index(), ..NOOP });
+    assert_eq!(a.players[0].held, Item::Sword);
+}

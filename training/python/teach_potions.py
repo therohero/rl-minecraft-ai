@@ -86,7 +86,10 @@ def with_effects(obs: torch.Tensor) -> torch.Tensor:
 class SpentPotions:
     """Shows a policy fewer strength, speed and regeneration potions than it has, a random
     number per match and kind. Matches rarely last until they run out, and a policy that never
-    saw that waited with an empty hand for a potion it didn't have."""
+    saw that waited with an empty hand for a potion it didn't have. `withhold` its actions too:
+    the sim still has the hidden ones, and a hotkey that brings them teaches to press it for nothing."""
+
+    SOME, ALL = 0.3, 0.2  # share of the matches where some of them are gone, and all nine
 
     def __init__(self, rows: int, rng: np.random.Generator) -> None:
         self._items = [item for item, effect in features.SPLASH_EFFECTS.items() if effect is not None]
@@ -94,9 +97,10 @@ class SpentPotions:
         self.restart(np.ones(rows, dtype=bool))
 
     def restart(self, rows: np.ndarray) -> None:
-        """New numbers for `rows`: nothing in half of the matches."""
-        n = len(self._spent)
-        spent = self._rng.integers(0, 4, self._spent.shape) * (self._rng.random(n) < 0.5)[:, None]
+        """New numbers for `rows`."""
+        kind = self._rng.random(len(self._spent))[:, None]
+        some = self._rng.integers(0, 4, self._spent.shape)
+        spent = np.where(kind < self.ALL, 3, np.where(kind < self.ALL + self.SOME, some, 0))
         self._spent = np.where(rows[:, None], spent * ONE, self._spent).astype(np.float32)
 
     def hide(self, obs: np.ndarray) -> np.ndarray:
@@ -107,6 +111,13 @@ class SpentPotions:
             there = (bar == item).sum(1) * ONE
             obs[:, at] = np.maximum(obs[:, at] - self._spent[:, k], np.minimum(there, obs[:, at]))
         return obs
+
+    def withhold(self, seen: np.ndarray, actions: np.ndarray) -> None:
+        """Turns hotkeys for a potion that is gone in `seen` into the selected slot, which does
+        nothing, as in the game. In place."""
+        for item in self._items:
+            gone = (actions[:, 9] == features.HOTBAR_SLOTS + item) & (seen[:, features.inventory_offset() + item - 1] <= 0)
+            actions[gone, 9] = np.rint(seen[gone, features.SELF_SLOT] * (features.HOTBAR_SLOTS - 1))
 
 
 @torch.no_grad()
@@ -196,6 +207,8 @@ def teach(fighter: ActorCritic, env: SelfPlayArenaEnv, device: torch.device, rou
             actions = np.zeros((2 * n, features.ACTION_FLOATS_PER_SLOT), dtype=np.float32)
             actions[0::2], actions[1::2] = build_actions(out, n), foe.actions(obs[1::2])
             slip(seen_obs, actions[0::2], rng)
+            if effects_only:
+                spent.withhold(seen_obs, actions[0::2])
             limit.apply(seen_obs, actions[0::2])
             obs, _, done, _ = env.step(actions)
             spent.restart(done[0::2].astype(bool))
