@@ -230,10 +230,7 @@ def main():
             "sword", "axe", "golden_head", "golden_apple", "water_bucket",
             "lava_bucket", "crossbow", "planks", "cobweb",
         ],
-        "pot": [
-            "sword", "splash_healing", "splash_strength", "splash_speed", "splash_regeneration", "steak",
-            "splash_healing", "splash_healing", "splash_healing",
-        ],
+        "pot": ["sword"] + ["splash_healing"] * 8,
         "nethop": [
             "knockback_sword", "splash_healing", "splash_healing", "splash_healing", "splash_healing",
             "totem", "splash_speed", "splash_strength", "splash_healing",

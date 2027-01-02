@@ -12,10 +12,10 @@ The sim, the trainer and what both live clients see cover every MCTiers mode; on
   for an elytra, glides, places crystals or anchors, or charges a spear (`self_spear_charge` stays 0) yet.
 - [ ] **Scripted opponents that play the new kits.** They use splash potions (`POTION_HABITS`), but not totems, food, pearls or
   crystals, so a run has nobody to learn those from.
-- [ ] **pot-v1.** pot5 (trained from sword-v1.3 with the user's kit) passes `probe_human.py` and beats every scripted style; renewing its
-  effects is taught afterwards (`teach_potions.py --effects-only`). Left: the user's verdict from live fights, then an LSTM
-  (`add_memory.py`), because pot has playstyles to notice: train it and the plain model equally long against opponents that
-  rush, run, save or waste their potions, let both fight, and wipe the memory to see whether it is used. Release the better one.
+- [ ] **A pot model with a memory.** `pot-v1` is released without one. Pot has playstyles to notice, so add an LSTM
+  (`add_memory.py`): train it and the plain model equally long against opponents that rush, run, save or waste their
+  potions, let both fight, and wipe the memory to see whether it is used. Release it only if it beats `pot-v1`.
+- [ ] **Healing of `pot-v1` against a strong person.** In its live fights it hardly ever had to heal.
 - [ ] **No effect potions left at all.** With all nine gone (about six minutes into a fight) the pot model sometimes holds a potion
   for up to 3 s. `teach_potions.SpentPotions` rarely shows that case: make it more common.
 - [ ] **Keep renewing effects during training.** Every run unlearns it (speed and regeneration to nearly zero throws within 1,200
