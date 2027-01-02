@@ -1,8 +1,8 @@
-"""Unit tests for `train.TerrainCurriculum` - the amplitude schedule. The
+"""Unit tests for `sim_runner.TerrainCurriculum` - the amplitude schedule. The
 sim-relaunch wiring is exercised end-to-end by `smoke_train.py`.
 """
 
-from train import TerrainCurriculum
+from sim_runner import TerrainCurriculum
 
 
 def _curr(updates=100, start=0.0, stages=5, target=3.0):

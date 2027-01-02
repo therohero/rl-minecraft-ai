@@ -325,7 +325,7 @@ to one PPO update, the standard async-collection trade-off. Off by default.
 
 ### Checkpoint lifecycle
 
-`_save_checkpoint` writes both `latest.pt` (the auto-resume point, via a
+`checkpoints.py` writes both `latest.pt` (the auto-resume point, via a
 temp-file + atomic rename) and a numbered `policy_update_<n>.pt` history
 file, pruning to `--keep-checkpoints`. A checkpoint also gets written once
 on **any** exit - normal finish, `Ctrl+C`, or crash (with `SIGINT` ignored
@@ -480,7 +480,9 @@ work: the policy threw its potions straight ahead and then fought with an empty 
 Most matches end before the 90 seconds of starting effects do, so a policy forgets to renew them, also with
 `--random-start-effects 0.7`, which only slows that down. Renewing them does win fights (66% against the same policy
 without it, when they start partly used up), but too slowly for the reward to show it. So teach it last, after the
-training, with `teach_potions.py --effects-only`.
+training, with `teach_potions.py --effects-only`. To train on after that, also a policy with a memory, pass the taught
+checkpoint as `--keep-effects-checkpoint`: it guides the policy in the ticks where an effect has run out, and only there.
+`--random-start-spent` starts some matches with these potions used up, so that it can fight on without them.
 
 Thrown in the middle of a fight, these potions also reach the enemy, for a shorter time. That is fine: against an equally
 strong enemy who waits for the free effects, renewing up close won 61% of the matches, keeping 5 blocks away first 63%, and

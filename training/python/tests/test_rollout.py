@@ -1,10 +1,10 @@
-"""Pieces of train.py that need no simulation."""
+"""Pieces of rollout.py that need no simulation."""
 
 import numpy as np
 import torch
 
 from ppo_agent import ActorCritic
-from train import act_for
+from rollout import act_for
 
 
 def test_only_the_live_slots_are_computed_and_they_keep_their_places():

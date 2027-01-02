@@ -35,13 +35,14 @@ import numpy as np
 import torch
 
 import features
+from checkpoints import numbered_checkpoints
 from device import resolve_device
 from env import CHECKPOINT_DIR, DEFAULT_SIM_BINARY, SelfPlayArenaEnv
 from frame_stack import FrameStacker
 from logging_setup import get_logger
 from opponents import ScriptedOpponent
 from ppo_agent import ActorCritic, policy_from_state
-from train import _numbered_checkpoints, build_actions
+from rollout import build_actions
 
 log = get_logger(__name__)
 
@@ -65,7 +66,7 @@ def resolve_checkpoint(path_or_name: str, checkpoint_dir: str) -> str:
 def discover_ladder(checkpoint_dir: str, candidate_path: str, max_ladder: int) -> list[str]:
     """Numbered `policy_update_*.pt` snapshots in `checkpoint_dir`, excluding
     the candidate itself, evenly subsampled to at most `max_ladder`."""
-    numbered = [p for _, p in _numbered_checkpoints(checkpoint_dir)]
+    numbered = [p for _, p in numbered_checkpoints(checkpoint_dir)]
     numbered = [p for p in numbered if os.path.abspath(p) != os.path.abspath(candidate_path)]
     if max_ladder > 0 and len(numbered) > max_ladder:
         idx = np.linspace(0, len(numbered) - 1, max_ladder).round().astype(int)
